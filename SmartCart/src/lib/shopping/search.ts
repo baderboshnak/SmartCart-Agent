@@ -1,8 +1,10 @@
 import type { Db } from 'mongodb';
 import type { CatalogRecord, EngineItem } from '@engine/engine-types.mjs';
-import { findProducts } from '@/lib/db/products.repository';
+import { findProductByCode, findProducts } from '@/lib/db/products.repository';
 import { retailerLabel, storeKeyOf } from '@/lib/catalog/normalize';
 import { manufacturerName } from '@engine/smartcart-requirement-evidence.mjs';
+import { tokenize } from '@engine/smartcart-search.mjs';
+import { siteGroup, supplierRanking } from '@/lib/catalog/supplier-search';
 
 /** Candidates per requested item sent to matching. Larger result sets are reported as truncated. */
 export const ITEM_CANDIDATE_LIMIT = 800;
@@ -44,11 +46,12 @@ export function compactProduct(record: CatalogRecord): CompactProduct {
 /** Full-recall candidate retrieval for one requested item, read from MongoDB. */
 export async function searchItemCandidates(db: Db, item: EngineItem, options: { storeKeys?: string[]; limit?: number } = {}): Promise<SearchOutcome> {
   const started = Date.now();
-  const found = await findProducts(db, {
-    terms: item.searchTerms,
-    storeKeys: options.storeKeys,
-    limit: options.limit ?? ITEM_CANDIDATE_LIMIT
-  });
+  const byCode = item.catalogProductCode
+    ? (await findProductByCode(db, item.catalogProductCode)).filter(record => !options.storeKeys?.length || options.storeKeys.includes(storeKeyOf(record)))
+    : null;
+  const found = byCode
+    ? { products: byCode, totalMatched: byCode.length, truncated: false }
+    : await findProducts(db, { terms: item.searchTerms, storeKeys: options.storeKeys, limit: options.limit ?? ITEM_CANDIDATE_LIMIT });
   const perStore: Record<string, number> = {};
   for (const record of found.products) {
     const label = `${retailerLabel(record.retailer)} ${record.storeId}`;
@@ -64,8 +67,45 @@ export async function searchItemCandidates(db: Db, item: EngineItem, options: { 
   };
 }
 
-/** Bounded catalog exploration for questions such as availability. */
+/** How well a product name fits the searched words: the product type leads Hebrew names. */
+export function nameRelevance(name: string, words: readonly string[]): number {
+  const tokens = tokenize(name);
+  const wanted = new Set(words);
+  const position = tokens.slice(0, 3).findIndex(token => token === words[0]);
+  return (position === -1 ? 0 : (3 - position) * 2) + Math.min(4, tokens.filter(token => wanted.has(token)).length);
+}
+
+const EXPLORE_POOL = 400;
+
+/**
+ * Bounded catalog exploration for questions such as availability and for picking a product. The
+ * catalog finds every product with the words; each store's own website search decides which come
+ * first (it ranks by what shoppers buy, so "קמח" shows plain white flour, not almond flour). Stores
+ * take turns so every store's best matches are shown.
+ */
 export async function exploreProducts(db: Db, terms: string[], options: { storeKeys?: string[]; limit?: number } = {}): Promise<{ totalMatched: number; results: CompactProduct[] }> {
-  const found = await findProducts(db, { terms, storeKeys: options.storeKeys, limit: Math.min(options.limit ?? 15, 30) });
-  return { totalMatched: found.totalMatched, results: found.products.map(compactProduct) };
+  const limit = Math.min(options.limit ?? 15, 30);
+  const found = await findProducts(db, { terms, storeKeys: options.storeKeys, limit: EXPLORE_POOL });
+  const storeKeys = options.storeKeys?.length ? options.storeKeys : [...new Set(found.products.map(storeKeyOf))];
+  const query = terms.find(term => tokenize(term).length) ?? '';
+  const rankings = await Promise.all(storeKeys.slice(0, 4).map(storeKey => supplierRanking(db, storeKey, query)));
+  const sitePosition = new Map<string, number>();
+  for (const ranking of rankings) for (const [id, position] of ranking.rank) sitePosition.set(id, position);
+  const words = tokenize(query);
+  const byId = new Map([...found.products, ...rankings.flatMap(ranking => ranking.records)].map(record => [record._id, record]));
+  const group = (id: string) => siteGroup(sitePosition.get(id));
+  const ordered = [...byId.values()].sort((a, b) =>
+    (group(a._id) === group(b._id) ? 0 : group(a._id) < group(b._id) ? -1 : 1) ||
+    nameRelevance(b.name, words) - nameRelevance(a.name, words) ||
+    a.pricing.listedPriceIls - b.pricing.listedPriceIls);
+  const perStore = new Map<string, CatalogRecord[]>();
+  for (const record of ordered) {
+    const key = storeKeyOf(record);
+    perStore.set(key, [...(perStore.get(key) ?? []), record]);
+  }
+  const results: CatalogRecord[] = [];
+  for (let index = 0; results.length < limit && [...perStore.values()].some(list => index < list.length); index++) {
+    for (const list of perStore.values()) if (list[index] && results.length < limit) results.push(list[index]!);
+  }
+  return { totalMatched: Math.max(found.totalMatched, byId.size), results: results.map(compactProduct) };
 }

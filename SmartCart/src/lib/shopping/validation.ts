@@ -2,7 +2,7 @@ import { exactStoreKey } from '@engine/smartcart-pipeline-context.mjs';
 import { countsPackages, interpretPackage, normalizeAmount, normalizeRequestedQuantity } from '@engine/smartcart-package.mjs';
 import { corroborateRequirement, corroborateSizeRequirement, isKnownBrand } from '@engine/smartcart-requirement-evidence.mjs';
 import type { CatalogRecord, EngineItem } from '@engine/engine-types.mjs';
-import type { Basket, BasketResult } from '@engine/smartcart-basket-optimizer.mjs';
+import type { Basket, BasketResult, SplitBasket } from '@engine/smartcart-basket-optimizer.mjs';
 import type { Budget, ShoppingMode, VerificationReport } from '@/lib/shared/types';
 
 const cents = (ils: number) => Math.round(ils * 100);
@@ -22,28 +22,37 @@ export function basketsIn(result: BasketResult): Basket[] {
   return [...new Set(all)];
 }
 
-export function productIdsIn(result: BasketResult): string[] {
-  return [...new Set(basketsIn(result).flatMap(basket => basket.items.flatMap(line => line.products.map(product => product.productId))))];
+export function productIdsIn(result: BasketResult, split?: SplitBasket | null): string[] {
+  const baskets = [...basketsIn(result), ...(split?.stores ?? [])];
+  return [...new Set(baskets.flatMap(basket => basket.items.flatMap(line => line.products.map(product => product.productId))))];
 }
 
-function verifyBasket(basket: Basket, items: EngineItem[], products: Map<string, CatalogRecord>, fail: (message: string) => void): number {
-  let lines = 0;
-  const where = `${basket.storeKey}`;
-  if (exactStoreKey(basket) !== basket.storeKey) fail(`${where}: basket store identity is inconsistent.`);
-
-  // Every requested item, or exactly one alternative per choice group, appears exactly once.
+function itemGroups(items: EngineItem[]): Map<string, number[]> {
   const groups = new Map<string, number[]>();
   items.forEach((item, index) => {
     const key = item.choiceGroup ?? `item-${index}`;
     groups.set(key, [...(groups.get(key) ?? []), index]);
   });
+  return groups;
+}
+
+/**
+ * Check one store's basket. `partial` is one store's part of a split basket: it need not cover the
+ * whole list (the split check covers it), but every line must still be exact.
+ */
+function verifyBasket(basket: Basket, items: EngineItem[], products: Map<string, CatalogRecord>, fail: (message: string) => void, partial = false): number {
+  let lines = 0;
+  const where = `${basket.storeKey}`;
+  if (exactStoreKey(basket) !== basket.storeKey) fail(`${where}: basket store identity is inconsistent.`);
+
+  // Every requested item, or exactly one alternative per choice group, appears exactly once.
   const seen = new Set<number>();
   for (const line of basket.items) {
     if (!Number.isInteger(line.itemIndex) || line.itemIndex < 0 || line.itemIndex >= items.length) fail(`${where}: unknown item index ${line.itemIndex}.`);
     if (seen.has(line.itemIndex)) fail(`${where}: item ${line.itemIndex} appears twice.`);
     seen.add(line.itemIndex);
   }
-  for (const [group, indexes] of groups) {
+  for (const [group, indexes] of partial ? [] : itemGroups(items)) {
     const present = indexes.filter(index => seen.has(index)).length;
     if (present !== 1) fail(`${where}: ${group} must be bought exactly once (found ${present}).`);
   }
@@ -72,6 +81,7 @@ function verifyBasket(basket: Basket, items: EngineItem[], products: Map<string,
         continue;
       }
       if (exactStoreKey(record) !== basket.storeKey) fail(`${label}: product ${offer.productId} belongs to another store.`);
+      if (item.catalogProductCode && record.productCode !== item.catalogProductCode) fail(`${label}: product differs from the approved substitute.`);
       if (record.name !== offer.productName) fail(`${label}: product name differs from the catalog.`);
       if (record.package?.isWeighted === true || offer.package?.isWeighted === true) fail(`${label}: unverified weighted offer in a complete basket.`);
       if (!Number.isSafeInteger(offer.packageCount) || offer.packageCount < 1) fail(`${label}: invalid package count.`);
@@ -142,12 +152,46 @@ function verifyBasket(basket: Basket, items: EngineItem[], products: Map<string,
   return lines;
 }
 
+/** A split basket: exact store parts, each group bought once across all parts, totals that add up. */
+function verifySplit(split: SplitBasket, items: EngineItem[], products: Map<string, CatalogRecord>, budget: Budget | null, fail: (message: string) => void): number {
+  let lines = 0;
+  const storeKeys = new Set<string>();
+  const seen = new Map<number, string>();
+  for (const part of split.stores) {
+    if (storeKeys.has(part.storeKey)) fail(`split: store ${part.storeKey} appears twice.`);
+    storeKeys.add(part.storeKey);
+    lines += verifyBasket(part, items, products, fail, true);
+    for (const line of part.items) {
+      if (seen.has(line.itemIndex)) fail(`split: item ${line.itemIndex} is bought in two stores.`);
+      seen.set(line.itemIndex, part.storeKey);
+    }
+  }
+  const missing = new Set(split.missingItems.map(item => item.itemIndex));
+  for (const [group, indexes] of itemGroups(items)) {
+    const present = indexes.filter(index => seen.has(index)).length;
+    const reportedMissing = indexes.every(index => missing.has(index));
+    if (present > 1 || (present === 0 && !reportedMissing) || (present === 1 && indexes.some(index => missing.has(index)))) {
+      fail(`split: ${group} must be bought exactly once or reported missing (found ${present}).`);
+    }
+  }
+  if (split.complete !== (missing.size === 0)) fail('split: completeness flag disagrees with the missing items.');
+  if (split.storeCount !== split.stores.length) fail('split: store count is inconsistent.');
+  const totalCents = split.stores.reduce((sum, part) => sum + cents(part.totalPriceIls), 0);
+  if (totalCents !== cents(split.totalPriceIls)) fail('split: total does not equal the sum of its store parts.');
+  if (split.packageCount !== split.stores.reduce((sum, part) => sum + part.packageCount, 0)) fail('split: package count is inconsistent.');
+  if (split.preferencesSatisfied !== split.stores.reduce((sum, part) => sum + part.preferencesSatisfied, 0)) fail('split: preference count is inconsistent.');
+  const limit = budget ? cents(budget.amountIls) - (budget.exclusive ? 1 : 0) : null;
+  if ((limit !== null && totalCents > limit) !== split.overBudget) fail('split: budget flag is inconsistent.');
+  return lines;
+}
+
 /**
  * Independent server-side verification of an optimizer result against fresh MongoDB
  * records. The agent's or optimizer's own claims are not trusted.
  */
 export function verifyBasketResult(input: {
   result: BasketResult;
+  split?: SplitBasket | null;
   items: EngineItem[];
   products: Map<string, CatalogRecord>;
   mode: ShoppingMode;
@@ -161,6 +205,7 @@ export function verifyBasketResult(input: {
   const { result, items, products, mode, maxPremiumPct, budget } = input;
   const baskets = basketsIn(result);
   let checkedLines = 0;
+  if (input.split) checkedLines += verifySplit(input.split, items, products, budget, fail);
   for (const basket of baskets) {
     checkedLines += verifyBasket(basket, items, products, fail);
     if (budget) {

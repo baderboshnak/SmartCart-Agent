@@ -102,6 +102,7 @@ At runtime the application reads products only from MongoDB. If the database is 
 | `shopping_sessions` | Anonymous session, SHA-256 hash of its secret token, the last 200 chat messages, pending clarification and run lock. Expires 30 days after the last activity. | `session_expiry_ttl`, `session_updated` |
 | `carts` | The authoritative cart: requested items with requirements, preferences and source wording, mode, budget, recipe plans, selected store, the verified calculation, `revision` and `itemsVersion`. | `cart_session_unique` (unique), `cart_expiry_ttl`, `cart_updated` |
 | `agent_runs` | Per run: status, model, duration, model turns, tool summaries, matcher calls, token usage and errors. No prompts, reasoning or secrets. Kept 30 days. | `run_session_started`, `run_expiry_ttl` |
+| `store_sessions` | A customer's linked Shufersal or Rami Levy login: the encrypted browser session (never a password), the account name they typed, and dates. Expires 30 days after last use. | `store_session_owner`, `store_session_ttl` |
 | `match_cache` | Validated matcher decisions keyed by item constraints, the offer, a fingerprint of the product's name, manufacturer and package, and the model. Kept 14 days. | `match_cache_ttl`, `match_cache_product` |
 
 `match_cache` is the only collection beyond the suggested set. It exists because product matching dominates cost and latency: "חלב" alone has 392 candidates. Cached decisions are revalidated deterministically before reuse. A change to the requirements, the model, the product's name, manufacturer or package, or the matcher itself produces a new key. The key includes `MATCHER_FINGERPRINT`, a hash of the matcher's instructions, answer format and validation version, so decisions made under older matching rules are never reused. Saved decisions without the current answer fields also fail revalidation and are checked again. Price and date changes keep the key, so a catalog refresh does not repeat the checks; prices always come from the current record.
@@ -161,6 +162,36 @@ Replies use the customer's language (English, Hebrew or Arabic). The backend pic
 
 `POST /api/agent` returns Server-Sent Events that report real backend activity only: `agent.started`, `tool.started`, `tool.progress` (for example "Checked 120 of 392 products for milk"), `tool.completed`, `cart.updated`, `clarification.required`, `agent.completed` and `agent.failed`. Closing the page cancels the run.
 
+### Ordering on the store's website, from any device
+
+Once a verified basket is shown, the cart panel offers two ways to order it at the basket's chain. Both work on phones, tablets and computers, and nothing needs to be installed on the customer's device.
+
+1. **Fill my cart.** The customer links their own store account in SmartCart: Shufersal with email and password, Rami Levy with email or phone and an SMS code. SmartCart's server then fills that account's cart with a hidden Chromium (Playwright, `src/lib/checkout/`), and the customer taps **Open my {store} cart**, signs in there with the same account, and pays on the store's website or app. Both stores keep the cart on the account, so it appears on every device.
+2. **Add the products yourself.** A link to every basket product on the store's website: the product page when the store sells it online, otherwise a search. This needs no account and no browser on the server, so it also works on hosts that cannot run Chromium.
+
+How filling works:
+
+- **Logins.** The password is used once, on the server, and never stored or logged. Only the resulting browser session (cookies and storage) is kept, AES-256-GCM encrypted with `SMARTCART_STORE_SESSION_KEY` and bound to the shopping session, in `store_sessions` for 30 days after last use. **Unlink** deletes it. Each fill runs in a fresh, isolated browser context loaded with that customer's session; customers never share cookies. At most 10 login attempts per session per 10 minutes.
+- **Lines.** Each basket product gets exactly the basket's quantity in the store cart (filling again never doubles it), other products already in the store cart stay, and every line is confirmed against the store before SmartCart reports it as added.
+  - Shufersal: the online code is `P_<barcode>` or, for many Israeli barcodes, the barcode without `729` and leading zeros (`7290000042015` → `P_42015`); the product page decides which (196 of 200 sampled products resolved; the rest are not sold online). New lines go through `cart/add`, existing ones through `cart/update`, and the cart is read back from `cart/load`. Shufersal answers 200 even when nothing was added, so only the read-back counts.
+  - Rami Levy: one `/api/catalog` lookup by barcode in the customer's online store gives Rami Levy's item ids, and items are added through the site's own cart (`cart/updateItem` in its Vuex store), which saves them to the account with `/api/v2/cart`; the server's answer confirms each line. The catalog's Rami Levy prices come from store 039, and the online store usually sells fewer products, so some lines come back as not sold online. If the customer's device already holds a different Rami Levy cart, the site asks which basket to keep.
+- **Limits.** One hidden Chromium per server process, at most `SMARTCART_STORE_BROWSERS` (3) fills at once (each needs about 150–250 MB of memory). A Rami Levy SMS login waits in server memory for up to five minutes, so it must finish on the instance that started it: run one instance, or use sticky sessions. The stores may slow down or block automated traffic from data-center addresses; when that happens, customers still have the product links.
+
+#### Deploying
+
+Filling carts needs a long-running Node.js server that can start Chromium. Serverless hosts such as Vercel cannot; there, leave `SMARTCART_CHECKOUT_ENABLED` unset and customers get the product links.
+
+The `Dockerfile` builds on Playwright's image, which includes Chromium and its system libraries (keep its tag equal to the `playwright` version in `package.json`). It runs on any container host (Render, Railway, Fly.io, a VPS):
+
+```bash
+docker build -t smartcart .
+docker run -p 3000:3000 --env-file .env smartcart
+```
+
+Set `MONGODB_URI`, `GEMINI_API_KEY` and `SMARTCART_STORE_SESSION_KEY` on the host, run `npm run db:indexes` once, and serve over HTTPS. Give the container at least 1 GB of memory.
+
+Online prices and stock can differ from the price-list snapshot.
+
 ### API
 
 | Route | Purpose |
@@ -171,6 +202,11 @@ Replies use the customer's language (English, Hebrew or Arabic). The backend pic
 | `PATCH /api/cart` | One UI edit, `{ expectedRevision, operation }`. Returns 409 when the cart changed in the meantime. Edits are recalculated and verified on the server. |
 | `POST /api/agent` | `{ message }` and an SSE stream. |
 | `POST /api/voice/token` | A single-use, locked Gemini Live token for the browser's voice session. Requires a session; at most 20 per session per 10 minutes. |
+| `GET /api/checkout` | Whether this server can fill store carts, and which store accounts the session has linked. |
+| `POST /api/checkout/login` | Link a store account: `{ retailer: "shufersal", username, password }`, or for Rami Levy `{ username }` (sends an SMS code) and then `{ code }`. |
+| `DELETE /api/checkout/login?retailer=` | Unlink a store account and delete its saved session. |
+| `POST /api/checkout/transfer` | Fill the linked account's store cart with the shown basket; returns each line's status and the cart URL to open on any device. |
+| `GET /api/checkout/links` | Links to every basket product on the store's website. No login needed. |
 | `GET /api/health` | Database and catalog status. |
 
 Mutating routes reject cross-site `Origin` headers. Errors use `{ error: { code, message } }` with secrets redacted.

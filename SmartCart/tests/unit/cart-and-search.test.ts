@@ -158,7 +158,7 @@ describe('agent tool declarations', () => {
     // its flat schema, with every field optional, made Gemini misplace fields.
     assert.deepEqual(declarations.map(declaration => declaration.name), [
       'getCurrentCart', 'addItems', 'addRecipe', 'resizeShoppingPlan', 'removeItems', 'setQuantity', 'setConstraints', 'setSearchTerms',
-      'setShoppingMode', 'setBudget', 'selectStore', 'clearCart',
+      'replaceProduct', 'resetProduct', 'setShoppingMode', 'setBudget', 'selectStore', 'clearCart',
       'searchProducts', 'matchProducts', 'calculatePurchaseOptions', 'optimizeBasket', 'compareStores', 'explainRecommendation', 'requestClarification'
     ]);
     for (const declaration of declarations) walk(declaration.parametersJsonSchema, declaration.name!);

@@ -7,7 +7,7 @@ import type { QuantityPriceOptions } from '@engine/smartcart-quantity-price.mjs'
 import type { Cart, CartItem, ShoppingMode } from '@/lib/shared/types';
 import { buildEnginePlan, engineItemCore } from '@/lib/shopping/engine-items';
 import { matchItemCandidates, matchProductFingerprint } from '@/lib/shopping/matching';
-import { optimizeCart, selectBasket } from '@/lib/shopping/optimizer';
+import { optimizeCart, optimizeSplit, selectBasket } from '@/lib/shopping/optimizer';
 import { buildItemOptions } from '@/lib/shopping/quantity';
 import { verifyBasketResult } from '@/lib/shopping/validation';
 import { catalogFixture, cartItem, fixtureSearch, referenceItems, STORES } from '../helpers/fixtures';
@@ -276,5 +276,34 @@ describe('32. independent server-side verification', () => {
     const removed = new Map(products);
     removed.delete(milkId);
     assert.match(verify(result, removed).failures.join('\n'), /no longer exists/u);
+  });
+});
+
+describe('basket split between stores', () => {
+  test('verification accepts an honest split basket and catches a tampered one', async () => {
+    const { plan, files, result } = await calculate(referenceItems(), 'cheapest');
+    // Force a split: hide each store from half of the items so no single store has everything.
+    const halves = files.map((file, index) => ({
+      ...file,
+      stores: file.stores.filter(store => store.storeKey === (index % 2 ? STORES.shufersal : STORES.ramiLevy))
+    }));
+    const split = optimizeSplit(halves, plan, 'cheapest', 15);
+    assert.ok(split, 'two stores are used');
+    assert.equal(split.complete, true);
+    assert.equal(split.storeCount, 2);
+    const verify = (candidate: typeof split) => verifyBasketResult({ result, split: candidate, items: plan.items, products, mode: 'cheapest', maxPremiumPct: 15, budget: null });
+    assert.deepEqual(verify(split).failures, []);
+
+    const total = structuredClone(split);
+    total.totalPriceIls += 1;
+    assert.match(verify(total).failures.join('\n'), /split: total/u);
+
+    const twice = structuredClone(split);
+    twice.stores[1]!.items.push(structuredClone(twice.stores[0]!.items[0]!));
+    assert.match(verify(twice).failures.join('\n'), /bought in two stores|another store/u);
+
+    const dropped = structuredClone(split);
+    dropped.stores[0]!.items.pop();
+    assert.match(verify(dropped).failures.join('\n'), /exactly once or reported missing/u);
   });
 });

@@ -1,6 +1,6 @@
 import { detectLanguage, type Language } from '@/lib/i18n/language';
 import type { Cart, StoreDocument } from '@/lib/shared/types';
-import { isCalculationFresh, selectBasket } from '@/lib/shopping/optimizer';
+import { availableSplit, isCalculationFresh, shownBaskets } from '@/lib/shopping/optimizer';
 
 /**
  * Deterministic checks of Gemini's final answer against the verified cart. A failing answer is
@@ -71,11 +71,13 @@ export function answerProblems(text: string, context: {
   const problems = new Set<AnswerProblem>();
   const { cart } = context;
   const calculation = cart.calculation && isCalculationFresh(cart) ? cart.calculation : null;
-  const basket = calculation ? selectBasket(cart).basket : null;
+  const parts = calculation ? shownBaskets(cart).parts : [];
+  const split = availableSplit(cart);
 
   const allowed: Allowed = { prices: new Set(), amounts: new Set(), sizes: new Set() };
-  if (basket) collectNumbers(calculation!.result, allowed);
+  if (parts.length) collectNumbers(calculation!.result, allowed);
   else if (calculation?.result.cheapestOverBudgetIls) allowed.prices.add(cents(calculation.result.cheapestOverBudgetIls));
+  if (split) collectNumbers(split, allowed);
   // The customer's own prices and amounts may be repeated ("under ₪50", "2 liters"), but a bare
   // number such as the 3 in "3% milk" vouches for nothing.
   const message = westernDigits(context.message);
@@ -87,6 +89,7 @@ export function answerProblems(text: string, context: {
   // Verified product names may contain numbers ("1 ליטר"); they are checked as names, not amounts.
   const names = new Set<string>();
   if (calculation) collectStrings(calculation.result, 'productName', names);
+  if (split) collectStrings(split, 'productName', names);
   let scanned = westernDigits(text);
   for (const name of [...names].sort((a, b) => b.length - a.length)) scanned = scanned.split(name).join(' ');
 
@@ -96,7 +99,7 @@ export function answerProblems(text: string, context: {
   for (const match of scanned.matchAll(COUNTED_AMOUNT)) {
     if (!allowed.amounts.has(cents(parseNumber(match[1]!)))) problems.add('amount');
   }
-  if (basket) {
+  if (parts.length) {
     for (const match of scanned.matchAll(PACKAGE_SIZE)) if (!allowed.sizes.has(cents(parseNumber(match[1]!)))) problems.add('amount');
   }
 

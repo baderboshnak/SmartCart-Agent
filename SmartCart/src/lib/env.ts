@@ -56,6 +56,32 @@ export function getVoiceConfig(): { apiKey: string; liveModel: string } {
   return { apiKey: env.GEMINI_API_KEY, liveModel: env.GEMINI_LIVE_MODEL };
 }
 
+export interface CheckoutConfig {
+  /** The server runs a hidden Chromium to fill customers' store carts. Off on hosts that cannot run it. */
+  enabled: boolean;
+  /** Encrypts stored store logins (SMARTCART_STORE_SESSION_KEY, 32 bytes in base64). */
+  sessionKey: string | null;
+  /** Most store browser sessions running at the same time on this server. */
+  maxBrowsers: number;
+  /** Rami Levy online store used when the customer's account has not chosen one. */
+  ramiLevyDefaultStoreId: number;
+}
+
+/** Settings for filling customers' carts on the stores' own websites (src/lib/checkout). */
+export function getCheckoutConfig(): CheckoutConfig {
+  const value = (name: string) => process.env[name]?.trim() || null;
+  const storeId = Number(value('RAMI_LEVY_ONLINE_STORE_ID') ?? '331');
+  if (!Number.isInteger(storeId) || storeId <= 0) throw new ConfigurationError('RAMI_LEVY_ONLINE_STORE_ID must be a positive whole number.');
+  const maxBrowsers = Number(value('SMARTCART_STORE_BROWSERS') ?? '3');
+  if (!Number.isInteger(maxBrowsers) || maxBrowsers < 1 || maxBrowsers > 20) throw new ConfigurationError('SMARTCART_STORE_BROWSERS must be a whole number from 1 to 20.');
+  return {
+    enabled: value('SMARTCART_CHECKOUT_ENABLED') === 'true',
+    sessionKey: value('SMARTCART_STORE_SESSION_KEY'),
+    maxBrowsers,
+    ramiLevyDefaultStoreId: storeId
+  };
+}
+
 /** Load .env for standalone scripts; existing variables always win. */
 export function loadEnvFileForScripts(path = '.env'): void {
   try {

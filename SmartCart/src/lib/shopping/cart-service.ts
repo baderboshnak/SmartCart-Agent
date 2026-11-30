@@ -8,8 +8,9 @@ import { SHOPPING_MODES, type Cart, type ConstraintEvidence } from '@/lib/shared
 import { QuantitySchema } from '@/lib/agent/schemas';
 import type { TerminalTrace } from '@/lib/server/terminal-trace';
 import { applyCartOperations, type CartOperation } from '@/lib/shopping/cart-ops';
-import { isCalculationFresh } from '@/lib/shopping/optimizer';
+import { selectableStoreKeys } from '@/lib/shopping/optimizer';
 import { CartPipeline } from '@/lib/shopping/pipeline';
+import { substituteChoice } from '@/lib/shopping/substitutions';
 import { validateQuantity } from '@/lib/shopping/request-items';
 
 const itemId = z.string().trim().min(1).max(64);
@@ -18,6 +19,8 @@ const itemId = z.string().trim().min(1).max(64);
 export const UiCartOperationSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('remove_item'), itemId }),
   z.object({ op: z.literal('set_quantity'), itemId, quantity: QuantitySchema }),
+  z.object({ op: z.literal('replace_catalog_product'), itemId, productId: z.string().trim().min(1).max(180) }),
+  z.object({ op: z.literal('reset_catalog_product'), itemId }),
   z.object({ op: z.literal('set_mode'), mode: z.enum(SHOPPING_MODES) }),
   z.object({ op: z.literal('select_store'), storeKey: z.string().trim().max(120).nullable() }),
   z.object({ op: z.literal('remove_constraint'), itemId, value: z.string().trim().min(1).max(60) }),
@@ -46,18 +49,26 @@ function constraintsUpdate(cart: Cart, id: string, edit: (entries: ConstraintEvi
   };
 }
 
-function toOperations(cart: Cart, operation: UiCartOperation): CartOperation[] {
+async function toOperations(db: Db, cart: Cart, operation: UiCartOperation): Promise<CartOperation[]> {
   switch (operation.op) {
     case 'remove_item':
       return [{ op: 'remove_items', itemIds: [operation.itemId] }];
     case 'set_quantity':
       return [{ op: 'set_quantity', itemId: operation.itemId, quantity: validateQuantity(operation.quantity) }];
+    case 'replace_catalog_product': {
+      const choice = await substituteChoice(db, cart, operation.itemId, operation.productId);
+      return [{
+        op: 'replace_catalog_product', itemId: operation.itemId, product: choice.product.name, catalogProductCode: choice.product.productCode,
+        requirements: choice.requirements, constraintEvidence: choice.constraintEvidence
+      }];
+    }
+    case 'reset_catalog_product':
+      return [{ op: 'reset_catalog_product', itemId: operation.itemId }];
     case 'set_mode':
       return [{ op: 'set_mode', mode: operation.mode }];
     case 'select_store': {
-      if (operation.storeKey) {
-        const complete = isCalculationFresh(cart) ? cart.calculation!.result.storeComparisons.map(store => store.storeKey) : [];
-        if (!complete.includes(operation.storeKey)) throw new ValidationError('That store has no complete verified basket.');
+      if (operation.storeKey && !selectableStoreKeys(cart).includes(operation.storeKey)) {
+        throw new ValidationError('That store is unavailable in the current comparison.');
       }
       return [{ op: 'select_store', storeKey: operation.storeKey || null }];
     }
@@ -96,7 +107,7 @@ export async function applyUiCartEdit(db: Db, sessionId: string, input: z.infer<
   const cart = await getOrCreateCart(db, sessionId);
   trace?.('cart.loaded', { revision: cart.revision, itemCount: cart.items.length });
   if (cart.revision !== input.expectedRevision) throw new ConflictError();
-  const operations = toOperations(cart, input.operation);
+  const operations = await toOperations(db, cart, input.operation);
   let saved = cart;
   let needsCalculation = input.operation.op === 'recalculate';
   if (operations.length) {

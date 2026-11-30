@@ -77,7 +77,7 @@ export function redactSecrets(text: string): string {
     .replace(/(mongodb(?:\+srv)?:\/\/)[^@\s/]+@/giu, '$1<redacted>@')
     .replace(/([?&](?:key|api_key|apikey)=)[^&\s"']+/giu, '$1[redacted]')
     .replace(/AIza[0-9A-Za-z_-]{20,}/gu, '[redacted]');
-  for (const name of ['GEMINI_API_KEY', 'MONGODB_URI']) {
+  for (const name of ['GEMINI_API_KEY', 'MONGODB_URI', 'SMARTCART_STORE_SESSION_KEY']) {
     const secret = process.env[name];
     if (secret && secret.length >= 8) result = result.split(secret).join('[redacted]');
   }

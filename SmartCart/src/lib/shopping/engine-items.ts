@@ -14,6 +14,7 @@ export interface EnginePlan {
 export function engineItemCore(item: CartItem): EngineItem {
   return {
     product: item.product,
+    ...(item.catalogProductCode ? { catalogProductCode: item.catalogProductCode } : {}),
     searchTerms: item.searchTerms,
     requirements: item.requirements,
     preferences: item.preferences,

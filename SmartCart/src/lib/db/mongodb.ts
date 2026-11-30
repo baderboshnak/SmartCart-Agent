@@ -3,6 +3,9 @@ import { getServerEnv } from '@/lib/env';
 import { DatabaseUnavailableError, errorMessage } from '@/lib/shared/errors';
 import type { AgentRunDocument, Cart, ShoppingSession, StoreDocument } from '@/lib/shared/types';
 import type { MatchCacheDocument } from '@/lib/db/match-cache.repository';
+import type { StoreSessionDocument } from '@/lib/db/store-sessions.repository';
+import type { SupplierProductDocument } from '@/lib/catalog/supplier-products';
+import type { SupplierSearchDocument } from '@/lib/catalog/supplier-search';
 import type { ProductDocument } from '@/lib/catalog/normalize';
 
 export const COLLECTIONS = {
@@ -11,7 +14,10 @@ export const COLLECTIONS = {
   sessions: 'shopping_sessions',
   carts: 'carts',
   agentRuns: 'agent_runs',
-  matchCache: 'match_cache'
+  matchCache: 'match_cache',
+  storeSessions: 'store_sessions',
+  supplierProducts: 'supplier_products',
+  supplierSearches: 'supplier_searches'
 } as const;
 
 interface MongoCache {
@@ -86,7 +92,10 @@ export const collections = {
   sessions: (db: Db): Collection<ShoppingSession> => db.collection<ShoppingSession>(COLLECTIONS.sessions),
   carts: (db: Db): Collection<Cart> => db.collection<Cart>(COLLECTIONS.carts),
   agentRuns: (db: Db): Collection<AgentRunDocument> => db.collection<AgentRunDocument>(COLLECTIONS.agentRuns),
-  matchCache: (db: Db): Collection<MatchCacheDocument> => db.collection<MatchCacheDocument>(COLLECTIONS.matchCache)
+  matchCache: (db: Db): Collection<MatchCacheDocument> => db.collection<MatchCacheDocument>(COLLECTIONS.matchCache),
+  storeSessions: (db: Db): Collection<StoreSessionDocument> => db.collection<StoreSessionDocument>(COLLECTIONS.storeSessions),
+  supplierProducts: (db: Db): Collection<SupplierProductDocument> => db.collection<SupplierProductDocument>(COLLECTIONS.supplierProducts),
+  supplierSearches: (db: Db): Collection<SupplierSearchDocument> => db.collection<SupplierSearchDocument>(COLLECTIONS.supplierSearches)
 };
 
 export type AnyDocument = Document;

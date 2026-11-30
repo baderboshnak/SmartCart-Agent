@@ -464,6 +464,100 @@ export function optimizeBaskets(itemFiles, {mode='balanced',maxPremiumPct=DEFAUL
   };
 }
 
+function bySplitCheapest(a, b) {
+  return a.line.costCents - b.line.costCents || b.line.preferencesSatisfiedCount - a.line.preferencesSatisfiedCount ||
+    a.line.packageCount - b.line.packageCount || a.storeKey.localeCompare(b.storeKey) || a.line.itemIndex - b.line.itemIndex;
+}
+function bySplitPreferences(a, b) {
+  return b.line.preferencesSatisfiedCount - a.line.preferencesSatisfiedCount || bySplitCheapest(a, b);
+}
+
+/**
+ * Multi-store basket, used only when the customer chooses to split the shopping between stores:
+ * every requested item (or one alternative of a choice group) is bought in the store that serves it
+ * best for the mode. Each store's part has the same shape as a single-store basket. The same
+ * fixed-package, confirmed-requirement rules apply; nothing uncertain or weighted is used.
+ * Balanced mode applies the premium per item: the most preferences within maxPremiumPct of that
+ * item's cheapest offer.
+ */
+export function optimizeSplitBasket(itemFiles, {mode='balanced',maxPremiumPct=DEFAULT_PREMIUM_PERCENT,request}={}) {
+  if (!Array.isArray(itemFiles) || !itemFiles.length ||
+      itemFiles.some(f => !f || !f.item || !Array.isArray(f.stores))) {
+    throw new Error('Provide at least one valid Step-4 shopping-options.json file, one per item.');
+  }
+  if (!['balanced','cheapest','preferences-first'].includes(mode)) throw new Error('Mode must be balanced, cheapest or preferences-first.');
+  if (!Number.isFinite(maxPremiumPct) || maxPremiumPct < 0 || maxPremiumPct > 100) {
+    throw new Error('maxPremiumPct must be a number between 0 and 100.');
+  }
+  itemFiles = orderedItemFiles(itemFiles, request);
+  const groups = groupItems(itemFiles);
+  const { budgetIls, budgetExclusive } = itemFiles[0].context ?? {};
+  const budgetCents = budgetIls === undefined ? null : toCents(budgetIls) - Number(budgetExclusive === true);
+  const storeKeys = [...new Set(itemFiles.flatMap(f => f.stores.map(s => s.storeKey)))].sort();
+  const storeInfo = new Map();
+  const availableByStore = new Map(storeKeys.map(storeKey => {
+    const available = itemFiles.map(f => (f.stores ?? []).find(s => s.storeKey === storeKey));
+    storeInfo.set(storeKey, available.find(Boolean));
+    return [storeKey, available];
+  }));
+
+  const chosen = [];
+  const missingItems = [];
+  for (const group of groups) {
+    const offers = [];
+    for (const storeKey of storeKeys) {
+      for (const line of storeGroupOffers(group, availableByStore.get(storeKey)).variants) offers.push({ storeKey, line });
+    }
+    if (!offers.length) {
+      for (const { file, itemIndex } of group) {
+        missingItems.push({
+          itemIndex, product: file.item.product,
+          ...(file.item.choiceGroup !== undefined ? { choiceGroup: file.item.choiceGroup } : {}),
+          reason: 'No compared store has a confirmed fixed-price package'
+        });
+      }
+      continue;
+    }
+    const cheapest = [...offers].sort(bySplitCheapest)[0];
+    let pick = cheapest;
+    if (mode === 'preferences-first') pick = [...offers].sort(bySplitPreferences)[0];
+    else if (mode === 'balanced') {
+      const limit = Math.floor(cheapest.line.costCents * (1 + maxPremiumPct / 100) + 1e-7);
+      pick = offers.filter(offer => offer.line.costCents <= limit).sort(bySplitPreferences)[0];
+    }
+    chosen.push(pick);
+  }
+
+  const stores = storeKeys.filter(storeKey => chosen.some(entry => entry.storeKey === storeKey)).map(storeKey => {
+    const lines = chosen.filter(entry => entry.storeKey === storeKey).map(entry => entry.line).sort((a, b) => a.itemIndex - b.itemIndex);
+    const store = storeInfo.get(storeKey);
+    const costCents = lines.reduce((sum, line) => sum + line.costCents, 0);
+    return {
+      storeKey, retailer: store.retailer, chainId: store.chainId, subChainId: store.subChainId, storeId: store.storeId,
+      totalPriceIls: money(costCents),
+      preferencesSatisfied: lines.reduce((sum, line) => sum + line.preferencesSatisfiedCount, 0),
+      preferencesPossible: lines.reduce((sum, line) => sum + line.preferencesSatisfied.length + line.preferencesMissed.length, 0),
+      packageCount: lines.reduce((sum, line) => sum + line.packageCount, 0),
+      items: lines,
+      status: 'CALCULATED_FIXED_PACKAGES_NOT_LIVE_AVAILABILITY'
+    };
+  });
+  const totalCents = chosen.reduce((sum, entry) => sum + entry.line.costCents, 0);
+  return {
+    mode, maxPremiumPct,
+    complete: missingItems.length === 0,
+    storeCount: stores.length,
+    totalPriceIls: money(totalCents),
+    preferencesSatisfied: stores.reduce((sum, store) => sum + store.preferencesSatisfied, 0),
+    preferencesPossible: stores.reduce((sum, store) => sum + store.preferencesPossible, 0),
+    packageCount: stores.reduce((sum, store) => sum + store.packageCount, 0),
+    stores,
+    missingItems,
+    overBudget: budgetCents !== null && totalCents > budgetCents,
+    note: 'Each store part is a separate order. Prices are catalog snapshots, not live availability, promotions, delivery fees or checkout.'
+  };
+}
+
 function usage() {
   return `Usage:\n  node smartcart-basket-optimizer.mjs [--mode balanced|cheapest|preferences-first] [--max-premium-pct 15] [--request shopping-request.json] [--output basket-results.json] shopping-options-0.json [shopping-options-1.json ...]\n\nDefault mode: balanced; default max basket price premium: 15%.`;
 }

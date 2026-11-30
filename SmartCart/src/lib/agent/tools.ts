@@ -4,7 +4,7 @@ import { ValidationError } from '@/lib/shared/errors';
 import type { Cart, CartItem } from '@/lib/shared/types';
 import { applyCartOperations, formatQuantity, type CartOperation } from '@/lib/shopping/cart-ops';
 import { summarizeCalculationForAgent, summarizeCartForAgent } from '@/lib/shopping/cart-view';
-import { isCalculationFresh, modeLabel, selectBasket } from '@/lib/shopping/optimizer';
+import { isCalculationFresh, modeLabel, selectableStoreKeys, shownBaskets } from '@/lib/shopping/optimizer';
 import type { CartPipeline, PipelineProgress } from '@/lib/shopping/pipeline';
 import { summarizeItemOptions } from '@/lib/shopping/quantity';
 import {
@@ -13,10 +13,11 @@ import {
 } from '@/lib/shopping/request-items';
 import { exploreProducts } from '@/lib/shopping/search';
 import type { TerminalTrace } from '@/lib/server/terminal-trace';
+import { substituteChoice } from '@/lib/shopping/substitutions';
 import { storeDisplayName } from '@/lib/catalog/normalize';
 import {
   AddItemsArgsSchema, AddItemsInputSchema, AddRecipeArgsSchema, AddRecipeInputSchema, ClarificationArgsSchema, ClearCartArgsSchema, EmptyArgsSchema,
-  ExplainArgsSchema, ItemIdsArgsSchema, RemoveItemsArgsSchema, ResizeShoppingPlanArgsSchema, SearchProductsArgsSchema, SearchProductsDeclarationSchema,
+  ExplainArgsSchema, ItemIdsArgsSchema, RemoveItemsArgsSchema, ReplaceProductArgsSchema, ResetProductArgsSchema, ResizeShoppingPlanArgsSchema, SearchProductsArgsSchema, SearchProductsDeclarationSchema,
   SelectStoreArgsSchema, SetBudgetArgsSchema, SetConstraintsArgsSchema, SetModeArgsSchema, SetQuantityArgsSchema,
   SetSearchTermsArgsSchema, UpdateCartArgsSchema, UpdateCartDeclarationSchema, type CartOperationInput
 } from '@/lib/agent/schemas';
@@ -55,7 +56,7 @@ function mentionsAmount(text: string, amount: number): boolean {
 }
 
 /** Convert one validated tool operation into a cart operation, enforcing grounding rules. */
-function toCartOperation(input: CartOperationInput, cart: Cart, context: ShoppingToolContext, covered: string[]): CartOperation {
+async function toCartOperation(input: CartOperationInput, cart: Cart, context: ShoppingToolContext, covered: string[]): Promise<CartOperation> {
   const message = context.userMessage.text;
   const others = covered.filter(quote => quote !== ('requestText' in input ? input.requestText : undefined));
   switch (input.op) {
@@ -97,6 +98,19 @@ function toCartOperation(input: CartOperationInput, cart: Cart, context: Shoppin
     case 'set_search_terms':
       itemsById(cart, [input.itemId]);
       return { op: 'set_search_terms', itemId: input.itemId, searchTerms: validateSearchTerms(input.searchTerms) };
+    case 'replace_product': {
+      assertUserQuote(message, input.userQuote, 'Swapping a product');
+      itemsById(cart, [input.itemId]);
+      const choice = await substituteChoice(context.db, cart, input.itemId, input.productId);
+      return {
+        op: 'replace_catalog_product', itemId: input.itemId, product: choice.product.name, catalogProductCode: choice.product.productCode,
+        requirements: choice.requirements, constraintEvidence: choice.constraintEvidence
+      };
+    }
+    case 'reset_product':
+      assertUserQuote(message, input.userQuote, 'Undoing a product swap');
+      itemsById(cart, [input.itemId]);
+      return { op: 'reset_catalog_product', itemId: input.itemId };
     case 'set_mode':
       assertUserQuote(message, input.userQuote, 'Changing the shopping mode');
       return { op: 'set_mode', mode: input.mode, ...(input.maxPremiumPct === undefined ? {} : { maxPremiumPct: input.maxPremiumPct }) };
@@ -110,9 +124,9 @@ function toCartOperation(input: CartOperationInput, cart: Cart, context: Shoppin
     case 'select_store': {
       assertUserQuote(message, input.userQuote, 'Selecting a store');
       if (!input.storeKey) return { op: 'select_store', storeKey: null };
-      const complete = isCalculationFresh(cart) ? cart.calculation!.result.storeComparisons.map(store => store.storeKey) : [];
-      if (!complete.includes(input.storeKey)) {
-        throw new ValidationError(`Store ${input.storeKey} has no complete verified basket. Complete stores: ${complete.join(', ') || 'none (call optimizeBasket first)'}.`);
+      const stores = selectableStoreKeys(cart);
+      if (!stores.includes(input.storeKey)) {
+        throw new ValidationError(`Store ${input.storeKey} is not in the current comparison. Compared stores: ${stores.join(', ') || 'none (call optimizeBasket first)'}.`);
       }
       return { op: 'select_store', storeKey: input.storeKey };
     }
@@ -152,7 +166,7 @@ export async function calculateAndSave(context: ShoppingToolContext): Promise<Ca
 /** The cart-changing tools Gemini is given; updateCart is their hidden batched form. */
 export const CART_TOOL_NAMES = new Set([
   'addItems', 'addRecipe', 'resizeShoppingPlan', 'removeItems', 'setQuantity', 'setConstraints', 'setSearchTerms',
-  'setShoppingMode', 'setBudget', 'selectStore', 'clearCart', 'updateCart'
+  'replaceProduct', 'resetProduct', 'setShoppingMode', 'setBudget', 'selectStore', 'clearCart', 'updateCart'
 ]);
 
 /**
@@ -176,7 +190,8 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
     const quotes = inputs.flatMap(operation =>
       'requestText' in operation ? [operation.requestText] : 'userQuote' in operation ? [operation.userQuote] : []);
     const covered = [...context.coveredQuotes, ...extraQuotes, ...quotes];
-    const operations = inputs.map(operation => toCartOperation(operation, cart, context, covered));
+    const operations: CartOperation[] = [];
+    for (const input of inputs) operations.push(await toCartOperation(input, cart, context, covered));
     const { cart: next, changes, calculationAffected, addedItemIds } = applyCartOperations(cart, operations);
     context.trace?.('cart.edit.saving', { operations: operations.map(operation => operation.op).join(','), revision: cart.revision });
     const saved = await saveCart(context.db, context.sessionId, cart.revision, mutableFields(next));
@@ -223,7 +238,7 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
     tool({
       name: 'updateCart',
       label: 'Updating your cart',
-      description: 'Apply several cart operations together: add_items, add_recipe, remove_items, set_quantity, set_constraints, set_search_terms, set_mode, set_budget, select_store, clear.',
+      description: 'Apply several cart operations together: add_items, add_recipe, resize_plan, remove_items, set_quantity, set_constraints, set_search_terms, replace_product, reset_product, set_mode, set_budget, select_store, clear.',
       argsSchema: UpdateCartArgsSchema,
       declarationSchema: UpdateCartDeclarationSchema,
       hidden: true,
@@ -273,6 +288,16 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
       argsSchema: SetSearchTermsArgsSchema
     }),
     cartAction({
+      name: 'replaceProduct', op: 'replace_product',
+      description: 'Replace a cart item with the specific catalog product the customer chose. Use the product id returned by searchProducts.',
+      argsSchema: ReplaceProductArgsSchema
+    }),
+    cartAction({
+      name: 'resetProduct', op: 'reset_product',
+      description: 'Undo a product replacement so SmartCart can choose a catalog product for the original request.',
+      argsSchema: ResetProductArgsSchema
+    }),
+    cartAction({
       name: 'setShoppingMode', op: 'set_mode',
       description: 'Choose how baskets are compared: balanced (default), cheapest ("make it cheaper") or preferences-first.',
       argsSchema: SetModeArgsSchema
@@ -283,7 +308,7 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
     }),
     cartAction({
       name: 'selectStore', op: 'select_store',
-      description: 'Show the complete basket of one store (a storeKey from compareStores), or "" for the recommended store.',
+      description: 'Show a store from compareStores, use "split" to buy from several stores, or use "" for the recommended store.',
       argsSchema: SelectStoreArgsSchema
     }),
     cartAction({
@@ -390,11 +415,13 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
         const saved = await withProgress(context, toolContext, () => calculateAndSave(context));
         if (!saved.items.length) return { data: { status: 'EMPTY' }, summary: 'The cart is empty' };
         const summary = summarizeCalculationForAgent(saved);
-        const shown = selectBasket(saved).basket;
+        const { parts, split } = shownBaskets(saved);
+        const shown = parts[0];
         return {
           data: summary,
-          summary: shown ? `${storeName(shown.storeKey)}: ₪${shown.totalPriceIls} (${modeLabel(saved.mode)})`
-            : saved.calculation?.status === 'VERIFICATION_FAILED' ? 'Verification failed' : 'No complete basket in any single store'
+          summary: split ? `Split between ${split.storeCount} stores: ₪${split.totalPriceIls} (${modeLabel(saved.mode)})`
+            : shown ? `${storeName(shown.storeKey)}: ₪${shown.totalPriceIls} (${modeLabel(saved.mode)})`
+              : saved.calculation?.status === 'VERIFICATION_FAILED' ? 'Verification failed' : 'No complete basket in any single store'
         };
       }
     }),
@@ -409,7 +436,10 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
         const cart = await loadCart();
         if (!isCalculationFresh(cart)) throw new ValidationError('There are no verified store comparisons for the current cart.');
         const summary = summarizeCalculationForAgent(cart) as Record<string, unknown>;
-        return { data: { stores: summary.stores, alternatives: summary.alternatives, note: summary.note }, summary: 'Store comparison ready' };
+        return {
+          data: { stores: summary.stores, alternatives: summary.alternatives, splitBetweenStores: summary.splitBetweenStores, note: summary.note },
+          summary: 'Store comparison ready'
+        };
       }
     }),
 
@@ -423,12 +453,14 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
         const cart = await loadCart();
         if (!isCalculationFresh(cart) || !cart.calculation) throw new ValidationError('There is no verified recommendation for the current cart.');
         const { calculation } = cart;
-        const { basket, isRecommended } = selectBasket(cart);
+        const { parts, split, isRecommended } = shownBaskets(cart);
+        const basket = split ? null : parts[0] ?? null;
         const result = calculation.result;
-        const lines = (basket?.items ?? [])
-          .filter(line => !args.itemId || calculation.itemIds[line.itemIndex] === args.itemId)
-          .map(line => ({
+        const lines = parts.flatMap(part => part.items.map(line => ({ line, storeKey: part.storeKey })))
+          .filter(({ line }) => !args.itemId || calculation.itemIds[line.itemIndex] === args.itemId)
+          .map(({ line, storeKey }) => ({
             item: line.item,
+            store: storeName(storeKey),
             requested: formatQuantity(line.requestedQuantity),
             purchased: `${line.purchasedQuantity.amount} ${line.purchasedQuantity.unit}`,
             extraBought: line.overbuy && line.overbuy.amount > 0 ? `${line.overbuy.amount} ${line.overbuy.unit}` : null,
@@ -446,8 +478,8 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
         const diagnostics = calculation.itemDiagnostics.filter(entry => !args.itemId || entry.itemId === args.itemId);
         return {
           data: {
-            store: basket ? storeName(basket.storeKey) : null,
-            totalIls: basket?.totalPriceIls ?? null,
+            store: split ? `split between ${split.stores.map(part => storeName(part.storeKey)).join(' and ')} (the customer chose this)` : basket ? storeName(basket.storeKey) : null,
+            totalIls: split?.totalPriceIls ?? basket?.totalPriceIls ?? null,
             isRecommended,
             modeRule: calculation.mode === 'balanced'
               ? `Balanced: most preferences among complete baskets up to ₪${result.balancedMaxPriceIls} (cheapest ₪${result.cheapestCompleteBasket?.totalPriceIls} + ${calculation.maxPremiumPct}%), then the lowest price.`
@@ -459,7 +491,7 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
             candidates: diagnostics.map(entry => ({ product: entry.product, candidates: entry.candidates, matched: entry.matched, uncertain: entry.uncertain, rejected: entry.rejected, uncertainExamples: entry.uncertainExamples })),
             verification: calculation.verification.passed ? 'passed' : calculation.verification.failures.slice(0, 3)
           },
-          summary: basket ? `Explained ${storeName(basket.storeKey)} at ₪${basket.totalPriceIls}` : 'No basket to explain'
+          summary: split ? `Explained the split basket at ₪${split.totalPriceIls}` : basket ? `Explained ${storeName(basket.storeKey)} at ₪${basket.totalPriceIls}` : 'No basket to explain'
         };
       }
     }),

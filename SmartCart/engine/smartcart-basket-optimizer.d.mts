@@ -102,6 +102,28 @@ export interface BasketResult {
   warning: string | null;
 }
 
+/** A basket split between stores: one single-store part per store used. */
+export interface SplitBasket {
+  mode: BasketMode;
+  maxPremiumPct: number;
+  /** Every requested item (or one alternative per choice group) is in some store part. */
+  complete: boolean;
+  storeCount: number;
+  totalPriceIls: number;
+  preferencesSatisfied: number;
+  preferencesPossible: number;
+  packageCount: number;
+  stores: Basket[];
+  missingItems: MissingItem[];
+  overBudget: boolean;
+  note: string;
+}
+
+export function optimizeSplitBasket(
+  itemFiles: unknown[],
+  options?: { mode?: BasketMode; maxPremiumPct?: number; request?: unknown }
+): SplitBasket;
+
 export function optimizeBaskets(
   itemFiles: unknown[],
   options?: { mode?: BasketMode; maxPremiumPct?: number; request?: unknown }

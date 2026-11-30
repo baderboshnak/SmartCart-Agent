@@ -7,6 +7,10 @@ import { VOICE_TOOL_NAME } from '@/lib/voice/constants';
 export { VOICE_TOOL_NAME };
 
 const HISTORY_MESSAGES = 12;
+/** The languages customers speak to SmartCart, given to speech recognition as hints. */
+export const VOICE_LANGUAGES = ['he-IL', 'en-US', 'ar-IL'] as const;
+/** Store, brand and product words that recognition otherwise mishears. */
+export const GROCERY_VOCABULARY = ['שופרסל', 'רמי לוי', 'תנובה', 'שטראוס', 'אסם', 'טרה', 'יטבתה', 'עלית', 'במבה', 'ביסלי', 'קוטג׳', 'חלב', 'ביצים', 'לחם', 'קמח', 'סוכר', 'שמן', 'גבינה', 'מוצרלה', 'עגבניות', 'מלפפונים', 'אחוז', 'ליטר', 'קילו', 'גרם', 'סל', 'עגלה', 'תחליף', 'SmartCart'] as const;
 const HISTORY_MESSAGE_CHARS = 600;
 /** The voice model's choice when it cannot tell which language it heard and the chat has no earlier messages. */
 const DEFAULT_VOICE_LANGUAGE: Language = 'he';
@@ -17,7 +21,7 @@ function voiceInstruction(unsure: Language, fromChat: boolean): string {
   return `You are the voice of SmartCart, a grocery shopping assistant for Israeli supermarkets (Shufersal and Rami Levy). You cannot see or change the cart yourself; ${VOICE_TOOL_NAME} does all shopping work.
 
 # Language
-- Customers speak Hebrew, English or Arabic. Always speak in the language of the customer's latest sentence. Use only Hebrew, English or Arabic, never any other language, not even for one word.
+- Customers speak Hebrew, English or Arabic. Always speak in the language of the customer's latest sentence. Use only Hebrew, English or Arabic, never any other language, not even for one word. Never treat the speech as Spanish, Portuguese or any other language.
 - If you cannot tell which of the three the customer spoke, use ${LANGUAGE_NAMES[unsure]}${fromChat ? ', the language of their recent messages' : ''}.
 - כשהלקוח מדבר עברית, ענה בעברית בלבד.
 - عندما يتحدث الزبون بالعربية، أجب بالعربية فقط.
@@ -63,7 +67,8 @@ export function buildLiveConfig(messages: readonly ChatMessage[] = []): LiveConn
     : instruction;
   return {
     responseModalities: [Modality.AUDIO],
-    inputAudioTranscription: {},
+    // Without hints Live guesses the language and often writes Hebrew as Spanish.
+    inputAudioTranscription: { languageCodes: [...VOICE_LANGUAGES], customVocabulary: [...GROCERY_VOCABULARY] },
     outputAudioTranscription: {},
     systemInstruction,
     tools: [{

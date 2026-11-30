@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { test } from 'node:test';
+import { decryptJson, encryptJson, parseSessionKey } from '@/lib/checkout/crypto';
+import { ramiLevyBasketUrl, resolveProductLinks, shufersalCodeCandidates } from '@/lib/checkout/links';
+import { basketTransferLines } from '@/lib/checkout/service';
+import type { Cart } from '@/lib/shared/types';
+
+const product = (productCode: string | null, packageCount: number) => ({ productCode, productName: `name ${productCode}`, packageCount });
+
+function cartWithBasket(retailer: string, items: Array<{ products: ReturnType<typeof product>[] }>): Cart {
+  const basket = { storeKey: `${retailer}:1:001:039`, retailer, items };
+  return {
+    items: [{ id: 'a' }],
+    itemsVersion: 3,
+    selectedStoreKey: null,
+    calculation: { status: 'COMPLETE', itemsVersion: 3, mode: 'balanced', result: { recommendedBasket: basket, storeComparisons: [] } }
+  } as unknown as Cart;
+}
+
+test('basket lines merge equal products and skip lines without a store code', () => {
+  const cart = cartWithBasket('rami_levy', [
+    { products: [product('7290004131074', 2)] },
+    { products: [product('7290004131074', 1), product(null, 4), product('1415290', 1)] }
+  ]);
+  const { retailer, lines } = basketTransferLines(cart);
+  assert.equal(retailer, 'rami_levy');
+  assert.deepEqual(lines.map(line => [line.productCode, line.packageCount]), [['7290004131074', 3], ['1415290', 1]]);
+});
+
+test('only Shufersal and Rami Levy baskets can be sent', () => {
+  assert.throws(() => basketTransferLines(cartWithBasket('victory', [{ products: [product('1', 1)] }])), /not supported/u);
+});
+
+test('a stale calculation cannot be sent', () => {
+  const cart = cartWithBasket('shufersal', [{ products: [product('1', 1)] }]);
+  cart.itemsVersion = 4;
+  assert.throws(() => basketTransferLines(cart), /no complete, verified basket/u);
+});
+
+test('Rami Levy basket import sends normalized barcodes and exact package quantities', () => {
+  const imported = ramiLevyBasketUrl([product('0001415290', 1), product('7290004131074', 2), product('1415290', 3)]);
+  assert.ok(imported);
+  const url = new URL(imported);
+  assert.equal(url.origin, 'https://www.rami-levy.co.il');
+  assert.equal(url.pathname, '/he/basket');
+  assert.equal(url.searchParams.get('items'), '1415290,4;7290004131074,2');
+  assert.equal(ramiLevyBasketUrl([]), null);
+  assert.equal(ramiLevyBasketUrl([product(null, 1)]), null);
+  assert.equal(ramiLevyBasketUrl([product('12,1;34', 1)]), null);
+  assert.equal(ramiLevyBasketUrl([product('12', 0.5)]), null);
+});
+
+test('Shufersal online code candidates: full barcode first, then the short form of Israeli barcodes', () => {
+  // Real pairs seen on shufersal.co.il: 7290000042015 is P_42015, 7290006199218 is P_6199218.
+  assert.deepEqual(shufersalCodeCandidates('7290000042015'), ['P_7290000042015', 'P_42015']);
+  assert.deepEqual(shufersalCodeCandidates('7290006199218'), ['P_7290006199218', 'P_6199218']);
+  assert.deepEqual(shufersalCodeCandidates('800897255145'), ['P_800897255145']);
+  assert.deepEqual(shufersalCodeCandidates('P_522319'), ['P_522319']);
+});
+
+test('Shufersal links use the code whose product page exists, and fall back to a search', async () => {
+  const exists = new Set(['P_42015', 'P_7290012497889']);
+  const fakeFetch = (async (url: string) => new Response(null, { status: exists.has(String(url).split('/p/')[1] ?? '') ? 301 : 404 })) as typeof fetch;
+  const links = await resolveProductLinks('shufersal', [
+    { productCode: '7290000042015', name: 'חלב', packageCount: 2 },
+    { productCode: '7290012497889', name: 'אומגה', packageCount: 1 },
+    { productCode: '800897221768', name: 'עפרון', packageCount: 1 }
+  ], { ramiLevyStore: 331, fetch: fakeFetch });
+  assert.deepEqual(links.map(link => [link.onlineCode, link.availableOnline]), [['P_42015', true], ['P_7290012497889', true], [null, false]]);
+  assert.equal(links[0]!.url, 'https://www.shufersal.co.il/online/he/p/P_42015');
+  assert.match(links[2]!.url, /\/search\?text=/u);
+});
+
+test('Rami Levy links come from one barcode lookup in the online store', async () => {
+  let calls = 0;
+  const fakeFetch = (async (_url: string, init?: RequestInit) => {
+    calls++;
+    const body = JSON.parse(String(init?.body));
+    assert.equal(body.store, 331);
+    assert.equal(body.itemsBy, 'barcode');
+    return Response.json({ data: [{ id: 3025, barcode: 7290004131074 }] });
+  }) as typeof fetch;
+  const links = await resolveProductLinks('rami_levy', [
+    { productCode: '7290004131074', name: 'חלב', packageCount: 2 },
+    { productCode: '7290000525969', name: 'מיץ', packageCount: 1 }
+  ], { ramiLevyStore: 331, fetch: fakeFetch });
+  assert.equal(calls, 1);
+  assert.deepEqual(links.map(link => [link.onlineCode, link.availableOnline]), [['3025', true], [null, false]]);
+});
+
+test('store sessions are encrypted and bound to their owner', () => {
+  const key = parseSessionKey(randomBytes(32).toString('base64'));
+  const state = { cookies: [{ name: 'JSESSIONID', value: 'secret' }], origins: [] };
+  const sealed = encryptJson(state, key, 'session-a:shufersal');
+  assert.ok(!sealed.includes('secret'));
+  assert.deepEqual(decryptJson(sealed, key, 'session-a:shufersal'), state);
+  assert.throws(() => decryptJson(sealed, key, 'session-b:shufersal'));
+  assert.throws(() => parseSessionKey('too-short'), /SMARTCART_STORE_SESSION_KEY/u);
+});

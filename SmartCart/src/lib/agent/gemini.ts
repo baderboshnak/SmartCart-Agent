@@ -47,7 +47,8 @@ export interface AgentModel {
 
 let cachedClient: { key: string; client: GoogleGenAI } | null = null;
 
-function client(apiKey: string): GoogleGenAI {
+/** One shared Gemini client per API key. */
+export function geminiClient(apiKey: string): GoogleGenAI {
   if (!cachedClient || cachedClient.key !== apiKey) cachedClient = { key: apiKey, client: new GoogleGenAI({ apiKey }) };
   return cachedClient.client;
 }
@@ -97,7 +98,7 @@ export function describeGeminiError(error: unknown): string {
 }
 
 export function createGeminiAgentModel(config: GeminiConfig): AgentModel {
-  const ai = client(config.apiKey);
+  const ai = geminiClient(config.apiKey);
   return {
     name: config.model,
     async generate({ systemInstruction, contents, tools, toolMode, signal }) {
@@ -138,7 +139,7 @@ export function createGeminiMatcher(
   config: GeminiConfig,
   options: { signal?: AbortSignal; timeoutMs?: number; onUsage?: (usage: TokenUsage) => void } = {}
 ): CallModel {
-  const ai = client(config.apiKey);
+  const ai = geminiClient(config.apiKey);
   return async ({ prompt, declaration }) => {
     const timeout = AbortSignal.timeout(options.timeoutMs ?? 90_000);
     const response = await ai.models.generateContent({

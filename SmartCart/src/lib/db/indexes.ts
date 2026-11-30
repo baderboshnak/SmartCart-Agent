@@ -92,6 +92,30 @@ export const INDEX_DEFINITIONS: IndexDefinition[] = [
     key: { productId: 1 },
     options: { name: 'match_cache_product' },
     purpose: 'Invalidate cached decisions for a changed product.'
+  },
+  {
+    collection: COLLECTIONS.storeSessions,
+    key: { sessionId: 1 },
+    options: { name: 'store_session_owner' },
+    purpose: 'The store accounts a shopping session has linked.'
+  },
+  {
+    collection: COLLECTIONS.storeSessions,
+    key: { expiresAt: 1 },
+    options: { name: 'store_session_ttl', expireAfterSeconds: 0 },
+    purpose: 'Encrypted store logins expire after 30 days without use.'
+  },
+  {
+    collection: COLLECTIONS.supplierProducts,
+    key: { expiresAt: 1 },
+    options: { name: 'supplier_product_ttl', expireAfterSeconds: 0 },
+    purpose: 'Product names and photos read from the store websites are refreshed after a few days.'
+  },
+  {
+    collection: COLLECTIONS.supplierSearches,
+    key: { expiresAt: 1 },
+    options: { name: 'supplier_search_ttl', expireAfterSeconds: 0 },
+    purpose: 'Search results from the store websites, in their order, are refreshed daily.'
   }
 ];
 

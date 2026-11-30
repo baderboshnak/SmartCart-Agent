@@ -1,10 +1,11 @@
 'use client';
 
-import { AlertTriangle, Check, Crown, Sparkles, Store, Trophy } from 'lucide-react';
+import { AlertTriangle, Check, Crown, Sparkles, Split, Store, TrendingDown, Trophy } from 'lucide-react';
+import { StoreSubstitutes } from '@/components/stores/store-substitutes';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Money } from '@/components/ui/money';
-import type { CartView, UiCartOperation } from '@/lib/client/api';
+import type { CartEditHandler, CartView } from '@/lib/client/api';
 import { fill, formatIls, priceDifference } from '@/lib/client/format';
 import { messages } from '@/lib/i18n/messages';
 import { cn } from '@/lib/utils';
@@ -18,12 +19,48 @@ function initials(storeName: string): string {
   return brand.split(/\s+/u).filter(Boolean).slice(0, 2).map(word => word[0]!.toUpperCase()).join('') || '?';
 }
 
-function StoreCard({ store, cheapest, highest, busy, onEdit }: {
+/** Buying the list in several stores: one order per store. */
+function SplitCard({ split, busy, onEdit }: { split: NonNullable<CartView['split']>; busy: boolean; onEdit: CartEditHandler }) {
+  const byStore = new Map<string, string[]>();
+  for (const line of split.lines) byStore.set(line.storeName, [...(byStore.get(line.storeName) ?? []), line.product]);
+  return (
+    <li className={cn('rounded-3xl border bg-card p-5 shadow-soft', split.isSelected ? 'border-primary/40 ring-4 ring-primary/10' : 'border-dashed border-border')}>
+      <div className="flex items-start gap-3">
+        <span aria-hidden className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-accent text-accent-foreground"><Split className="size-5" /></span>
+        <div className="min-w-0 flex-1">
+          <p className="font-semibold">{t.splitBasket}</p>
+          <p className="text-xs text-muted-foreground">{split.storeNames.join(' + ')}</p>
+          <div className="mt-1 flex flex-wrap gap-1">
+            {split.isSelected && <Badge variant="success"><Check />{t.selected}</Badge>}
+            {split.savingIls !== null && split.savingIls > 0 && <Badge variant="gold"><TrendingDown />{fill(t.splitSaves, { amount: formatIls(split.savingIls) })}</Badge>}
+          </div>
+        </div>
+        <p className="font-display text-[1.7rem] leading-none font-semibold"><Money value={split.totalPriceIls} /></p>
+      </div>
+      <ul className="mt-3 space-y-1 rounded-xl bg-surface p-3 text-xs">
+        {[...byStore].map(([storeName, products]) => (
+          <li key={storeName}><span className="font-semibold">{storeName}:</span> <bdi>{products.join(', ')}</bdi></li>
+        ))}
+      </ul>
+      <p className="mt-2 text-xs text-muted-foreground">{t.splitSeparateOrders}</p>
+      {!split.isSelected && (
+        <Button variant="outline" className="mt-3 w-full" disabled={busy} onClick={() => void onEdit({ op: 'select_store', storeKey: 'split' })}>
+          <Split />{t.useSplit}
+        </Button>
+      )}
+    </li>
+  );
+}
+
+function StoreCard({ store, cartItems, cheapest, highest, revision, busy, onEdit, onAsk }: {
   store: StoreView;
+  cartItems: CartView['items'];
   cheapest: number | null;
   highest: number | null;
+  revision: number;
   busy: boolean;
-  onEdit: (operation: UiCartOperation) => void;
+  onEdit: CartEditHandler;
+  onAsk?: (text: string) => void;
 }) {
   const complete = store.complete && typeof store.cheapestTotalIls === 'number';
   const total = store.cheapestTotalIls ?? 0;
@@ -71,11 +108,6 @@ function StoreCard({ store, cheapest, highest, busy, onEdit }: {
               </dd>
             </div>
           </dl>
-          {!store.isSelected && (
-            <Button variant="outline" className="mt-3 w-full" disabled={busy} onClick={() => onEdit({ op: 'select_store', storeKey: store.storeKey })}>
-              <Store />{t.useStore}
-            </Button>
-          )}
         </>
       ) : (
         <ul className="mt-3 space-y-1 rounded-xl bg-warning-soft p-3 text-xs text-foreground/75">
@@ -85,11 +117,19 @@ function StoreCard({ store, cheapest, highest, busy, onEdit }: {
           {store.note && <li>{store.note}</li>}
         </ul>
       )}
+      {store.isSelected && !store.complete && store.missingItems.length > 0 && (
+        <div className="mt-3"><StoreSubstitutes defaultOpen storeKey={store.storeKey} items={store.missingItems} cartItems={cartItems} revision={revision} busy={busy} onEdit={onEdit} onAsk={onAsk} /></div>
+      )}
+      {!store.isSelected && (
+        <Button variant="outline" className="mt-3 w-full" disabled={busy} onClick={() => void onEdit({ op: 'select_store', storeKey: store.storeKey })}>
+          <Store />{t.useStore}
+        </Button>
+      )}
     </li>
   );
 }
 
-export function StoreComparison({ cart, busy, onEdit }: { cart: CartView | null; busy: boolean; onEdit: (operation: UiCartOperation) => void }) {
+export function StoreComparison({ cart, busy, onEdit, onAsk }: { cart: CartView | null; busy: boolean; onEdit: CartEditHandler; onAsk?: (text: string) => void }) {
   if (!cart || !cart.stores.length) {
     return (
       <div className="flex flex-col items-center gap-3 rounded-3xl border border-dashed border-border px-6 py-12 text-center">
@@ -105,10 +145,13 @@ export function StoreComparison({ cart, busy, onEdit }: { cart: CartView | null;
     <div className="space-y-4">
       <p className="text-sm leading-relaxed text-muted-foreground">{t.storesIntro}</p>
       <ul className="space-y-3">
-        {cart.stores.map(store => <StoreCard key={store.storeKey} store={store} cheapest={cheapest} highest={highest} busy={busy} onEdit={onEdit} />)}
+        {cart.stores.map(store => (
+          <StoreCard key={store.storeKey} store={store} cartItems={cart.items} cheapest={cheapest} highest={highest} revision={cart.revision} busy={busy} onEdit={onEdit} onAsk={onAsk} />
+        ))}
+        {cart.split && <SplitCard split={cart.split} busy={busy} onEdit={onEdit} />}
       </ul>
-      {cart.basket && !cart.basket.isRecommended && (
-        <Button variant="ghost" className="w-full" disabled={busy} onClick={() => onEdit({ op: 'select_store', storeKey: null })}>
+      {cart.selectedStoreKey && (
+        <Button variant="ghost" className="w-full" disabled={busy} onClick={() => void onEdit({ op: 'select_store', storeKey: null })}>
           <Sparkles />{t.showRecommendation}
         </Button>
       )}

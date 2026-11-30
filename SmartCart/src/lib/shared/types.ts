@@ -1,11 +1,13 @@
 import type { ConstraintEvidence, EngineQuantity } from '@engine/engine-types.mjs';
-import type { BasketMode, BasketResult } from '@engine/smartcart-basket-optimizer.mjs';
+import type { BasketMode, BasketResult, SplitBasket } from '@engine/smartcart-basket-optimizer.mjs';
 
 export type { CatalogRecord, ConstraintEvidence, EngineItem, RequirementCheck } from '@engine/engine-types.mjs';
 
 export type ShoppingMode = BasketMode;
 export const SHOPPING_MODES = ['balanced', 'cheapest', 'preferences-first'] as const satisfies readonly ShoppingMode[];
 export const DEFAULT_MAX_PREMIUM_PCT = 15;
+/** selectedStoreKey value for the basket split between stores. */
+export const SPLIT_STORE_KEY = 'split';
 
 export const QUANTITY_UNITS = ['l', 'ml', 'kg', 'g', 'units', 'unspecified', 'bottle', 'can', 'loaf', 'bag', 'roll', 'capsule', 'pack'] as const;
 export type QuantityUnit = (typeof QUANTITY_UNITS)[number];
@@ -19,12 +21,15 @@ export type ItemOrigin =
 export interface CartItem {
   id: string;
   product: string;
+  catalogProductCode?: string;
   searchTerms: string[];
   requirements: string[];
   preferences: string[];
   constraintEvidence: ConstraintEvidence[];
   quantity: Quantity;
   sourceText?: string;
+  /** What the line asked for before the customer picked a specific product (restored on "let SmartCart choose"). */
+  original?: { product: string; requirements: string[]; preferences: string[]; constraintEvidence: ConstraintEvidence[] };
   /** Items sharing a group are alternatives; the basket buys exactly one of them. */
   choiceGroup?: string;
   origin: ItemOrigin;
@@ -91,6 +96,8 @@ export interface CartCalculation {
   /** Cart item ids in the engine's item order (itemIndex -> item id). */
   itemIds: string[];
   result: BasketResult;
+  /** The list bought across several stores (two or more store parts); null when no such split exists. */
+  split?: SplitBasket | null;
   verification: VerificationReport;
   itemDiagnostics: ItemDiagnostics[];
   catalog: { snapshotDates: string[]; priceUpdatedAtRange: { min: string | null; max: string | null } };

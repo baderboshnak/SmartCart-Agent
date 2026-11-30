@@ -1,0 +1,105 @@
+import type { Page } from 'playwright';
+import { StoreError, type ProductLink, type TransferLineResult } from '@/lib/checkout/types';
+
+const BASE = 'https://www.shufersal.co.il/online/he';
+
+// How this works (checked against the live site, 2026-11-25):
+// - /cart/add answers 200 with the mini-cart HTML even when nothing was added, so a status code
+//   proves nothing. The cart is read back instead.
+// - /cart/load returns the mini-cart; every line is
+//   <article data-product-code="P_…" data-entry-number="…" data-entry-qty="…">.
+// - /cart/update?entryNumber=…&qty=… sets the quantity of an existing line.
+// - The cart belongs to the Shufersal account, so the customer sees it on any device once signed in.
+// Online codes are resolved beforehand (links.ts). Functions passed to page.evaluate run in the
+// browser and cannot call helpers from this file.
+
+/** Log in with the customer's Shufersal email and password. The password is used once and never stored. */
+export async function loginShufersal(page: Page, username: string, password: string): Promise<void> {
+  await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' });
+  const usernameInput = page.locator('#j_username');
+  const visible = await usernameInput.waitFor({ state: 'visible', timeout: 15_000 }).then(() => true, () => false);
+  if (!visible) throw new StoreError('The Shufersal login page did not load. Try again in a minute.', 'STORE_LOGIN_FAILED');
+  await usernameInput.fill(username);
+  const passwordInput = page.locator('input[name="j_password"]');
+  await passwordInput.fill(password);
+  await passwordInput.locator('xpath=ancestor::form[1]').locator('button[type="submit"]').click();
+  await page.waitForURL(url => !url.pathname.includes('/login'), { timeout: 20_000 }).catch(() => {});
+  if (new URL(page.url()).pathname.includes('/login')) {
+    throw new StoreError('Shufersal did not accept this email and password.', 'STORE_LOGIN_FAILED');
+  }
+}
+
+type CartLines = Record<string, { entryNumber: string; quantity: number }>;
+
+/** The cart as Shufersal holds it: online code -> entry number and quantity. */
+async function readCart(page: Page): Promise<CartLines> {
+  return page.evaluate(async () => {
+    const response = await fetch('/online/he/cart/load?restoreCart=true', { credentials: 'include', signal: AbortSignal.timeout(20_000), headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+    const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
+    const lines: Record<string, { entryNumber: string; quantity: number }> = {};
+    for (const entry of doc.querySelectorAll('article[data-product-code][data-entry-number]')) {
+      const code = entry.getAttribute('data-product-code') ?? '';
+      lines[code] = { entryNumber: entry.getAttribute('data-entry-number') ?? '', quantity: Number(entry.getAttribute('data-entry-qty')) || 0 };
+    }
+    return lines;
+  });
+}
+
+/** Add a product, or set the quantity of a line that is already in the cart. */
+async function setQuantity(page: Page, code: string, quantity: number, existing: { entryNumber: string } | undefined): Promise<void> {
+  await page.evaluate(async ({ code, quantity, entryNumber }) => {
+    const csrfToken = document.querySelector<HTMLMetaElement>('meta[name="_csrf"]')?.content;
+    const csrfHeader = document.querySelector<HTMLMetaElement>('meta[name="_csrf_header"]')?.content || 'CSRFToken';
+    const headers: Record<string, string> = { Accept: 'text/html, */*; q=0.01', 'X-Requested-With': 'XMLHttpRequest' };
+    if (csrfToken) headers[csrfHeader] = csrfToken;
+    if (entryNumber !== null) {
+      await fetch(`/online/he/cart/update?entryNumber=${encodeURIComponent(entryNumber)}&qty=${quantity}&sellingMethod=BY_UNIT`, {
+        method: 'POST',
+        credentials: 'include', signal: AbortSignal.timeout(20_000),
+        headers: { ...headers, 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+        body: `quantity=${quantity}`
+      });
+      return;
+    }
+    await fetch('/online/he/cart/add?cartContext%5BopenFrom%5D=SEARCH&cartContext%5BrecommendationType%5D=REGULAR', {
+      method: 'POST',
+      credentials: 'include', signal: AbortSignal.timeout(20_000),
+      headers: { ...headers, 'Content-Type': 'application/json;charset=UTF-8' },
+      body: JSON.stringify({
+        affiliateCode: '',
+        comment: '',
+        frontQuantity: String(quantity),
+        productCode: code,
+        productCodePost: code,
+        qty: String(quantity),
+        sellingMethod: 'BY_UNIT'
+      })
+    });
+  }, { code, quantity, entryNumber: existing?.entryNumber ?? null });
+}
+
+/**
+ * Give every basket product exactly the basket's quantity in the customer's Shufersal cart (other
+ * products in the cart stay), and confirm each line by reading the cart back.
+ */
+export async function transferToShufersal(page: Page, products: ProductLink[]): Promise<TransferLineResult[]> {
+  // Any Shufersal page carries the session cookies and the CSRF meta tags the endpoints need.
+  await page.goto(BASE, { waitUntil: 'domcontentloaded' });
+  const signedIn = await page.evaluate(() => /\/logout/u.test(document.body.innerHTML)).catch(() => false);
+  if (!signedIn) throw new StoreError('Your Shufersal login has expired. Log in again.', 'STORE_NOT_LOGGED_IN');
+
+  const before = await readCart(page);
+  for (const product of products) {
+    const code = product.onlineCode;
+    if (!code || before[code]?.quantity === product.packageCount) continue;
+    await setQuantity(page, code, product.packageCount, before[code]);
+  }
+
+  const after = await readCart(page);
+  return products.map(({ onlineCode, availableOnline: _available, ...line }) => {
+    if (!onlineCode) return { ...line, status: 'NOT_FOUND_ONLINE', detail: 'Not sold on Shufersal Online' };
+    const quantity = after[onlineCode]?.quantity ?? 0;
+    if (quantity >= line.packageCount) return { ...line, status: 'ADDED', detail: null };
+    return { ...line, status: 'FAILED', detail: quantity ? `Only ${quantity} in the Shufersal cart` : 'Shufersal did not add it (it may be out of stock)' };
+  });
+}

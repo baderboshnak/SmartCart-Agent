@@ -136,6 +136,8 @@ export function SmartCartApp() {
   }, []);
 
   const send = useCallback((text: string) => { void runAgent(text); }, [runAgent]);
+  /** A request from the cart (for example a substitute described in words) goes to the assistant. */
+  const askFromCart = useCallback((text: string) => { setSheetOpen(false); send(text); }, [send]);
   const stop = () => abortRef.current?.abort();
 
   const toggleVoice = useCallback(async () => {
@@ -176,13 +178,14 @@ export function SmartCartApp() {
   useEffect(() => () => { void voiceRef.current?.stop(); }, []);
 
   const editCart = useCallback(async (operation: UiCartOperation) => {
-    if (!cart || cartBusy) return;
+    if (!cart || cartBusy) return false;
     setCartBusy(true);
     setNotice(null);
     try {
       const result = await api.editCart(cart.revision, operation);
       setCart(result.cart);
       if (result.recalculationError) setNotice(fill(t.recalculationError, { error: result.recalculationError }));
+      return true;
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         const latest = await api.getCart().catch(() => null);
@@ -191,6 +194,7 @@ export function SmartCartApp() {
       } else {
         setNotice(error instanceof ApiError ? error.message : t.connectionError);
       }
+      return false;
     } finally {
       setCartBusy(false);
     }
@@ -332,7 +336,7 @@ export function SmartCartApp() {
           </main>
 
           <aside className="hidden w-[27rem] shrink-0 flex-col border-s border-border/60 bg-card/55 backdrop-blur-xl lg:flex xl:w-[31rem]" aria-label={t.cartTitle}>
-            <CartTabs cart={cart} busy={busy} onEdit={editCart} />
+            <CartTabs cart={cart} busy={busy} onEdit={editCart} onAsk={askFromCart} />
           </aside>
         </div>
 
@@ -340,7 +344,7 @@ export function SmartCartApp() {
           <SheetContent className="lg:hidden">
             <SheetTitle className="sr-only">{t.cartTitle}</SheetTitle>
             <SheetDescription className="sr-only">{t.storesIntro}</SheetDescription>
-            <div className="flex min-h-0 flex-1 flex-col"><CartTabs cart={cart} busy={busy} onEdit={editCart} /></div>
+            <div className="flex min-h-0 flex-1 flex-col"><CartTabs cart={cart} busy={busy} onEdit={editCart} onAsk={askFromCart} /></div>
           </SheetContent>
         </Sheet>
       </div>

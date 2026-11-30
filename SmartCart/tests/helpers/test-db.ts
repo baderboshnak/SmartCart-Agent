@@ -3,6 +3,7 @@ import type { Db, MongoClient } from 'mongodb';
 import { importCatalog } from '@/lib/catalog/import';
 import { ensureIndexes } from '@/lib/db/indexes';
 import { connectMongo } from '@/lib/db/mongodb';
+import { setStoreSearchForTests } from '@/lib/catalog/supplier-search';
 import { loadEnvFileForScripts } from '@/lib/env';
 import { catalogFixture, catalogFixtureSha256 } from './fixtures';
 
@@ -16,6 +17,8 @@ export interface TestDatabase {
 }
 
 loadEnvFileForScripts();
+// Database tests never call the store websites; a test that needs their search order sets its own.
+setStoreSearchForTests(async () => []);
 
 /** Database tests run only when MONGODB_URI is configured. */
 export const databaseSkipReason = process.env.MONGODB_URI ? false : 'MONGODB_URI is not set; database tests are skipped.';

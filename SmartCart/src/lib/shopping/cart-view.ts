@@ -1,14 +1,18 @@
-import type { Basket } from '@engine/smartcart-basket-optimizer.mjs';
-import { storeDisplayName } from '@/lib/catalog/normalize';
-import type { Budget, Cart, CartItem, ItemDiagnostics, Quantity, ShoppingMode } from '@/lib/shared/types';
+import type { Basket, SplitBasket } from '@engine/smartcart-basket-optimizer.mjs';
+import { retailerLabel, storeDisplayName } from '@/lib/catalog/normalize';
+import { ramiLevyBasketUrl } from '@/lib/checkout/links';
+import { SPLIT_STORE_KEY, type Budget, type Cart, type CartItem, type ItemDiagnostics, type Quantity, type ShoppingMode } from '@/lib/shared/types';
 import { formatQuantity } from '@/lib/shopping/cart-ops';
-import { isCalculationFresh, selectBasket } from '@/lib/shopping/optimizer';
+import { availableSplit, isCalculationFresh, selectBasket, shownBaskets } from '@/lib/shopping/optimizer';
 
 export type CartStatus = 'EMPTY' | 'NEEDS_CALCULATION' | 'COMPLETE' | 'NO_COMPLETE_BASKET' | 'VERIFICATION_FAILED';
 
 export interface CartLineView {
   itemId: string;
   product: string;
+  /** The store this line is bought in (differs between lines of a split basket). */
+  storeKey: string;
+  storeName: string;
   requestedLabel: string;
   purchasedLabel: string;
   overbuyLabel: string | null;
@@ -29,6 +33,7 @@ export interface CartLineView {
 
 export interface CartView {
   revision: number;
+  selectedStoreKey: string | null;
   itemsVersion: number;
   mode: ShoppingMode;
   maxPremiumPct: number;
@@ -44,16 +49,42 @@ export interface CartView {
     sourceText: string | null;
     alternativeGroup: string | null;
     origin: CartItem['origin'];
+    /** The customer picked this exact product (a substitute); SmartCart can choose again. */
+    picked: boolean;
+    /** What the line asked for before the customer picked a product. */
+    originalProduct: string | null;
   }>;
   basket: null | {
+    /** A store key, or "split" when the list is bought in several stores. */
     storeKey: string;
     storeName: string;
+    isSplit: boolean;
     totalPriceIls: number;
     preferencesSatisfied: number;
     preferencesPossible: number;
     packageCount: number;
     isRecommended: boolean;
+    /** One order per store: a single part, or one per store of a split basket. */
+    parts: Array<{
+      storeKey: string;
+      storeName: string;
+      retailer: string;
+      totalPriceIls: number;
+      itemCount: number;
+      ramiLevyBasketUrl: string | null;
+    }>;
     lines: CartLineView[];
+  };
+  /** Buying the list across several stores, when that is possible. */
+  split: null | {
+    totalPriceIls: number;
+    storeNames: string[];
+    isSelected: boolean;
+    /** How much less than the cheapest single-store basket (null when no store has everything). */
+    savingIls: number | null;
+    preferencesSatisfied: number;
+    preferencesPossible: number;
+    lines: Array<{ itemId: string | null; product: string; storeName: string }>;
   };
   stores: Array<{
     storeKey: string;
@@ -84,10 +115,14 @@ const storeNameOf = (storeKey: string) => {
   return storeDisplayName(retailer, storeId);
 };
 
+const splitName = (split: SplitBasket) => [...new Set(split.stores.map(store => retailerLabel(store.retailer)))].join(' + ');
+
 function lineView(basket: Basket, itemIds: string[]): CartLineView[] {
   return basket.items.map(line => ({
     itemId: itemIds[line.itemIndex] ?? '',
     product: line.item,
+    storeKey: basket.storeKey,
+    storeName: storeNameOf(basket.storeKey),
     requestedLabel: formatQuantity(line.requestedQuantity),
     purchasedLabel: line.purchasedQuantity.unit === 'unspecified purchase'
       ? `${line.packageCount} package${line.packageCount === 1 ? '' : 's'}`
@@ -113,9 +148,12 @@ function lineView(basket: Basket, itemIds: string[]): CartLineView[] {
 export function toCartView(cart: Cart): CartView {
   const fresh = isCalculationFresh(cart);
   const calculation = fresh ? cart.calculation : null;
-  const status: CartStatus = !cart.items.length ? 'EMPTY' : !calculation ? 'NEEDS_CALCULATION' : calculation.status;
   const itemIds = calculation?.itemIds ?? [];
   const selection = selectBasket(cart);
+  const shown = shownBaskets(cart);
+  const split = availableSplit(cart);
+  const status: CartStatus = !cart.items.length ? 'EMPTY' : !calculation ? 'NEEDS_CALCULATION' :
+    calculation.status === 'VERIFICATION_FAILED' ? 'VERIFICATION_FAILED' : shown.parts.length ? 'COMPLETE' : 'NO_COMPLETE_BASKET';
   const result = calculation?.result;
   const recommendedKey = result?.recommendedBasket?.storeKey ?? null;
   const itemName = (index: number) => cart.items.find(item => item.id === itemIds[index])?.product ?? result?.requestedItems[index]?.product ?? 'item';
@@ -129,7 +167,7 @@ export function toCartView(cart: Cart): CartView {
     preferencesFirstSatisfied: store.preferencesFirst.preferencesSatisfied,
     preferencesPossible: store.preferencesFirst.preferencesPossible,
     isRecommended: store.storeKey === recommendedKey,
-    isSelected: selection.basket?.storeKey === store.storeKey,
+    isSelected: !shown.split && selection.basket?.storeKey === store.storeKey,
     missingItems: [],
     note: null
   }));
@@ -142,7 +180,7 @@ export function toCartView(cart: Cart): CartView {
     preferencesFirstSatisfied: null,
     preferencesPossible: null,
     isRecommended: false,
-    isSelected: false,
+    isSelected: cart.selectedStoreKey === store.storeKey,
     missingItems: store.missingItems.map(missing => ({
       itemId: itemIds[missing.itemIndex] ?? null,
       product: itemName(missing.itemIndex),
@@ -165,6 +203,7 @@ export function toCartView(cart: Cart): CartView {
 
   return {
     revision: cart.revision,
+    selectedStoreKey: cart.selectedStoreKey,
     itemsVersion: cart.itemsVersion,
     mode: cart.mode,
     maxPremiumPct: cart.maxPremiumPct,
@@ -179,17 +218,43 @@ export function toCartView(cart: Cart): CartView {
       preferences: item.preferences,
       sourceText: item.sourceText ?? null,
       alternativeGroup: item.choiceGroup ?? null,
-      origin: item.origin
+      origin: item.origin,
+      picked: Boolean(item.catalogProductCode),
+      originalProduct: item.catalogProductCode ? item.original?.product ?? null : null
     })),
-    basket: selection.basket ? {
-      storeKey: selection.basket.storeKey,
-      storeName: storeNameOf(selection.basket.storeKey),
-      totalPriceIls: selection.basket.totalPriceIls,
-      preferencesSatisfied: selection.basket.preferencesSatisfied,
-      preferencesPossible: selection.basket.preferencesPossible,
-      packageCount: selection.basket.packageCount,
-      isRecommended: selection.isRecommended,
-      lines: lineView(selection.basket, itemIds)
+    basket: shown.parts.length ? {
+      storeKey: shown.split ? SPLIT_STORE_KEY : shown.parts[0]!.storeKey,
+      storeName: shown.split ? splitName(shown.split) : storeNameOf(shown.parts[0]!.storeKey),
+      isSplit: Boolean(shown.split),
+      totalPriceIls: shown.split?.totalPriceIls ?? shown.parts[0]!.totalPriceIls,
+      preferencesSatisfied: shown.split?.preferencesSatisfied ?? shown.parts[0]!.preferencesSatisfied,
+      preferencesPossible: shown.split?.preferencesPossible ?? shown.parts[0]!.preferencesPossible,
+      packageCount: shown.split?.packageCount ?? shown.parts[0]!.packageCount,
+      isRecommended: shown.isRecommended,
+      parts: shown.parts.map(part => ({
+        storeKey: part.storeKey,
+        storeName: storeNameOf(part.storeKey),
+        retailer: part.retailer,
+        totalPriceIls: part.totalPriceIls,
+        itemCount: part.items.length,
+        ramiLevyBasketUrl: part.retailer === 'rami_levy' ? ramiLevyBasketUrl(part.items.flatMap(item => item.products)) : null
+      })),
+      lines: shown.parts.flatMap(part => lineView(part, itemIds)).sort((a, b) => itemIds.indexOf(a.itemId) - itemIds.indexOf(b.itemId))
+    } : null,
+    split: split ? {
+      totalPriceIls: split.totalPriceIls,
+      storeNames: split.stores.map(store => storeNameOf(store.storeKey)),
+      isSelected: Boolean(shown.split),
+      savingIls: result?.cheapestCompleteBasket
+        ? Math.round((result.cheapestCompleteBasket.totalPriceIls - split.totalPriceIls) * 100) / 100
+        : null,
+      preferencesSatisfied: split.preferencesSatisfied,
+      preferencesPossible: split.preferencesPossible,
+      lines: split.stores.flatMap(store => store.items.map(line => ({
+        itemId: itemIds[line.itemIndex] ?? null,
+        product: line.item,
+        storeName: storeNameOf(store.storeKey)
+      })))
     } : null,
     stores: [...complete, ...excluded],
     missingItems: [...missingEverywhere].map(([index, reason]) => ({ itemId: itemIds[index] ?? null, product: itemName(index), reason })),
@@ -217,7 +282,7 @@ export function toCartView(cart: Cart): CartView {
     catalog: calculation?.catalog ?? null,
     balancedMaxPriceIls: result?.balancedMaxPriceIls ?? null,
     calculatedAt: calculation?.calculatedAt ? new Date(calculation.calculatedAt).toISOString() : null,
-    selectedStoreUnavailable: Boolean(cart.selectedStoreKey && fresh && !selection.selectedStoreAvailable)
+    selectedStoreUnavailable: Boolean(cart.selectedStoreKey && fresh && !shown.split && !selection.selectedStoreAvailable)
   };
 }
 
@@ -247,8 +312,10 @@ export function summarizeCartForAgent(cart: Cart) {
   const fresh = isCalculationFresh(cart);
   const calculation = fresh ? cart.calculation : null;
   const selection = selectBasket(cart);
+  const shown = shownBaskets(cart);
   return {
     revision: cart.revision,
+    selectedStore: cart.selectedStoreKey === SPLIT_STORE_KEY ? 'split between stores' : cart.selectedStoreKey ? storeNameOf(cart.selectedStoreKey) : null,
     mode: cart.mode,
     maxPremiumPct: cart.maxPremiumPct,
     budget: cart.budget,
@@ -262,11 +329,19 @@ export function summarizeCartForAgent(cart: Cart) {
       origin: item.origin.type === 'RECIPE' ? `recipe: ${item.origin.dish}` : 'direct request',
       ...(item.origin.type === 'RECIPE' ? { planId: item.origin.recipePlanId } : {})
     })),
-    calculation: !cart.items.length ? 'EMPTY' : !calculation ? 'STALE_OR_MISSING' : {
-      status: calculation.status,
+    calculation: !cart.items.length ? 'EMPTY' : !calculation ? 'STALE_OR_MISSING: call optimizeBasket before quoting prices' : {
+      status: calculation.status === 'VERIFICATION_FAILED' ? 'VERIFICATION_FAILED' : shown.parts.length ? 'COMPLETE' : 'NO_COMPLETE_BASKET',
       verificationPassed: calculation.verification.passed,
-      shownBasket: basketForAgent(selection.basket, calculation.itemIds),
-      shownBasketIsRecommended: selection.isRecommended
+      ...(shown.split
+        ? {
+            shownBasket: {
+              splitBetweenStores: true,
+              totalIls: shown.split.totalPriceIls,
+              orders: shown.split.stores.map(part => basketForAgent(part, calculation.itemIds))
+            }
+          }
+        : { shownBasket: basketForAgent(selection.basket, calculation.itemIds) }),
+      shownBasketIsRecommended: shown.isRecommended
     },
     recipePlans: cart.recipePlans.map(plan => ({ planId: plan.id, dish: plan.dish, servings: plan.servings, servingsSource: plan.servingsSource }))
   };
@@ -302,6 +377,16 @@ export function summarizeCalculationForAgent(cart: Cart) {
         ...(store.reason ? { reason: store.reason } : {})
       }))
     ],
+    splitBetweenStores: calculation.split ? {
+      complete: calculation.split.complete,
+      totalIls: calculation.split.totalPriceIls,
+      overBudget: calculation.split.overBudget,
+      orders: calculation.split.stores.map(part => ({
+        store: storeNameOf(part.storeKey), totalIls: part.totalPriceIls, items: part.items.map(line => line.item)
+      })),
+      ...(calculation.split.missingItems.length ? { missingEverywhere: calculation.split.missingItems.map(item => item.product) } : {}),
+      howToChoose: 'Only when the customer agrees to shop in several stores: updateCart select_store with storeKey "split". Each store is a separate order.'
+    } : null,
     weightedEstimatesExcluded: result.weightedEstimatesExcluded.length,
     items: calculation.itemDiagnostics.map(diagnostic => ({
       itemId: diagnostic.itemId,

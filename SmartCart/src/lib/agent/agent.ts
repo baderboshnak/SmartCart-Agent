@@ -8,7 +8,7 @@ import { findStores } from '@/lib/db/stores.repository';
 import { AppError, errorMessage, RateLimitError, toPublicError, UnauthorizedError, ValidationError } from '@/lib/shared/errors';
 import type { AgentToolSummary, Cart, ChatMessage } from '@/lib/shared/types';
 import { summarizeCalculationForAgent, toCartView } from '@/lib/shopping/cart-view';
-import { isCalculationFresh, selectBasket } from '@/lib/shopping/optimizer';
+import { availableSplit, isCalculationFresh, shownBaskets } from '@/lib/shopping/optimizer';
 import { CartPipeline, type PipelineProgress } from '@/lib/shopping/pipeline';
 import type { AgentEventSink } from '@/lib/agent/events';
 import type { AgentModel, TokenUsage } from '@/lib/agent/gemini';
@@ -71,6 +71,9 @@ interface SummaryText {
   notPriced: string;
   unverified: string;
   noBasket: (missing: string[]) => string;
+  substitutions: string;
+  splitOffer: (count: number, total: number) => string;
+  split: (count: number, total: number) => string;
   basket: (store: string, totalIls: number, items: number, met: number, possible: number) => string;
   snapshot: string;
 }
@@ -86,7 +89,10 @@ const SUMMARY_TEXT: Record<Language, SummaryText> = {
     stale: 'I updated your cart, but I could not finish calculating prices. Ask me to try again.',
     notPriced: 'I don’t have verified prices for the current cart yet.',
     unverified: 'I could not verify the basket against the catalog, so I am not showing a total. Please try again.',
-    noBasket: missing => `No single store has confirmed products for every item${missing.length ? ` (missing: ${missing.join(', ')})` : ''}. I did not mix stores.`,
+    noBasket: missing => `No single store has confirmed products for every item${missing.length ? ` (missing: ${missing.join(', ')})` : ''}.`,
+    substitutions: 'You can pick substitutes for the missing items.',
+    splitOffer: (count, total) => `You can pick substitutes or buy the list in ${count} stores for ₪${total}.`,
+    split: (count, total) => `Split between ${count} stores: ₪${total} in total.`,
     basket: (store, total, items, met, possible) => `${store}: ₪${total} for ${items} item(s), ${met}/${possible} preferences met.`,
     snapshot: 'Prices are catalog snapshots, not live checkout prices.'
   },
@@ -100,7 +106,10 @@ const SUMMARY_TEXT: Record<Language, SummaryText> = {
     stale: 'עדכנתי את העגלה, אבל לא הצלחתי לסיים לחשב את המחירים. בקשו ממני לנסות שוב.',
     notPriced: 'עדיין אין לי מחירים מאומתים לעגלה הנוכחית.',
     unverified: 'לא הצלחתי לאמת את הסל מול הקטלוג, ולכן לא מוצג סכום כולל. נסו שוב בבקשה.',
-    noBasket: missing => `אין חנות אחת עם מוצרים מאושרים לכל הפריטים${missing.length ? ` (חסרים: ${missing.join(', ')})` : ''}. לא שילבתי בין חנויות.`,
+    noBasket: missing => `אין חנות אחת עם מוצרים מאושרים לכל הפריטים${missing.length ? ` (חסרים: ${missing.join(', ')})` : ''}.`,
+    substitutions: 'אפשר לבחור תחליפים לפריטים החסרים.',
+    splitOffer: (count, total) => `אפשר לבחור תחליפים או לקנות את הרשימה ב־${count} חנויות בסכום כולל של ₪${total}.`,
+    split: (count, total) => `פיצול בין ${count} חנויות, בסכום כולל של ₪${total}.`,
     basket: (store, total, items, met, possible) => `${store}: ₪${total} עבור ${items === 1 ? 'פריט אחד' : `${items} פריטים`}, עמידה בהעדפות: ${met}/${possible}.`,
     snapshot: 'המחירים לקוחים מתמונת מצב של הקטלוג, ולא מהקופה בזמן אמת.'
   },
@@ -114,7 +123,10 @@ const SUMMARY_TEXT: Record<Language, SummaryText> = {
     stale: 'حدّثت سلتك، لكن لم أتمكن من إكمال حساب الأسعار. اطلب مني المحاولة مرة أخرى.',
     notPriced: 'ليست لدي أسعار مؤكدة للسلة الحالية بعد.',
     unverified: 'لم أتمكن من التحقق من السلة مقابل الكتالوج، لذلك لا أعرض المجموع. يرجى المحاولة مرة أخرى.',
-    noBasket: missing => `لا يوجد متجر واحد فيه منتجات مؤكدة لكل الأصناف${missing.length ? ` (الأصناف الناقصة: ${missing.join('، ')})` : ''}. لم أجمع بين متاجر مختلفة.`,
+    noBasket: missing => `لا يوجد متجر واحد فيه منتجات مؤكدة لكل الأصناف${missing.length ? ` (الأصناف الناقصة: ${missing.join('، ')})` : ''}.`,
+    substitutions: 'يمكنك اختيار بدائل للأصناف الناقصة.',
+    splitOffer: (count, total) => `يمكنك اختيار بدائل أو شراء القائمة من ${count} متاجر مقابل ₪${total}.`,
+    split: (count, total) => `القائمة مقسّمة على ${count} متاجر بإجمالي ₪${total}.`,
     basket: (store, total, items, met, possible) => `${store}: ₪${total} — عدد الأصناف: ${items}، التفضيلات المحققة: ${met}/${possible}.`,
     snapshot: 'الأسعار مأخوذة من نسخة محفوظة من الكتالوج، وليست أسعار الدفع الحالية.'
   }
@@ -126,15 +138,19 @@ export function fallbackSummary(cart: Cart, language: Language = 'en', cartChang
   if (!cart.items.length) return text.empty;
   if (!isCalculationFresh(cart) || !cart.calculation) return cartChanged ? text.stale : text.notPriced;
   if (cart.calculation.status === 'VERIFICATION_FAILED') return text.unverified;
-  const { basket } = selectBasket(cart);
-  if (!basket) {
+  const { parts, split } = shownBaskets(cart);
+  if (!parts.length) {
     const missing = cart.calculation.result.excludedStores.flatMap(store => store.missingItems.map(item => item.product));
-    return text.noBasket([...new Set(missing)]);
+    const offer = availableSplit(cart);
+    return [text.noBasket([...new Set(missing)]), offer ? text.splitOffer(offer.storeCount, offer.totalPriceIls) : text.substitutions].join(' ');
   }
-  const lines = basket.items.map(line => `• ${line.item}: ${line.products.map(product => `${product.packageCount} × ${product.productName}`).join(' + ')} — ₪${line.totalPriceIls}`);
-  return [
+  const describe = (basket: (typeof parts)[number]) => [
     text.basket(storeName(basket.storeKey), basket.totalPriceIls, basket.items.length, basket.preferencesSatisfied, basket.preferencesPossible),
-    ...lines,
+    ...basket.items.map(line => `• ${line.item}: ${line.products.map(product => `${product.packageCount} × ${product.productName}`).join(' + ')} — ₪${line.totalPriceIls}`)
+  ];
+  return [
+    ...(split ? [text.split(split.storeCount, split.totalPriceIls)] : []),
+    ...parts.flatMap(describe),
     text.snapshot
   ].join('\n');
 }

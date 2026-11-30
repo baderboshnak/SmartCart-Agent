@@ -106,6 +106,10 @@ export const SetSearchTermsArgsSchema = z.object({
   itemId,
   searchTerms: z.array(z.string().trim().min(1).max(60)).min(1).max(6).describe('Hebrew catalog names for the product itself, without brand or qualifiers. Never a broader category or a substitute.')
 });
+export const ReplaceProductArgsSchema = z.object({
+  itemId, productId: z.string().trim().min(1).max(180).describe('The id of a product from searchProducts results.'), userQuote
+});
+export const ResetProductArgsSchema = z.object({ itemId, userQuote });
 export const SetModeArgsSchema = z.object({ mode: z.enum(SHOPPING_MODES), maxPremiumPct: z.number().min(0).max(100).optional(), userQuote });
 export const SetBudgetArgsSchema = z.object({
   budgetIls: z.number().positive().max(100_000).optional().describe('Maximum basket total in shekels. Omit to remove the budget.'),
@@ -113,7 +117,7 @@ export const SetBudgetArgsSchema = z.object({
   userQuote
 });
 export const SelectStoreArgsSchema = z.object({
-  storeKey: z.string().trim().max(120).describe('A storeKey from compareStores, or "" for the recommended store.'),
+  storeKey: z.string().trim().max(120).describe('A storeKey from compareStores, "split" to buy from several stores, or "" for the recommended store.'),
   userQuote
 });
 export const ClearCartArgsSchema = z.object({ userQuote });
@@ -127,6 +131,8 @@ export const CartOperationSchema = z.discriminatedUnion('op', [
   SetQuantityArgsSchema.extend({ op: z.literal('set_quantity') }),
   SetConstraintsArgsSchema.extend({ op: z.literal('set_constraints') }),
   SetSearchTermsArgsSchema.extend({ op: z.literal('set_search_terms') }),
+  ReplaceProductArgsSchema.extend({ op: z.literal('replace_product') }),
+  ResetProductArgsSchema.extend({ op: z.literal('reset_product') }),
   SetModeArgsSchema.extend({ op: z.literal('set_mode') }),
   SetBudgetArgsSchema.extend({ op: z.literal('set_budget') }),
   SelectStoreArgsSchema.extend({ op: z.literal('select_store') }),
@@ -139,16 +145,20 @@ export const UpdateCartArgsSchema = z.object({ operations: z.array(CartOperation
 
 /** Flat schema for the model: one object with an op discriminator and optional fields. */
 const FlatOperationSchema = z.object({
-  op: z.enum(['add_items', 'add_recipe', 'remove_items', 'set_quantity', 'set_constraints', 'set_search_terms', 'set_mode', 'set_budget', 'select_store', 'clear'])
-    .describe('add_items: requestText+items. add_recipe: requestText+recipe. remove_items: itemIds+userQuote. set_quantity: itemId+quantity+userQuote. set_constraints: itemId+constraints (the complete new list)+userQuote. set_search_terms: itemId+searchTerms. set_mode: mode(+maxPremiumPct)+userQuote. set_budget: budgetIls(+budgetExclusive; omit budgetIls to remove)+userQuote. select_store: storeKey ("" for the recommendation)+userQuote. clear: userQuote.'),
+  op: z.enum(['add_items', 'add_recipe', 'resize_plan', 'remove_items', 'set_quantity', 'set_constraints', 'set_search_terms', 'replace_product', 'reset_product', 'set_mode', 'set_budget', 'select_store', 'clear'])
+    .describe('add_items: requestText+items. add_recipe: requestText+recipe. resize_plan: planId+servings+quantities+userQuote. remove_items: itemIds+userQuote. set_quantity: itemId+quantity+userQuote. set_constraints: itemId+constraints (the complete new list)+userQuote. set_search_terms: itemId+searchTerms. replace_product: itemId+productId (a product id from searchProducts results)+userQuote. reset_product: itemId+userQuote (SmartCart chooses the product again). set_mode: mode(+maxPremiumPct)+userQuote. set_budget: budgetIls(+budgetExclusive; omit budgetIls to remove)+userQuote. select_store: storeKey ("" for the recommendation, "split" to buy in several stores)+userQuote. clear: userQuote.'),
   requestText: quote.optional().describe('For add_items/add_recipe: the shopping wording copied verbatim from the customer\'s latest message, covering every item and all its qualifiers.'),
   items: z.array(ExtractedItemSchema).max(20).optional(),
   recipe: RecipeSchema.optional(),
+  planId: itemId.optional(),
+  servings: z.number().int().min(1).max(100).optional(),
+  quantities: ResizeShoppingPlanArgsSchema.shape.quantities.optional(),
   itemIds: z.array(itemId).max(40).optional(),
   itemId: itemId.optional(),
   quantity: QuantitySchema.optional(),
   constraints: z.array(ConstraintSchema).max(10).optional().describe('The item\'s complete constraint list after the change.'),
   searchTerms: z.array(z.string().trim().min(1).max(60)).max(6).optional(),
+  productId: z.string().max(180).optional().describe('For replace_product: the id of a product from searchProducts results.'),
   mode: z.enum(SHOPPING_MODES).optional(),
   maxPremiumPct: z.number().min(0).max(100).optional(),
   budgetIls: z.number().positive().max(100_000).optional(),

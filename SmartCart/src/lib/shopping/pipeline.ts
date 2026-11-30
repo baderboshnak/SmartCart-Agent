@@ -11,9 +11,10 @@ import type { Cart, CartCalculation, CartItem, ItemDiagnostics } from '@/lib/sha
 import { buildEnginePlan, engineItemCore } from '@/lib/shopping/engine-items';
 import { createLimiter, type Limiter } from '@/lib/shopping/limiter';
 import { matchItemCandidates, type MatchOutcome } from '@/lib/shopping/matching';
-import { optimizeCart } from '@/lib/shopping/optimizer';
+import { optimizeCart, optimizeSplit } from '@/lib/shopping/optimizer';
 import { buildItemOptions, summarizeItemOptions } from '@/lib/shopping/quantity';
 import { searchItemCandidates, type SearchOutcome } from '@/lib/shopping/search';
+import { approvedCatalogMatches } from '@/lib/shopping/substitutions';
 import { productIdsIn, verifyBasketResult } from '@/lib/shopping/validation';
 
 export interface PipelineProgress {
@@ -62,7 +63,7 @@ export class CartPipeline {
 
   search(item: CartItem): Promise<SearchOutcome> {
     const { db, trace } = this.deps;
-    const key = JSON.stringify(item.searchTerms);
+    const key = JSON.stringify([item.catalogProductCode, item.searchTerms]);
     let pending = this.searches.get(key);
     if (!pending) {
       trace?.('pipeline.search.started', { itemId: item.id });
@@ -96,6 +97,9 @@ export class CartPipeline {
     const { db, signal, trace } = this.deps;
     const search = await this.search(item);
     const core = engineItemCore(item);
+    if (item.catalogProductCode) {
+      return { search, match: { results: approvedCatalogMatches(core, search.candidates), cachedDecisions: 0, sharedDecisions: 0, evaluated: 0, modelCalls: 0, durationMs: 0 } };
+    }
     const key = `${itemFingerprint(core)}:${sha256(search.candidates.map(candidate => candidate._id).join(','))}`;
     let pending = this.matches.get(key);
     if (!pending) {
@@ -224,6 +228,7 @@ export class CartPipeline {
     this.progress({ stage: 'optimize', message: 'Comparing complete baskets in each store' });
     const optimizeStarted = Date.now();
     const result = optimizeCart(files, plan, cart.mode, cart.maxPremiumPct);
+    const split = optimizeSplit(files, plan, cart.mode, cart.maxPremiumPct);
     trace?.('pipeline.optimize.completed', {
       completeStores: result.storeComparisons.length, excludedStores: result.excludedStores.length, durationMs: Date.now() - optimizeStarted
     });
@@ -241,9 +246,9 @@ export class CartPipeline {
     trace?.('pipeline.verify.started');
     this.progress({ stage: 'verify', message: 'Double-checking every price against the catalog' });
     const verifyStarted = Date.now();
-    const products = await findProductsByIds(db, productIdsIn(result));
+    const products = await findProductsByIds(db, productIdsIn(result, split));
     const verification = verifyBasketResult({
-      result, items: plan.items, products, mode: cart.mode, maxPremiumPct: cart.maxPremiumPct, budget: cart.budget
+      result, split, items: plan.items, products, mode: cart.mode, maxPremiumPct: cart.maxPremiumPct, budget: cart.budget
     });
     const status = !verification.passed ? 'VERIFICATION_FAILED' : result.recommendedBasket ? 'COMPLETE' : 'NO_COMPLETE_BASKET';
     trace?.('pipeline.verify.completed', {
@@ -259,6 +264,7 @@ export class CartPipeline {
       maxPremiumPct: cart.maxPremiumPct,
       itemIds: cart.items.map(item => item.id),
       result,
+      split,
       verification,
       itemDiagnostics: diagnostics,
       catalog: { snapshotDates: [...snapshotDates].sort(), priceUpdatedAtRange: { min: minDate, max: maxDate } },

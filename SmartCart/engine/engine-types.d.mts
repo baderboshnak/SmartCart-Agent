@@ -21,6 +21,7 @@ export interface EngineQuantity {
 /** One requested shopping line as the engines consume it. */
 export interface EngineItem {
   product: string;
+  catalogProductCode?: string;
   searchTerms: string[];
   requirements: string[];
   preferences: string[];

@@ -16,6 +16,16 @@ export type CartOperation =
   | { op: 'resize_plan'; planId: string; servings: number; quantities: Array<{ itemId: string; quantity: Quantity }> }
   | { op: 'remove_items'; itemIds: string[] }
   | { op: 'set_quantity'; itemId: string; quantity: Quantity }
+  | {
+      op: 'replace_catalog_product';
+      itemId: string;
+      product: string;
+      catalogProductCode: string;
+      /** The line's requirements after the choice (ones the product does not prove are dropped). */
+      requirements?: string[];
+      constraintEvidence?: ConstraintEvidence[];
+    }
+  | { op: 'reset_catalog_product'; itemId: string }
   | { op: 'set_constraints'; itemId: string; requirements: string[]; preferences: string[]; constraintEvidence: ConstraintEvidence[] }
   | { op: 'set_search_terms'; itemId: string; searchTerms: string[] }
   | { op: 'set_mode'; mode: ShoppingMode; maxPremiumPct?: number }
@@ -182,6 +192,34 @@ export function applyCartOperations(cart: Cart, operations: CartOperation[], now
           })
         }));
         for (const item of removed) changes.push(`Removed ${item.product}.`);
+        calculationAffected = true;
+        break;
+      }
+      case 'replace_catalog_product': {
+        const item = findItem(next, operation.itemId);
+        const requirements = operation.requirements ?? item.requirements;
+        const constraintEvidence = operation.constraintEvidence ?? item.constraintEvidence;
+        const dropped = item.requirements.filter(value => !requirements.includes(value));
+        replaceItem(operation.itemId, {
+          product: operation.product,
+          catalogProductCode: operation.catalogProductCode,
+          requirements,
+          constraintEvidence,
+          original: item.original ?? {
+            product: item.product, requirements: item.requirements, preferences: item.preferences, constraintEvidence: item.constraintEvidence
+          }
+        });
+        changes.push(`Selected ${operation.product} instead of ${item.original?.product ?? item.product}${dropped.length ? ` (no longer required: ${dropped.join(', ')})` : ''}.`);
+        calculationAffected = true;
+        break;
+      }
+      case 'reset_catalog_product': {
+        const item = findItem(next, operation.itemId);
+        if (!item.catalogProductCode) throw new ValidationError(`${item.product} has no picked product to undo.`);
+        const { catalogProductCode: _code, original, ...rest } = item;
+        const restored: CartItem = original ? { ...rest, ...original } : rest;
+        next.items = next.items.map(entry => (entry.id === item.id ? restored : entry));
+        changes.push(`SmartCart chooses the product for ${restored.product} again.`);
         calculationAffected = true;
         break;
       }

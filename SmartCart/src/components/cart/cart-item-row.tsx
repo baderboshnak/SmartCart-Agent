@@ -1,25 +1,30 @@
 'use client';
 
 import { useState } from 'react';
-import { Check, Heart, Lock, Package, Pencil, Trash2, X } from 'lucide-react';
+import { ProductPhoto } from '@/components/cart/product-photo';
+import { ItemSubstitutes } from '@/components/cart/substitute-picker';
+import { Check, ExternalLink, Heart, Lock, Package, Pencil, Store, Trash2, UserCheck, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import type { CartView, UiCartOperation } from '@/lib/client/api';
+import type { CartEditHandler, CartView } from '@/lib/client/api';
+import { useSupplierProducts } from '@/lib/client/use-supplier-products';
 import { fill, formatIls, friendlyAmount } from '@/lib/client/format';
 import { productEmoji } from '@/lib/client/product-emoji';
 import { messages } from '@/lib/i18n/messages';
+import { QUANTITY_UNITS, type QuantityUnit } from '@/lib/shared/types';
 import { cn } from '@/lib/utils';
 
 type Item = CartView['items'][number];
 type Line = NonNullable<CartView['basket']>['lines'][number];
 
 const t = messages.en;
-const UNITS = ['units', 'g', 'kg', 'ml', 'l', 'bottle', 'can', 'loaf', 'bag', 'roll', 'capsule', 'unspecified'] as const;
 
-function QuantityEditor({ item, onSave, onCancel, busy }: { item: Item; onSave: (amount: number, unit: string) => void; onCancel: () => void; busy: boolean }) {
+function QuantityEditor({ item, onSave, onCancel, busy }: { item: Item; onSave: (amount: number, unit: QuantityUnit) => void; onCancel: () => void; busy: boolean }) {
   const [amount, setAmount] = useState(String(item.quantity.amount || 1));
-  const [unit, setUnit] = useState<string>(item.quantity.unit);
+  const [unit, setUnit] = useState<QuantityUnit>(() =>
+    QUANTITY_UNITS.find(option => option !== 'unspecified' && option === item.quantity.unit) ?? 'pack'
+  );
   const numeric = Number(amount);
   const valid = unit === 'unspecified' || (Number.isFinite(numeric) && numeric > 0);
   return (
@@ -33,6 +38,7 @@ function QuantityEditor({ item, onSave, onCancel, busy }: { item: Item; onSave: 
       <Input
         aria-label={t.amount}
         type="number"
+        inputMode="decimal"
         min="0"
         step="any"
         value={unit === 'unspecified' ? '' : amount}
@@ -44,10 +50,14 @@ function QuantityEditor({ item, onSave, onCancel, busy }: { item: Item; onSave: 
       <select
         aria-label={t.unit}
         value={unit}
-        onChange={event => setUnit(event.target.value)}
+        onChange={event => setUnit(event.target.value as QuantityUnit)}
         className="h-9 rounded-lg border border-input bg-card px-2.5 text-sm shadow-soft outline-none focus-visible:border-primary/50 focus-visible:ring-4 focus-visible:ring-ring/20"
       >
-        {UNITS.map(option => <option key={option} value={option}>{option === 'unspecified' ? t.onePackage : option}</option>)}
+        {QUANTITY_UNITS.map(option => (
+          <option key={option} value={option}>
+            {option === 'pack' ? t.statPackages : option === 'unspecified' ? t.onePackage : option}
+          </option>
+        ))}
       </select>
       <Button type="submit" size="sm" disabled={!valid || busy}><Check />{t.save}</Button>
       <Button type="button" size="sm" variant="ghost" onClick={onCancel}>{t.cancel}</Button>
@@ -95,17 +105,22 @@ function Tag({ value, kind, state, busy, onToggle, onRemove }: {
   );
 }
 
-export function CartItemRow({ item, line, basketComplete, busy, onEdit }: {
+export function CartItemRow({ item, line, basketComplete, isSplit, revision, busy, onEdit, onAsk }: {
   item: Item;
   line: Line | undefined;
   basketComplete: boolean;
+  /** The basket is split between stores: show which store this line comes from. */
+  isSplit: boolean;
+  revision: number;
   busy: boolean;
-  onEdit: (operation: UiCartOperation) => void;
+  onEdit: CartEditHandler;
+  onAsk?: (text: string) => void;
 }) {
   const [editing, setEditing] = useState(false);
+  const supplier = useSupplierProducts(line?.products.map(product => product.productId) ?? []);
   const satisfied = new Set(line?.preferencesSatisfied ?? []);
-  const toggle = (value: string) => onEdit({ op: 'toggle_constraint', itemId: item.id, value });
-  const removeTag = (value: string) => onEdit({ op: 'remove_constraint', itemId: item.id, value });
+  const toggle = (value: string) => void onEdit({ op: 'toggle_constraint', itemId: item.id, value });
+  const removeTag = (value: string) => void onEdit({ op: 'remove_constraint', itemId: item.id, value });
 
   return (
     <li className="rounded-3xl border border-border/70 bg-card p-5 shadow-soft transition-shadow duration-200 hover:shadow-lift">
@@ -115,7 +130,14 @@ export function CartItemRow({ item, line, basketComplete, busy, onEdit }: {
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex items-start justify-between gap-3">
-            <p dir="auto" className="pt-0.5 text-[1.05rem] leading-snug font-semibold first-letter:uppercase">{item.product}</p>
+            <div className="min-w-0 pt-0.5">
+              <p dir="auto" className="text-[1.05rem] leading-snug font-semibold first-letter:uppercase">{item.product}</p>
+              {item.picked && (
+                <p className="mt-1 inline-flex items-center gap-1 rounded-full bg-primary/8 px-2 py-0.5 text-[0.72rem] font-semibold text-primary">
+                  <UserCheck className="size-3" />{item.originalProduct ? fill(t.pickedInsteadOf, { product: item.originalProduct }) : t.pickedByYou}
+                </p>
+              )}
+            </div>
             <div className="shrink-0 pt-0.5 text-end">
               {line ? <p className="text-[1.05rem] font-semibold tabular-nums">{formatIls(line.totalPriceIls)}</p>
                 : basketComplete && item.alternativeGroup ? <Badge variant="outline">{t.alternativeNotChosen}</Badge>
@@ -149,17 +171,31 @@ export function CartItemRow({ item, line, basketComplete, busy, onEdit }: {
 
       {line && (
         <div className="mt-4 space-y-2.5 rounded-2xl bg-surface p-3.5">
-          {line.products.map(product => (
+          {isSplit && (
+            <p className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground"><Store className="size-3.5" />{line.storeName}</p>
+          )}
+          {line.products.map(product => {
+            const info = supplier[product.productId];
+            const name = info?.name ?? product.name;
+            return (
             <div key={product.productId} className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <p dir="rtl" className="truncate text-end text-[0.95rem] font-medium" title={product.name}>{product.name}</p>
-                <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
-                  {product.packageCount} × {product.packageLabel} · {formatIls(product.unitPriceIls)} {t.each}
-                </p>
+              <div className="flex min-w-0 items-center gap-2.5">
+                <ProductPhoto productId={product.productId} name={name} src={info?.imageUrl} className="size-14" />
+                <div className="min-w-0">
+                  <p dir="auto" className="line-clamp-2 text-start text-[0.95rem] font-medium" title={name}>
+                    {info?.url ? (
+                      <a href={info.url} target="_blank" rel="noopener noreferrer" className="hover:underline">{name}<ExternalLink className="ms-1 inline size-3 align-baseline opacity-60" /></a>
+                    ) : name}
+                  </p>
+                  <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
+                    {product.packageCount} × {product.packageLabel} · {formatIls(product.unitPriceIls)} {t.each}
+                  </p>
+                </div>
               </div>
               <span className="shrink-0 text-sm font-semibold text-foreground/80 tabular-nums">{formatIls(product.linePriceIls)}</span>
             </div>
-          ))}
+            );
+          })}
           <p className="flex items-start gap-1.5 border-t border-border/60 pt-2.5 text-[0.8rem] text-muted-foreground">
             <Package className="mt-0.5 size-3.5 shrink-0" aria-hidden />
             <span>
@@ -177,18 +213,26 @@ export function CartItemRow({ item, line, basketComplete, busy, onEdit }: {
           onCancel={() => setEditing(false)}
           onSave={(amount, unit) => {
             setEditing(false);
-            onEdit({ op: 'set_quantity', itemId: item.id, quantity: { amount, unit: unit as (typeof UNITS)[number] } });
+            void onEdit({ op: 'set_quantity', itemId: item.id, quantity: { amount, unit } });
           }}
         />
       ) : (
-        <div className="mt-2.5 flex justify-end gap-1">
+        <div className="mt-2.5 flex flex-wrap justify-end gap-1">
+          <ItemSubstitutes
+            target={{ itemId: item.id, product: item.product, picked: item.picked, originalProduct: item.originalProduct }}
+            revision={revision}
+            busy={busy}
+            onEdit={onEdit}
+            onAsk={onAsk}
+            storeKey={line?.storeKey}
+          />
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(true)}><Pencil />{t.changeAmount}</Button>
           <Button
             size="sm"
             variant="ghost"
             disabled={busy}
             className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-            onClick={() => onEdit({ op: 'remove_item', itemId: item.id })}
+            onClick={() => void onEdit({ op: 'remove_item', itemId: item.id })}
           >
             <Trash2 />{t.remove}
           </Button>

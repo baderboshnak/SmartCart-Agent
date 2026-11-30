@@ -14,7 +14,7 @@ const nextConfig: NextConfig = {
   turbopack: { root: projectRoot },
   outputFileTracingRoot: projectRoot,
   // Server-only SDKs stay as Node.js modules instead of being bundled.
-  serverExternalPackages: ['mongodb', '@google/genai'],
+  serverExternalPackages: ['mongodb', '@google/genai', 'playwright', 'playwright-core'],
   async headers() {
     return [{
       source: '/(.*)',

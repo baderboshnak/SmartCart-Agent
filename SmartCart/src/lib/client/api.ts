@@ -2,8 +2,15 @@ import type { AgentEvent } from '@/lib/agent/events';
 import type { Language } from '@/lib/i18n/language';
 import type { UiCartOperation } from '@/lib/shopping/cart-service';
 import type { CartView } from '@/lib/shopping/cart-view';
+import type { StoreSubstitute, SubstituteList } from '@/lib/shopping/substitutions';
+import type { SupplierProduct } from '@/lib/catalog/supplier-products';
 
-export type { AgentEvent, CartView, UiCartOperation };
+import type { CheckoutStatus, LoginResult, ProductLink, StoreRetailer, TransferResult } from '@/lib/checkout/types';
+
+export type { AgentEvent, CartView, CheckoutStatus, LoginResult, ProductLink, StoreRetailer, TransferResult, UiCartOperation };
+
+export type { StoreSubstitute, SubstituteList, SupplierProduct };
+export type CartEditHandler = (operation: UiCartOperation) => Promise<boolean>;
 
 export interface ActivityStep {
   callId: string;
@@ -54,9 +61,36 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  transcribe: async (audio: Blob, context?: string): Promise<{ text: string }> => {
+    const response = await fetch(`/api/voice/transcribe${context ? `?${new URLSearchParams({ context })}` : ''}`, {
+      method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'Content-Type': audio.type || 'audio/webm' }, body: audio
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new ApiError(response.status, data?.error?.code ?? 'ERROR', data?.error?.message ?? `Request failed (${response.status}).`);
+    return data as { text: string };
+  },
+  checkoutStatus: () => request<CheckoutStatus>('/api/checkout'),
+  storeLogin: (body: { retailer: StoreRetailer; username?: string; password?: string; code?: string }) =>
+    request<LoginResult>('/api/checkout/login', { method: 'POST', body: JSON.stringify(body) }),
+  storeLogout: (retailer: StoreRetailer) =>
+    request<{ retailer: StoreRetailer; connected: false }>(`/api/checkout/login?retailer=${retailer}`, { method: 'DELETE' }),
+  sendToStore: (expectedRevision: number, storeKey?: string) => request<{ transfer: TransferResult }>('/api/checkout/transfer', {
+    method: 'POST', body: JSON.stringify({ expectedRevision, ...(storeKey ? { storeKey } : {}) })
+  }),
+  basketLinks: (storeKey?: string) => request<{ retailer: StoreRetailer; storeKey: string; links: ProductLink[]; cartUrl: string }>(
+    `/api/checkout/links${storeKey ? `?${new URLSearchParams({ storeKey })}` : ''}`
+  ),
   getSession: () => request<SessionPayload>('/api/sessions'),
   createSession: () => request<SessionPayload>('/api/sessions', { method: 'POST' }),
   getCart: () => request<{ cart: CartView }>('/api/cart'),
+  storeSubstitutes: (itemId: string, revision: number, options: { storeKey?: string; q?: string } = {}) =>
+    request<SubstituteList>(`/api/cart/substitutes?${new URLSearchParams({
+      itemId, revision: String(revision),
+      ...(options.storeKey ? { storeKey: options.storeKey } : {}),
+      ...(options.q ? { q: options.q } : {})
+    })}`),
+  supplierProducts: (ids: string[]) =>
+    request<{ products: Record<string, SupplierProduct> }>(`/api/catalog/products?${new URLSearchParams({ ids: ids.join(',') })}`),
   editCart: (expectedRevision: number, operation: UiCartOperation) =>
     request<{ cart: CartView; recalculationError: string | null }>('/api/cart', {
       method: 'PATCH',

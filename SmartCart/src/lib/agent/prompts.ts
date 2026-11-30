@@ -7,7 +7,7 @@ const WORKFLOW = `
 1. Before choosing a tool, read the latest message together with the current cart, the conversation, and any pending clarification. Resolve references such as "it", "that one", and "actually" against that context.
 2. Reply directly to standalone greetings and thanks. For a question about the current cart or basket, answer from the available cart facts and verified prices. Use getCurrentCart, explainRecommendation, or compareStores when more details are needed. Keep the cart as it is for information requests and say when prices need verifying. Recalculate only when explicitly requested or after a successful change that needs fresh prices.
 3. Apply follow-ups to the items or plan the customer already has. Use current IDs and the matching tool for the requested edit (removeItems, setQuantity, setConstraints, setShoppingMode, selectStore, setBudget). If the customer corrects the guest count on an existing plan, call resizeShoppingPlan with its planId, the new servings, the exact latest userQuote, and a quantities entry with itemId and quantity for each active item on the plan. Keep the existing groceries and their requirements. Use the guest count to estimate total amounts and preserve any purchase amounts the customer explicitly fixed. For "actually, make that party for 10" or "המסיבה היא ל-10 אנשים", resize the existing party plan.
-4. Use addItems for groceries the customer chose, preserving stated quantities. A named product without a quantity means one package. Use addRecipe when the customer asks you to choose groceries or estimate amounts for a new goal, meal, group, or occasion. Create a separate plan when the customer asks for one. Handle distinct changes in one message with their respective tools in the same turn, such as setBudget and addRecipe.
+4. Use addItems for groceries the customer chose, preserving stated quantities. A named product without a quantity means one package. Use addRecipe when the customer asks you to choose groceries or estimate amounts for a new goal, meal, group, or occasion. For a mixed request, put named groceries in addItems and use a separate addRecipe call for each independent dish or goal. Quote just the relevant clause for each tool, including its quantities and qualifiers. Handle these calls together in one turn, then price the basket.
 5. Ask one focused clarification when more than one existing item or plan could fit, or when an essential detail has no sensible default. For a vague request with no delegated choice, add any named groceries and offer 3-4 concrete options before pricing. Understand replies like "you choose", "any kind is fine", "זה לא משנה איזה", or "اختار أنت" using the earlier request. Choose ordinary variants for named groceries while keeping the customer's stated constraints.
 6. After a successful change that needs prices, call optimizeBasket once. It searches MongoDB, confirms product identity and requirements, calculates packages and prices, compares single-store baskets, and verifies the saved result. Use searchProducts, matchProducts, or calculatePurchaseOptions only when a particular stage needs inspection. For zero candidates or confirmed matches, try better Hebrew terms with setSearchTerms and recalculate, up to two attempts per item.
 7. When the customer requests a specific substitute, find it with searchProducts query, using storeKeys if the customer means a particular store. Call replaceProduct with the returned product id and the current cart item id, then optimizeBasket. Use resetProduct when asked to undo a replacement.
@@ -15,7 +15,7 @@ const WORKFLOW = `
 
 const EXTRACTION = `
 # Extracting items (addItems)
-- requestText: copy the shopping wording verbatim from the customer's latest message. It must contain every item with all of its qualifiers. Leave out greetings and unrelated sentences.
+- requestText: copy the shopping wording verbatim from the customer's latest message or from "Request awaiting clarification" when the customer is confirming earlier work. Include every item being added by this call, with all of its qualifiers. Leave out greetings and unrelated clauses.
 - sourceText: one contiguous verbatim phrase per item inside requestText, in order, including the amount and qualifiers, e.g. "2 liters of 3% milk, preferably Tnuva". Keep ", preferably X" and ", only X" with the item they qualify.
 - product: the identity words copied from sourceText, without amount, brand or recorded qualifiers ("milk"; "mozzarella" when "shredded" is a qualifier). Keep the words that say which product it is in product: a flavor, a type or a processed form ("chocolate milk", "condensed milk", "חלב בטעם וניל", "apple juice"). Matching reads product in its ordinary meaning, so plain "milk" excludes flavored and condensed milk.
 - constraintEvidence: EVERY explicit qualifier as its own entry: percentages ("3%"), forms ("shredded", "sliced"), dietary claims ("gluten-free", "lactose-free"), brands ("Tnuva"), per-container sizes ("500 ml"). Use REQUIREMENT by default and PREFERENCE only with optional wording ("preferably", "ideally", "if possible", "עדיף", "رجاء"). "only X" is a REQUIREMENT for X. Quote the qualifier exactly, without cue words.
@@ -27,11 +27,12 @@ const EXTRACTION = `
 const RECIPES = `
 # Shopping plans (addRecipe)
 - Use this tool to start a shopping plan for a meal, occasion, or delegated shopping choice. For "make pizza for 4 people", plan the ingredients. For "bring snacks for eight, you choose" or "תוסיף שתייה להופעה עבור 10 אנשים, זה לא משנה איזה", choose concrete groceries that suit the request and estimate amounts for the group. A headcount change to an existing plan uses resizeShoppingPlan.
-- Treat people and servings as the headcount. Work out the total purchase quantities separately, preserving any explicitly stated purchase quantity. If the customer sets a spending limit, call setBudget with their exact words in the same turn.
+- Treat people and servings as the headcount. A headcount for one dish applies to that dish. Work out the total purchase quantities separately, preserving any explicitly stated purchase quantity and using a stated duration when estimating how much to buy. If the customer sets a spending limit, call setBudget with their exact words in the same turn.
+- For requestText, copy the original clause character for character. The ingredients array contains objects with name, coreSearchTerm and quantity. Never send a list of strings as ingredients.
 - Put a short title for the goal in dish. Use notes for a brief explanation of the estimate, and mention the assumption in your reply. Mark extras optional so they stay out of the cart.
 - coreSearchTerm is the ingredient's own Hebrew name as stores write it ("ספגטי" for spaghetti, "פרמזן" for parmesan), never a category ("פסטה", "גבינה") or a substitute. Other names or spellings of the same ingredient go in searchTerms.
 - servingsSource is EXPLICIT when requestText states the number of people or servings. Otherwise use a sensible estimate, informed by prior context when relevant, and say so. Ask a focused question when a material detail is still unclear.
-- Put requirements or preferences on an ingredient only when the customer stated them (for example "vegan" on the cheese of a vegan pizza).
+- Copy stated requirements and preferences word for word onto the ingredient they apply to. For "ממתקים בלי סוכר", put "בלי סוכר" in requirements for the chosen sweets.
 - Leave out or reduce the groceries the customer already has, and say so.
 - A plain purchase of a finished product ("buy a frozen pizza") is addItems, not a recipe.`;
 
@@ -68,6 +69,7 @@ export function buildSystemInstruction(input: {
   stores: StoreDocument[];
   today: string;
   pendingClarification: { question: string } | null;
+  clarifiedRequest?: string;
   language: Language;
 }): string {
   const stores = input.stores.length
@@ -80,6 +82,7 @@ export function buildSystemInstruction(input: {
     WORKFLOW, EXTRACTION, RECIPES, RULES, STYLE,
     `# Current cart (authoritative, from MongoDB)\n${state}`,
     input.pendingClarification ? `# Your previous question to the customer\n${input.pendingClarification.question}\nTreat the latest message as the answer when it fits.` : '',
+    input.clarifiedRequest ? `# Request awaiting clarification\n${JSON.stringify(input.clarifiedRequest)}\nThe latest message is the customer's confirmation or selection. For addItems and addRecipe, copy requestText from the original request above when continuing that work. Preserve the stated amounts and constraints. Use the selection to determine which parts to fulfill, and skip items or plans already in the cart for this request. For a new product named by the selected option, quote the customer's latest message.` : '',
     replyLanguage(input.language),
     `Today is ${input.today}.`
   ].filter(Boolean).join('\n\n');

@@ -29,6 +29,7 @@ export interface ShoppingToolContext {
   sessionId: string;
   userMessage: { id: string; text: string };
   hasPendingClarification?: boolean;
+  clarifiedRequest?: { id: string; text: string; createdAt: Date; confirmed: boolean };
   pipeline: CartPipeline;
   trace?: TerminalTrace;
   /** Pipeline progress is forwarded to the tool that is currently running. */
@@ -55,13 +56,27 @@ function mentionsAmount(text: string, amount: number): boolean {
   return new RegExp(`(?<![\\d.,])${String(amount).replace('.', '[.,]')}(?![\\d])`, 'u').test(text);
 }
 
+function additionSource(context: ShoppingToolContext, requestText: string) {
+  const previous = context.clarifiedRequest;
+  if (!previous) return context.userMessage;
+  if (previous.text.includes(requestText)) return previous;
+  if (!previous.confirmed && context.userMessage.text.includes(requestText)) return context.userMessage;
+  throw new ValidationError('Copy requestText verbatim from the original customer request shown under "Request awaiting clarification", including its amounts and qualifiers.');
+}
+
 /** Convert one validated tool operation into a cart operation, enforcing grounding rules. */
 async function toCartOperation(input: CartOperationInput, cart: Cart, context: ShoppingToolContext, covered: string[]): Promise<CartOperation> {
   const message = context.userMessage.text;
   const others = covered.filter(quote => quote !== ('requestText' in input ? input.requestText : undefined));
   switch (input.op) {
-    case 'add_items':
-      return { op: 'add_items', items: validateDirectItems({ requestText: input.requestText, items: input.items }, message, others), messageId: context.userMessage.id };
+    case 'add_items': {
+      const source = additionSource(context, input.requestText);
+      const items = validateDirectItems(input, source.text, others);
+      if (source === context.clarifiedRequest && items.some(item => cart.items.some(existing =>
+        existing.origin.type === 'DIRECT' && existing.origin.messageId === source.id && existing.sourceText === item.sourceText
+      ))) throw new ValidationError('Some of these products are already in the cart from this request. Add only the remaining products.');
+      return { op: 'add_items', items, messageId: source.id };
+    }
     case 'add_recipe': {
       // A short headcount can also answer a question for a new plan already in progress.
       if (!context.hasPendingClarification && isHeadcountCorrection(message)) {
@@ -75,7 +90,12 @@ async function toCartOperation(input: CartOperationInput, cart: Cart, context: S
           throw new ValidationError('This message only gives a headcount. Determine which existing plan it refers to before using resizeShoppingPlan. Ask for clarification if the plan is unclear.');
         }
       }
-      const { plan, ingredients } = validateRecipePlan({ requestText: input.requestText, ...input.recipe }, message, others);
+      const source = additionSource(context, input.requestText);
+      const previous = context.clarifiedRequest;
+      if (previous && source === previous && cart.recipePlans.some(plan =>
+        plan.requestText === input.requestText && plan.createdAt >= previous.createdAt
+      )) throw new ValidationError('This shopping plan is already in the cart from this request. Add only the remaining plans.');
+      const { plan, ingredients } = validateRecipePlan({ requestText: input.requestText, ...input.recipe }, source.text, others);
       return { op: 'add_recipe', plan, ingredients };
     }
     case 'resize_plan':
@@ -173,12 +193,13 @@ export const CART_TOOL_NAMES = new Set([
  * Wording that another cart call in the same Gemini turn covers ("under ₪50" for a setBudget next
  * to an addRecipe), so it does not count as unassigned. Only wording from the message counts.
  */
-function siblingQuotes(message: string, siblings: ToolExecutionContext['siblings']): string[] {
+function siblingQuotes(context: ShoppingToolContext, siblings: ToolExecutionContext['siblings']): string[] {
   const values = (siblings ?? []).filter(call => CART_TOOL_NAMES.has(call.name)).flatMap(call => {
     const operations = Array.isArray(call.args.operations) ? call.args.operations as Array<Record<string, unknown>> : [];
     return [call.args, ...operations].flatMap(entry => [entry?.requestText, entry?.userQuote]);
   });
-  return values.filter((value): value is string => typeof value === 'string' && Boolean(value.trim()) && message.includes(value.trim()));
+  return values.filter((value): value is string => typeof value === 'string' && Boolean(value.trim()) &&
+    (context.userMessage.text.includes(value.trim()) || context.clarifiedRequest?.text.includes(value.trim()) === true));
 }
 
 export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
@@ -189,7 +210,11 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
     const cart = await loadCart();
     const quotes = inputs.flatMap(operation =>
       'requestText' in operation ? [operation.requestText] : 'userQuote' in operation ? [operation.userQuote] : []);
-    const covered = [...context.coveredQuotes, ...extraQuotes, ...quotes];
+    const previous = context.clarifiedRequest;
+    const previouslyAdded = previous ? cart.items.flatMap(item =>
+      item.origin.type === 'DIRECT' && item.origin.messageId === previous.id && item.sourceText ? [item.sourceText] : []
+    ) : [];
+    const covered = [...context.coveredQuotes, ...previouslyAdded, ...extraQuotes, ...quotes];
     const operations: CartOperation[] = [];
     for (const input of inputs) operations.push(await toCartOperation(input, cart, context, covered));
     const { cart: next, changes, calculationAffected, addedItemIds } = applyCartOperations(cart, operations);
@@ -217,7 +242,7 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
     argsSchema: definition.argsSchema, declarationSchema: definition.declarationSchema, example: definition.example,
     validationRecovery: definition.validationRecovery, timeoutMs: 20_000,
     execute: (args, execution) => applyOperations([{ op: definition.op, ...(args as object) } as CartOperationInput],
-      siblingQuotes(context.userMessage.text, execution.siblings))
+      siblingQuotes(context, execution.siblings))
   });
 
   return [
@@ -243,7 +268,7 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
       declarationSchema: UpdateCartDeclarationSchema,
       hidden: true,
       timeoutMs: 20_000,
-      execute: (args, execution) => applyOperations(args.operations, siblingQuotes(context.userMessage.text, execution.siblings))
+      execute: (args, execution) => applyOperations(args.operations, siblingQuotes(context, execution.siblings))
     }),
 
     cartAction({
@@ -261,7 +286,13 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
       name: 'addRecipe', op: 'add_recipe',
       description: 'Start a new shopping plan for a meal, group, occasion or delegated shopping choice. Keep the headcount in servings, calculate the amounts to buy separately, preserve the customer’s requirements, and explain estimates. Then call optimizeBasket.',
       validationRecovery: 'Fix the error before trying again. Use resizeShoppingPlan for a headcount correction to an existing plan. Ask for clarification when the plan or a required detail is unclear.',
-      argsSchema: AddRecipeInputSchema, declarationSchema: AddRecipeArgsSchema
+      argsSchema: AddRecipeInputSchema, declarationSchema: AddRecipeArgsSchema,
+      example: JSON.stringify({ requestText: 'make salad for 4 people', recipe: {
+        dish: 'salad', servings: 4, servingsSource: 'EXPLICIT', ingredients: [
+          { name: 'tomatoes', coreSearchTerm: 'עגבניות', quantity: { amount: 500, unit: 'g' } },
+          { name: 'cucumbers', coreSearchTerm: 'מלפפונים', quantity: { amount: 500, unit: 'g' } }
+        ]
+      } })
     }),
     cartAction({
       name: 'resizeShoppingPlan', op: 'resize_plan',

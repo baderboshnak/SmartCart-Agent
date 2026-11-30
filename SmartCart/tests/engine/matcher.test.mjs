@@ -66,6 +66,8 @@ test('diet, grain and form checks require the whole label or a supported equival
   for (const [name, requirement, evidence, status] of [
     ['Lemonade with no added sugar', 'sugar-free', 'no added sugar', 'UNCERTAIN'],
     ['לימונדה ללא סוכר', 'sugar-free', 'ללא סוכר', 'MATCH'],
+    ['לימונדה ללא סוכר', 'בלי סוכר', 'ללא סוכר', 'MATCH'],
+    ['לימונדה ללא תוספת סוכר', 'בלי סוכר', 'ללא תוספת סוכר', 'UNCERTAIN'],
     ['Milk contains lactose', 'lactose-free', 'contains lactose', 'NO_MATCH'],
     ['חלב נטול לקטוז', 'lactose-free', 'נטול לקטוז', 'MATCH'],
     ['Crackers contain gluten', 'gluten-free', 'gluten', 'NO_MATCH'],

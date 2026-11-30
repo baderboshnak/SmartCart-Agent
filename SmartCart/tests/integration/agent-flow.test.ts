@@ -225,6 +225,89 @@ describe('agent end to end with MongoDB and a scripted Gemini', { skip: database
     assert.ok(!events.some(event => event.type === 'tool.started' && event.tool === 'optimizeBasket'), 'no basket search ran');
   });
 
+  test('an affirmative reply resumes the Hebrew shopping request with its original amounts and requirements', async () => {
+    const { session } = await createSession(testDb.db);
+    const pizza = 'פיצה ל 10 אנשים';
+    const candy = 'ממתקים בלי סוכר לסבתא שיספיק לה לחודש וחצי';
+    const message = `אני רוצה להכין עוגה חמה , בנוסף רוצה במבה לבן , ורוצה ${pizza} , ורוצה גם להכין שניצל לילדים עם צ'יבס  , ו${candy}`;
+    const question = 'האם לבחור עבורך את המצרכים והכמויות?';
+    const bamba = { sourceText: 'במבה לבן', product: 'במבה לבן', coreSearchTerm: 'במבה לבן', quantity: { amount: 1, unit: 'unspecified' } };
+    await send(session._id, message, scriptedModel([functionCallTurn([{ name: 'requestClarification', args: { question } }])]));
+
+    const recipe = {
+      dish: 'פיצה', servings: 10, servingsSource: 'EXPLICIT',
+      ingredients: [{ name: 'קמח', coreSearchTerm: 'קמח', quantity: { amount: 1500, unit: 'g' } }]
+    };
+    const reply = scriptedModel([
+      functionCallTurn([{ name: 'addRecipe', args: { requestText: question, recipe } }]),
+      request => {
+        assert.equal(lastToolResponses(request)[0]?.response.ok, false, 'assistant wording cannot authorize an addition');
+        return functionCallTurn([
+          { name: 'addItems', args: { requestText: bamba.sourceText, items: [bamba] } },
+          { name: 'addRecipe', args: { requestText: 'להכין עוגה חמה', recipe: {
+            ...recipe, dish: 'עוגה חמה', servings: 6, servingsSource: 'ASSUMED'
+          } } },
+          { name: 'addRecipe', args: { requestText: pizza, recipe } },
+          { name: 'addRecipe', args: { requestText: "להכין שניצל לילדים עם צ'יבס", recipe: {
+            dish: 'שניצל וצ׳יפס', servings: 4, servingsSource: 'ASSUMED',
+            ingredients: [{ name: 'חזה עוף', coreSearchTerm: 'חזה עוף', quantity: { amount: 500, unit: 'g' } }]
+          } } },
+          { name: 'addRecipe', args: { requestText: candy, recipe: {
+            dish: 'ממתקים לסבתא', servings: 1, servingsSource: 'ASSUMED',
+            ingredients: [{ name: 'סוכריות', coreSearchTerm: 'סוכריות', requirements: ['ללא סוכר'], quantity: { amount: 3, unit: 'pack' } }]
+          } } }
+        ]);
+      },
+      request => {
+        assert.deepEqual(lastToolResponses(request).map(tool => tool.response.ok), [true, true, true, true, true]);
+        return functionCallTurn([{ name: 'optimizeBasket', args: {} }]);
+      },
+      textTurn('עדכנתי את העגלה.')
+    ]);
+    const { cart } = await send(session._id, 'כן', reply);
+    assert.equal(cart.items.filter(item => item.product === bamba.product).length, 1);
+    assert.deepEqual(cart.items.find(item => item.product === bamba.product)?.quantity, { amount: 0, unit: 'unspecified' });
+    assert.equal(cart.recipePlans.length, 4);
+    assert.equal(cart.recipePlans.find(plan => plan.dish === 'פיצה')?.servings, 10);
+    assert.deepEqual(cart.items.find(item => item.product === 'סוכריות')?.requirements, ['בלי סוכר']);
+    assert.equal(cart.calculation?.verification.passed, true);
+    assert.equal((await collections.sessions(testDb.db).findOne({ _id: session._id }))?.pendingClarification, null);
+  });
+
+  test('a clarification remains answerable after a failed addition and skips groceries already added', async () => {
+    const { session } = await createSession(testDb.db);
+    const milk = { sourceText: '2 bottles of milk', product: 'milk', coreSearchTerm: 'חלב', quantity: { amount: 2, unit: 'bottle' } };
+    const addMilk = { name: 'addItems', args: { requestText: milk.sourceText, items: [milk] } };
+    const question = 'Should I choose the pizza ingredients?';
+    const option = 'Choose the ingredients';
+    const recipe = {
+      dish: 'pizza', servings: 4, servingsSource: 'ASSUMED',
+      ingredients: [{ name: 'mozzarella', coreSearchTerm: 'מוצרלה', quantity: { amount: 400, unit: 'g' } }]
+    };
+    await send(session._id, 'Please add 2 bottles of milk. I want to make pizza.', scriptedModel([
+      functionCallTurn([addMilk]),
+      functionCallTurn([{ name: 'requestClarification', args: { question, options: [option] } }])
+    ]));
+    const failed = await send(session._id, option, scriptedModel([
+      functionCallTurn([{ name: 'addRecipe', args: { requestText: question, recipe } }]),
+      textTurn('Could not add the ingredients.')
+    ]));
+    assert.deepEqual(failed.cart.items.map(item => item.product), ['milk']);
+    assert.equal((await collections.sessions(testDb.db).findOne({ _id: session._id }))?.pendingClarification?.question, question);
+
+    const resumed = await send(session._id, option, scriptedModel([
+      functionCallTurn([addMilk, { name: 'addRecipe', args: { requestText: 'make pizza', recipe } }]),
+      request => {
+        assert.match(String(lastToolResponses(request)[0]?.response.error), /already in the cart/u);
+        assert.equal(lastToolResponses(request)[1]?.response.ok, true);
+        return functionCallTurn([{ name: 'optimizeBasket', args: {} }]);
+      },
+      textTurn('Added the pizza ingredients.')
+    ]));
+    assert.deepEqual(resumed.cart.items.map(item => item.product), ['milk', 'mozzarella']);
+    assert.equal((await collections.sessions(testDb.db).findOne({ _id: session._id }))?.pendingClarification, null);
+  });
+
   test('a spoken request is stored as voice and reported back with the text the agent used', async () => {
     const { session } = await createSession(testDb.db);
     const events: AgentEvent[] = [];

@@ -18,6 +18,14 @@ export function findMention(text: string, value: string): string | null {
   return pattern.exec(text.normalize('NFKC'))?.[0] ?? null;
 }
 
+function findRecipeConstraint(text: string, value: string): string | null {
+  // Hebrew customers use both forms for the same claim. An added-sugar claim is distinct.
+  if (/^(?:בלי|ללא)\s+סוכר$/u.test(value.trim())) {
+    return /(?<![\p{L}\p{N}])(?:בלי|ללא)\s+סוכר(?![\p{L}\p{N}]|\s+מוסף(?:$|[^\p{L}]))/u.exec(text)?.[0] ?? null;
+  }
+  return findMention(text, value);
+}
+
 /** A quote must appear in the user's latest message (case and spacing are ignored). */
 export function assertUserQuote(userMessage: string, quote: string | undefined, purpose: string): string {
   const value = quote?.trim() ?? '';
@@ -160,7 +168,9 @@ export function validateDirectItems(
         coreSearchTerm: item.coreSearchTerm,
         searchTerms: item.searchTerms ?? [],
         constraintEvidence: item.constraintEvidence ?? [],
-        quantity: item.quantity
+        // Gemini sometimes represents the default one package as 1 unspecified.
+        quantity: item.quantity.unit === 'unspecified' && item.quantity.amount === 1 && item.quantity.maxAmount === undefined
+          ? { amount: 0, unit: 'unspecified' } : item.quantity
       }))
     }, requestText);
   } catch (error) {
@@ -312,7 +322,7 @@ export function validateRecipePlan(args: RecipeArgs, userMessage: string, covere
     const quantity = validateQuantity(recipeQuantity(ingredient.quantity), `${label} quantity`);
     const constraintEvidence: ConstraintEvidence[] = [];
     const ground = (values: string[] | undefined, type: 'REQUIREMENT' | 'PREFERENCE') => (values ?? []).map(value => {
-      const written = findMention(requestText, value);
+      const written = findRecipeConstraint(requestText, value);
       if (!written) {
         throw new ValidationError(`${label} ${type.toLowerCase()} "${value}" is not in the customer's words. Only use constraints the customer stated.`);
       }

@@ -6,7 +6,7 @@ import { getOrCreateCart } from '@/lib/db/carts.repository';
 import { acquireRunLock, appendMessages, getSession, newId, releaseRunLock, updateSessionState } from '@/lib/db/sessions.repository';
 import { findStores } from '@/lib/db/stores.repository';
 import { AppError, errorMessage, RateLimitError, toPublicError, UnauthorizedError, ValidationError } from '@/lib/shared/errors';
-import type { AgentToolSummary, Cart, ChatMessage } from '@/lib/shared/types';
+import type { AgentToolSummary, Cart, ChatMessage, ShoppingSession } from '@/lib/shared/types';
 import { summarizeCalculationForAgent, toCartView } from '@/lib/shopping/cart-view';
 import { availableSplit, isCalculationFresh, shownBaskets } from '@/lib/shopping/optimizer';
 import { CartPipeline, type PipelineProgress } from '@/lib/shopping/pipeline';
@@ -183,6 +183,23 @@ function historyContents(messages: ChatMessage[]): Content[] {
     .map(message => ({ role: message.role === 'user' ? 'user' : 'model', parts: [{ text: message.content }] }));
 }
 
+const normalizeReply = (reply: string) => reply.normalize('NFKC').trim().toLowerCase()
+  .replace(/[.!?؟]+$/u, '').replace(/\s+/gu, ' ').trim();
+const AFFIRMATION = /^(?:yes(?:,? please)?|sure|okay|ok|go ahead|do it|you choose|כן(?:,? בבקשה)?|בסדר|אוקיי|תבחר(?:י)?|נعم|أجل|ايوه|أيوه|آه|تمام|اختار أنت)$/u;
+const REFUSAL = /^(?:no(?:,? thanks)?|לא(?:,? תודה)?|لا(?:،? شكرا)?)$/u;
+
+/** Use the customer message that led to this question as evidence for an approval or option. */
+function clarifiedRequest(session: ShoppingSession, reply: string): ShoppingToolContext['clarifiedRequest'] {
+  const pending = session.pendingClarification;
+  const answer = normalizeReply(reply);
+  const confirmed = AFFIRMATION.test(answer);
+  if (!pending || REFUSAL.test(answer) || (!confirmed && !pending.options.some(option => normalizeReply(option) === answer))) return;
+  const question = session.messages.findLast(message => message.role === 'assistant' && message.kind === 'clarification' && message.content === pending.question);
+  if (!question?.runId) return;
+  const source = session.messages.findLast(message => message.role === 'user' && message.runId === question.runId);
+  if (source) return { id: source.id, text: source.content, createdAt: source.createdAt, confirmed };
+}
+
 /**
  * One customer message -> one bounded agent run. The cart in MongoDB stays the source
  * of truth; the run ends with a verified, persisted cart or a clear error.
@@ -247,11 +264,13 @@ export async function runShoppingAgent(options: RunAgentOptions): Promise<RunAge
       onProgress: progress => progressTarget?.(progress)
     });
     const pendingClarification = session.pendingClarification;
+    const previousRequest = clarifiedRequest(session, text);
     const toolContext: ShoppingToolContext = {
       db,
       sessionId,
       userMessage: { id: userMessage.id, text },
       hasPendingClarification: Boolean(pendingClarification),
+      clarifiedRequest: previousRequest,
       pipeline,
       trace,
       setProgressTarget: target => { progressTarget = target; },
@@ -272,7 +291,7 @@ export async function runShoppingAgent(options: RunAgentOptions): Promise<RunAge
       trace,
       contents: [...historyContents(session.messages), { role: 'user', parts: [{ text }] }],
       systemInstruction: async () => buildSystemInstruction({
-        cart: await getOrCreateCart(db, sessionId), stores, today, pendingClarification, language
+        cart: await getOrCreateCart(db, sessionId), stores, today, pendingClarification, clarifiedRequest: previousRequest?.text, language
       }),
       hooks: {
         toolStarted: (callId, tool) => emit({ type: 'tool.started', runId, callId, tool: tool.name, label: tool.label }),
@@ -375,11 +394,13 @@ export async function runShoppingAgent(options: RunAgentOptions): Promise<RunAge
     };
     await appendMessages(db, sessionId, [assistant]);
     trace?.('agent.message.saved', { role: 'assistant', kind });
+    const nextClarification = kind === 'clarification' ? { question: assistant.content, options: messageOptions ?? [] }
+      : previousRequest && !cartChanged && additionsFailed ? pendingClarification : null;
     await updateSessionState(db, sessionId, {
-      pendingClarification: kind === 'clarification' ? { question: content, options: messageOptions ?? [] } : null,
-      intent: kind === 'clarification' ? 'CLARIFICATION' : 'SHOPPING'
+      pendingClarification: nextClarification,
+      intent: nextClarification ? 'CLARIFICATION' : 'SHOPPING'
     });
-    trace?.('agent.session.updated', { pendingClarification: kind === 'clarification' });
+    trace?.('agent.session.updated', { pendingClarification: Boolean(nextClarification) });
     const finishedAt = now();
     await finishAgentRun(db, runId, {
       status: kind === 'clarification' ? 'clarification' : 'completed',

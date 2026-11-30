@@ -54,7 +54,7 @@ export const ConstraintSchema = z.object({
 });
 
 const userQuote = quote.describe('Exact words from the customer\'s latest message that ask for this change.');
-const requestText = quote.describe('The shopping wording copied verbatim from the customer\'s latest message, covering every item and all its qualifiers.');
+const requestText = quote.describe('The exact customer wording for this operation and its qualifiers. When resuming after clarification, copy it from "Request awaiting clarification".');
 
 // One schema per cart action. Gemini gets each as its own small tool with only the fields
 // that action needs: one flat schema with every field optional made it misplace fields.
@@ -147,7 +147,7 @@ export const UpdateCartArgsSchema = z.object({ operations: z.array(CartOperation
 const FlatOperationSchema = z.object({
   op: z.enum(['add_items', 'add_recipe', 'resize_plan', 'remove_items', 'set_quantity', 'set_constraints', 'set_search_terms', 'replace_product', 'reset_product', 'set_mode', 'set_budget', 'select_store', 'clear'])
     .describe('add_items: requestText+items. add_recipe: requestText+recipe. resize_plan: planId+servings+quantities+userQuote. remove_items: itemIds+userQuote. set_quantity: itemId+quantity+userQuote. set_constraints: itemId+constraints (the complete new list)+userQuote. set_search_terms: itemId+searchTerms. replace_product: itemId+productId (a product id from searchProducts results)+userQuote. reset_product: itemId+userQuote (SmartCart chooses the product again). set_mode: mode(+maxPremiumPct)+userQuote. set_budget: budgetIls(+budgetExclusive; omit budgetIls to remove)+userQuote. select_store: storeKey ("" for the recommendation, "split" to buy in several stores)+userQuote. clear: userQuote.'),
-  requestText: quote.optional().describe('For add_items/add_recipe: the shopping wording copied verbatim from the customer\'s latest message, covering every item and all its qualifiers.'),
+  requestText: requestText.optional(),
   items: z.array(ExtractedItemSchema).max(20).optional(),
   recipe: RecipeSchema.optional(),
   planId: itemId.optional(),

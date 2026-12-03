@@ -38,6 +38,7 @@ export async function PATCH(request: Request): Promise<Response> {
     const body = UiCartPatchSchema.parse(await readJson(request));
     trace('edit.validated', { operation: body.operation.op, expectedRevision: body.expectedRevision });
     const { cart, recalculationError } = await applyUiCartEdit(db, session._id, body, {
+      ownerId: session.checkoutOwnerId ?? session._id,
       matcher: getMatcher(request.signal, trace),
       signal: request.signal,
       trace

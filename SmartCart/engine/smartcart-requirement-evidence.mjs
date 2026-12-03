@@ -2,17 +2,17 @@ import { corroborateUnitSize, countsPackages, interpretPackage, normalizeAmount,
 
 // Catalog names can corroborate explicit label claims. A missing label gives no evidence.
 const labels = [
-  ['lactose-free', /lactose[- ]free|(?:no|zero|without) lactose|ללא לקטוז|נטול(?:ת)? לקטוז|خال(?:ي(?:ة)?)? من اللاكتوز|بدون لاكتوز/iu, 'contains lactose'],
+  ['lactose-free', /lactose[- ]free|без лактозы|безлактозн(?:ый|ая|ое|ые|ой|ого|ых)|(?:no|zero|without) lactose|ללא לקטוז|נטול(?:ת)? לקטוז|خال(?:ي(?:ة)?)? من اللاكتوز|بدون لاكتوز/iu, 'contains lactose'],
   ['contains lactose', /(?:contains?|with) lactose|(?:מכיל(?:ה)?|עם) לקטוז/iu, 'lactose-free'],
-  ['gluten-free', /gluten[- ]free|(?:no|zero|without) gluten|ללא גלוטן|נטול(?:ת)? גלוטן|خال(?:ي(?:ة)?)? من (?:الغلوتين|الجلوتين)|بدون (?:غلوتين|جلوتين)/iu, 'contains gluten'],
+  ['gluten-free', /gluten[- ]free|без глютена|безглютенов(?:ый|ая|ое|ые|ой|ого|ых)|(?:no|zero|without) gluten|ללא גלוטן|נטול(?:ת)? גלוטן|خال(?:ي(?:ة)?)? من (?:الغلوتين|الجلوتين)|بدون (?:غلوتين|جلوتين)/iu, 'contains gluten'],
   ['contains gluten', /(?:contains?|with) gluten|(?:מכיל(?:ה)?|עם) גלוטן/iu, 'gluten-free'],
-  ['sugar-free', /sugar[- ]free|(?:no|zero|without) sugar(?!\s+added)|(?:ללא|בלי|נטול(?:ת)?) סוכר(?!\s+מוסף)/iu, 'contains sugar'],
-  ['no added sugar', /no added sugar|no sugar added|without added sugar|unsweetened|(?:ללא|בלי) (?:תוספת סוכר|סוכר מוסף)|לא ממותק(?:ת)?/iu, 'contains added sugar'],
+  ['sugar-free', /sugar[- ]free|без сахара|(?:no|zero|without) sugar(?!\s+added)|(?:ללא|בלי|נטול(?:ת)?) סוכר(?!\s+מוסף)/iu, 'contains sugar'],
+  ['no added sugar', /no added sugar|без добавленного сахара|без добавления сахара|no sugar added|without added sugar|unsweetened|(?:ללא|בלי) (?:תוספת סוכר|סוכר מוסף)|לא ממותק(?:ת)?/iu, 'contains added sugar'],
   ['contains sugar', /(?:contains?|with) sugar|(?:מכיל(?:ה)?|עם) סוכר/iu, 'sugar-free'],
   ['contains added sugar', /(?:contains?|with) added sugar|(?:מכיל(?:ה)?|עם) תוספת סוכר/iu, 'no added sugar'],
   ['unsalted', /unsalted|not salted|(?:no|zero|without) salt|ללא (?:תוספת )?מלח|נטול(?:ת)? מלח|לא מלוח(?:ה)?/iu, 'salted'],
   ['salted', /salted|with salt|מלוח(?:ה)?|עם מלח/iu, 'unsalted'],
-  ['shredded', /shredded|grated|מגורד(?:ת|ות|ים)?|פתיתי\s+(?:גבינת\s+)?מוצרלה|مبشور(?:ة)?/iu, 'unshredded'],
+  ['shredded', /shredded|grated|т[её]рт(?:ый|ая|ое|ые|ой|ого|ых)|מגורד(?:ת|ות|ים)?|פתיתי\s+(?:גבינת\s+)?מוצרלה|مبشور(?:ة)?/iu, 'unshredded'],
   ['unshredded', /unshredded|(?:cheese|mozzarella) (?:block|slices?|sticks?)|גוש|פרוס(?:ה|ות|ים)?|מקלוני(?:ם)?/iu, 'shredded'],
   ['sliced', /sliced|פרוס(?:ה|ות|ים)?/iu, 'unsliced'],
   ['unsliced', /unsliced|not sliced|לא פרוס(?:ה|ות|ים)?/iu, 'sliced'],
@@ -33,6 +33,7 @@ const labels = [
 // These are spellings of the same name. Ownership and private-label relationships
 // are never inferred from a different brand in the name or manufacturer field.
 const brandSpellings = [
+  ['elite', 'עלית', 'אליט', 'إيليت', 'элит'],
   ['tnuva', 'tenuva', 'תנובה', 'تنوفا', 'تنوڤا'],
   ['gad', 'גד'],
   ['tara', 'טרה'],

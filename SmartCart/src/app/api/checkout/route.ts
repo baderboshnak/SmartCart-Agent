@@ -11,7 +11,7 @@ export async function GET(request: Request): Promise<Response> {
   try {
     const db = await getDb();
     const session = await requireSession(db, request);
-    return json(await getCheckoutStatus(db, session._id));
+    return json(await getCheckoutStatus(db, session.checkoutOwnerId ?? session._id));
   } catch (error) {
     return errorResponse(error);
   }

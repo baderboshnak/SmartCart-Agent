@@ -1,7 +1,7 @@
 'use client';
 
 import {
-  AlertTriangle, BadgeCheck, ChefHat, ExternalLink, Heart, Info, Loader2, Lock, RefreshCw, Replace, Scale, ShieldAlert, ShoppingBasket,
+  AlertTriangle, BadgeCheck, ChefHat, ExternalLink, Heart, House, Info, Loader2, Lock, RefreshCw, Replace, Scale, ShieldAlert, ShoppingBasket,
   Split, Sparkles, Store, Tag, Trash2, TrendingDown
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -10,15 +10,16 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { CartItemRow } from '@/components/cart/cart-item-row';
 import { RetailerCartLink } from '@/components/cart/retailer-cart-link';
 import { StoreCheckout } from '@/components/cart/store-checkout';
+import { SplitDeliveryNote } from '@/components/cart/split-delivery-note';
+import { MixedText } from '@/components/ui/mixed-text';
 import { StoreSubstitutes } from '@/components/stores/store-substitutes';
 import { STORE_CART_URLS, STORE_RETAILERS } from '@/lib/checkout/types';
 import type { CartEditHandler, CartView, UiCartOperation } from '@/lib/client/api';
 import { count, fill, formatIls, formatSnapshotDates, priceDifference } from '@/lib/client/format';
 import { productEmoji } from '@/lib/client/product-emoji';
-import { messages } from '@/lib/i18n/messages';
+import { localizedQuantity, localizedStore, localizedStoreNote, useMessages } from '@/lib/i18n/locale';
 import { cn } from '@/lib/utils';
 
-const t = messages.en;
 const MODES = ['balanced', 'cheapest', 'preferences-first'] as const;
 const MODE_ICONS = { balanced: Scale, cheapest: Tag, 'preferences-first': Heart } as const;
 const sectionTitle = 'text-xs font-semibold tracking-[0.16em] text-muted-foreground uppercase';
@@ -69,14 +70,15 @@ function Stat({ label, value }: { label: string; value: string }) {
 
 /** The headline result: total, store, and how it compares with the next store. */
 function BasketSummary({ cart, basket }: { cart: CartView; basket: Basket }) {
+  const t = useMessages();
   const rival = cart.stores
     .filter(store => store.complete && store.storeKey !== basket.storeKey && typeof store.cheapestTotalIls === 'number')
     .sort((a, b) => a.cheapestTotalIls! - b.cheapestTotalIls!)[0];
   const difference = rival ? priceDifference(rival.cheapestTotalIls!, basket.totalPriceIls) : null;
   const comparison = rival && difference !== null
-    ? difference > 0 ? fill(t.lessThan, { amount: formatIls(difference), store: rival.storeName })
-      : difference < 0 ? fill(t.moreThan, { amount: formatIls(-difference), store: rival.storeName })
-        : fill(t.samePrice, { store: rival.storeName })
+    ? difference > 0 ? fill(t.lessThan, { amount: formatIls(difference, t.lang), store: localizedStore(t, rival.storeName) })
+      : difference < 0 ? fill(t.moreThan, { amount: formatIls(-difference, t.lang), store: localizedStore(t, rival.storeName) })
+        : fill(t.samePrice, { store: localizedStore(t, rival.storeName) })
     : null;
 
   return (
@@ -90,16 +92,16 @@ function BasketSummary({ cart, basket }: { cart: CartView; basket: Basket }) {
           </span>
           {cart.verification?.passed && (
             <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 text-xs font-semibold">
-              <BadgeCheck className="size-3.5" />{t.verified}
+              <BadgeCheck className="size-3.5" />{t.catalogPrice}
             </span>
           )}
         </div>
         <p className="mt-3 font-display text-[3rem] leading-none font-semibold"><Money value={basket.totalPriceIls} /></p>
-        <p className="mt-2 flex items-center gap-1.5 text-sm font-semibold"><Store className="size-4 opacity-85" />{basket.storeName}</p>
+        <p className="mt-2 flex items-center gap-1.5 text-sm font-semibold"><Store className="size-4 opacity-85" />{localizedStore(t, basket.storeName)}</p>
         {basket.isSplit && (
           <ul className="mt-2 space-y-0.5 text-xs opacity-90">
             {basket.parts.map(part => (
-              <li key={part.storeKey}>{fill(t.splitPart, { store: part.storeName, items: count(part.itemCount, t.item, t.items), total: formatIls(part.totalPriceIls) })}</li>
+              <li key={part.storeKey}>{fill(t.splitPart, { store: localizedStore(t, part.storeName), items: count(part.itemCount, t.item, t.items), total: formatIls(part.totalPriceIls, t.lang) })}</li>
             ))}
           </ul>
         )}
@@ -120,8 +122,9 @@ function BasketSummary({ cart, basket }: { cart: CartView; basket: Basket }) {
 }
 
 function ModePicker({ cart, busy, onEdit }: { cart: CartView; busy: boolean; onEdit: (operation: UiCartOperation) => void }) {
+  const t = useMessages();
   const budget = cart.budget
-    ? fill(cart.budget.exclusive ? t.budgetUnder : t.budgetUpTo, { amount: formatIls(cart.budget.amountIls) })
+    ? fill(cart.budget.exclusive ? t.budgetUnder : t.budgetUpTo, { amount: formatIls(cart.budget.amountIls, t.lang) })
     : null;
   return (
     <section aria-labelledby="mode-title" className="space-y-2.5">
@@ -147,6 +150,7 @@ function ModePicker({ cart, busy, onEdit }: { cart: CartView; busy: boolean; onE
 }
 
 function EmptyCart() {
+  const t = useMessages();
   return (
     <div className="flex flex-col items-center gap-4 rounded-3xl border border-dashed border-border px-6 py-12 text-center animate-in fade-in duration-300">
       <span className="relative flex size-16 items-center justify-center">
@@ -164,6 +168,7 @@ function EmptyCart() {
 }
 
 function RetailerCartLinks() {
+  const t = useMessages();
   return (
     <section className="space-y-2 rounded-2xl border border-border/70 bg-card p-4">
       <h3 className="font-semibold">{t.retailerCarts}</h3>
@@ -181,6 +186,7 @@ function RetailerCartLinks() {
 
 /** No store has everything: pick substitutes at one store, or buy the list in several stores. */
 function NoCompleteBasketChoices({ cart, busy, onEdit }: { cart: CartView; busy: boolean; onEdit: CartEditHandler }) {
+  const t = useMessages();
   const incomplete = cart.stores.filter(store => !store.complete && store.missingItems.some(item => item.itemId));
   const split = cart.split;
   return (
@@ -194,7 +200,7 @@ function NoCompleteBasketChoices({ cart, busy, onEdit }: { cart: CartView; busy:
               onClick={() => void onEdit({ op: 'select_store', storeKey: store.storeKey })}>
               <Replace className="shrink-0" />
               <span>
-                {fill(t.finishAt, { store: store.storeName })}
+                {fill(t.finishAt, { store: localizedStore(t, store.storeName) })}
                 <span className="block text-xs font-normal text-muted-foreground">{fill(t.missingThere, { items: store.missingItems.map(item => item.product).join(', ') })}</span>
               </span>
             </Button>
@@ -208,10 +214,11 @@ function NoCompleteBasketChoices({ cart, busy, onEdit }: { cart: CartView; busy:
             onClick={() => void onEdit({ op: 'select_store', storeKey: 'split' })}>
             <Split className="shrink-0" />
             <span>
-              {fill(t.splitOffer, { total: formatIls(split.totalPriceIls), stores: split.storeNames.join(' + ') })}
+              {t.useSplit} · {localizedStore(t, split.storeNames.join(' + '))}
               <span className="block text-xs font-normal opacity-85">{t.splitSeparateOrders}</span>
             </span>
           </Button>
+          <SplitDeliveryNote split={split} stores={cart.stores} />
         </div>
       )}
     </div>
@@ -219,6 +226,7 @@ function NoCompleteBasketChoices({ cart, busy, onEdit }: { cart: CartView; busy:
 }
 
 export function CartPanel({ cart, busy, onEdit, onAsk }: { cart: CartView | null; busy: boolean; onEdit: CartEditHandler; onAsk?: (text: string) => void }) {
+  const t = useMessages();
   if (!cart) {
     return <div className="flex items-center gap-2 py-10 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />{t.loadingCart}</div>;
   }
@@ -230,7 +238,7 @@ export function CartPanel({ cart, busy, onEdit, onAsk }: { cart: CartView | null
   const lines = new Map((basket?.lines ?? []).map(line => [line.itemId, line]));
   const hasTags = cart.items.some(item => item.requirements.length > 0 || item.preferences.length > 0);
   const recalculate = () => onEdit({ op: 'recalculate' });
-  const snapshot = cart.catalog?.snapshotDates.length ? fill(t.snapshotDates, { dates: formatSnapshotDates(cart.catalog.snapshotDates) }) : '';
+  const snapshot = cart.catalog?.snapshotDates.length ? fill(t.snapshotDates, { dates: formatSnapshotDates(cart.catalog.snapshotDates, t.lang) }) : '';
 
   return (
     <div className="space-y-6">
@@ -246,19 +254,20 @@ export function CartPanel({ cart, busy, onEdit, onAsk }: { cart: CartView | null
       )}
 
       {cart.status === 'NO_COMPLETE_BASKET' && (
-        <Notice tone="warning" icon={AlertTriangle} title={selectedStore ? fill(t.resolveSelectedStore, { store: selectedStore.storeName }) : t.noCompleteBasketTitle}>
+        <Notice tone="warning" icon={AlertTriangle} title={selectedStore ? fill(t.resolveSelectedStore, { store: localizedStore(t, selectedStore.storeName) }) : t.noCompleteBasketTitle}>
           {selectedStore ? (
             <>
-              {selectedStore.note && <p>{selectedStore.note}</p>}
+              {selectedStore.note && <p>{localizedStoreNote(t, selectedStore.note)}</p>}
               <StoreSubstitutes storeKey={selectedStore.storeKey} items={selectedStore.missingItems} cartItems={cart.items} revision={cart.revision} busy={busy} onEdit={onEdit} onAsk={onAsk} />
               <div className="flex flex-wrap gap-2">
                 {cart.split && (
                   <Button size="sm" variant="ghost" disabled={busy} onClick={() => void onEdit({ op: 'select_store', storeKey: 'split' })}>
-                    <Split />{fill(t.splitShort, { total: formatIls(cart.split.totalPriceIls) })}
+                    <Split />{t.useSplit}
                   </Button>
                 )}
                 <Button size="sm" variant="ghost" disabled={busy} onClick={() => void onEdit({ op: 'select_store', storeKey: null })}>{t.otherOptions}</Button>
               </div>
+              {cart.split && <SplitDeliveryNote split={cart.split} stores={cart.stores} />}
             </>
           ) : (
             <NoCompleteBasketChoices cart={cart} busy={busy} onEdit={onEdit} />
@@ -269,7 +278,7 @@ export function CartPanel({ cart, busy, onEdit, onAsk }: { cart: CartView | null
       {cart.status === 'VERIFICATION_FAILED' && (
         <Notice tone="danger" icon={ShieldAlert} title={t.verificationFailedTitle}>
           <p className="text-foreground/75">{t.verificationFailed}</p>
-          {cart.verification?.failures.slice(0, 2).map(failure => <p key={failure} className="text-xs text-muted-foreground">{failure}</p>)}
+          {t.lang === 'en' && cart.verification?.failures.slice(0, 2).map(failure => <p key={failure} className="text-xs text-muted-foreground">{failure}</p>)}
           <Button size="sm" variant="outline" className="mt-1" disabled={busy} onClick={recalculate}><RefreshCw />{t.recalculate}</Button>
         </Notice>
       )}
@@ -277,6 +286,7 @@ export function CartPanel({ cart, busy, onEdit, onAsk }: { cart: CartView | null
       {basket?.isSplit && (
         <Notice tone="info" icon={Split} title={t.splitSelectedTitle}>
           <p className="text-foreground/75">{t.splitSelectedBody}</p>
+          {cart.split && <SplitDeliveryNote split={cart.split} stores={cart.stores} />}
           <Button size="sm" variant="outline" className="mt-1" disabled={busy} onClick={() => void onEdit({ op: 'select_store', storeKey: null })}>
             <Store />{t.backToOneStore}
           </Button>
@@ -286,11 +296,16 @@ export function CartPanel({ cart, busy, onEdit, onAsk }: { cart: CartView | null
       {checkoutParts.length
         ? checkoutParts.map(part => (
           <StoreCheckout key={part.storeKey} storeKey={part.storeKey} revision={cart.revision} disabled={busy}
-            ramiLevyBasketUrl={part.ramiLevyBasketUrl} partOfSplit={checkoutParts.length > 1} />
+            ramiLevyBasketUrl={part.ramiLevyBasketUrl}
+            products={basket?.lines.filter(line => line.storeKey === part.storeKey).flatMap(line => line.products) ?? []}
+            splitLines={basket?.isSplit ? basket.lines.filter(line => line.storeKey === part.storeKey) : undefined} />
         ))
         : <RetailerCartLinks />}
 
       <ModePicker cart={cart} busy={busy} onEdit={onEdit} />
+      {basket && onAsk && (
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => onAsk(t.checkPromotions)}>{t.checkPromotions}</Button>
+      )}
 
       <section aria-labelledby="items-title" className="space-y-3">
         <div className="flex flex-wrap items-end justify-between gap-x-3 gap-y-1">
@@ -315,7 +330,7 @@ export function CartPanel({ cart, busy, onEdit, onAsk }: { cart: CartView | null
         <Notice tone="warning" icon={AlertTriangle} title={t.missingEverywhereTitle}>
           {cart.missingItems.map(item => (
             <p key={`${item.itemId}-${item.product}`} className="text-xs text-foreground/75">
-              <span dir="auto" className="font-semibold text-foreground">{item.product}</span>: {item.reason}
+              <bdi className="font-semibold text-foreground"><MixedText text={item.product} /></bdi>: {t.lang === 'en' ? item.reason : t.itemUnavailable}
             </p>
           ))}
         </Notice>
@@ -324,11 +339,13 @@ export function CartPanel({ cart, busy, onEdit, onAsk }: { cart: CartView | null
       {cart.recipePlans.map(plan => (
         <section key={plan.id} className="rounded-2xl border border-border/70 bg-card p-4 shadow-soft">
           <div className="flex items-center gap-3">
-            <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-tint-rose/12 text-tint-rose"><ChefHat className="size-5" /></span>
+            <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-tint-rose/12 text-tint-rose">
+              {plan.moveIn ? <House className="size-5" /> : <ChefHat className="size-5" />}
+            </span>
             <div className="min-w-0">
-              <p className={sectionTitle}>{t.recipe}</p>
+              {!plan.moveIn && <p className={sectionTitle}>{t.recipe}</p>}
               <p className="font-semibold first-letter:uppercase">
-                {plan.dish} · {plan.servings} {t.servings}{plan.servingsSource === 'ASSUMED' ? ` (${t.assumed})` : ''}
+                {plan.dish}{!plan.moveIn && <> · {plan.servings} {t.servings}{plan.servingsSource === 'ASSUMED' ? ` (${t.assumed})` : ''}</>}
               </p>
             </div>
           </div>
@@ -340,7 +357,7 @@ export function CartPanel({ cart, busy, onEdit, onAsk }: { cart: CartView | null
                   <span className="truncate first-letter:uppercase">{ingredient.name}</span>
                 </span>
                 <span className="shrink-0 text-xs text-muted-foreground">
-                  {ingredient.quantityLabel}{ingredient.optional ? ` · ${t.optionalNotAdded}` : ingredient.inCart ? '' : ` · ${t.removedFromCart}`}
+                  {localizedQuantity(t, ingredient.quantityLabel)}{ingredient.optional ? ` · ${t.optionalNotAdded}` : ingredient.inCart ? '' : ` · ${t.removedFromCart}`}
                 </span>
               </li>
             ))}
@@ -355,7 +372,7 @@ export function CartPanel({ cart, busy, onEdit, onAsk }: { cart: CartView | null
           <ul className="mt-3 space-y-1.5">
             {cart.weightedEstimates.map(estimate => (
               <li key={`${estimate.storeName}-${estimate.productName}`}>
-                <span dir="rtl">{estimate.productName}</span> · {estimate.storeName} · {t.about} {formatIls(estimate.estimatedPriceIls)}
+                <bdi><MixedText text={estimate.productName} /></bdi> · {localizedStore(t, estimate.storeName)} · {t.about} {formatIls(estimate.estimatedPriceIls, t.lang)}
               </li>
             ))}
           </ul>

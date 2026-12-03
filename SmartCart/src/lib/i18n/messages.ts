@@ -1,7 +1,11 @@
-// UI strings live here so Hebrew and Arabic (RTL) locales can be added later.
+import type { Language } from './language';
+import { he } from './he';
+import { ar } from './ar';
+import { ru } from './ru';
+
 // Components use logical CSS properties (start/end) so the layout mirrors with dir="rtl".
 // {name} placeholders are filled with fill() from '@/lib/client/format'.
-export const messages = {
+const defaults = {
   en: {
     lang: 'en',
     dir: 'ltr' as 'ltr' | 'rtl',
@@ -13,6 +17,28 @@ export const messages = {
     tryAgain: 'Try again',
     themeToDark: 'Switch to dark mode',
     themeToLight: 'Switch to light mode',
+    languageLabel: 'Language',
+    languageAuto: 'Automatic',
+    opensInTab: 'Opens in a new tab',
+    close: 'Close',
+    photoUnavailable: 'Product photo unavailable',
+    storeBranch: '{store} · store {branch}',
+    operationInProgress: 'In progress',
+    operationDone: 'Done',
+    operationFailed: 'The step could not finish.',
+    itemUnavailable: 'No matching product was found in this store.',
+    budgetExceeded: 'The cheapest complete basket exceeds the shopping budget.',
+    genericError: 'Something went wrong. Try again.',
+    retailerLoginError: 'The store could not verify your login details. Try again.',
+    retailerExpired: 'The store ended your session. Link your account again.',
+    retailerBusy: 'The store is busy. Try again in a moment.',
+    retailerTransferError: 'The store did not confirm the cart update. Try again.',
+    missingCode: 'Search the store by product name.',
+    savedQuantity: 'The store saved {saved} of {requested} requested packages.',
+    unconfirmedQuantity: 'The store has not confirmed the requested quantity.',
+    durationMs: 'ms',
+    durationSeconds: 's',
+    units: { l: 'L', ml: 'mL', kg: 'kg', g: 'g', unit: 'unit', units: 'units', bottle: 'bottle', can: 'can', carton: 'carton', loaf: 'loaf', bag: 'bag', roll: 'roll', capsule: 'capsule', pack: 'pack', package: 'package', packages: 'packages' },
 
     // Welcome screen
     welcomeEyebrow: 'Hi, I’m SmartCart',
@@ -24,18 +50,18 @@ export const messages = {
       { title: 'Weekly basics', text: 'I want 2 liters of 3% milk, preferably Tnuva, 12 eggs, bread and 500 grams of shredded mozzarella' },
       { title: 'Dinner for four', text: 'I want to make pizza for 4 people' },
       { title: 'Bake a cake', text: 'I want to make a classic cake for 5 people' },
-      { title: 'In Hebrew', text: 'אני רוצה 2 ליטר חלב 3%, 12 ביצים ו-500 גרם לחם' }
+      { title: 'Milk, eggs and bread', text: 'I want 2 liters of 3% milk, 12 eggs and 500 grams of bread' }
     ],
     howTitle: 'How it works',
     howSteps: [
-      { title: 'Tell me what you need', body: 'A shopping list, a recipe or a meal. Type or talk, in English, Hebrew or Arabic.' },
+      { title: 'Tell me what you need', body: 'A shopping list, a recipe or a meal. Type or talk in English, Hebrew, Arabic or Russian.' },
       { title: 'I find the right products', body: 'I match every item to real products and check what matters to you, like 3% fat or a favorite brand.' },
       { title: 'You get the best basket', body: 'One store with everything on your list, the full price, and how it compares.' }
     ],
     trust: ['Real catalog prices', 'One store per basket', 'Every total double-checked'],
 
     // Chat
-    followUps: ['Make it cheaper', 'Why this store?', 'Compare the stores'],
+    followUps: ['Compare cheaper alternatives', 'Why this store?', 'Compare the stores'],
     inputPlaceholder: 'Tell me what you need…',
     inputLabel: 'Your message',
     inputHint: 'Enter to send · Shift + Enter for a new line',
@@ -51,7 +77,13 @@ export const messages = {
     spoken: 'Spoken',
     errorTitle: 'That didn’t work this time',
     dismiss: 'Dismiss',
+    checkPromotions: 'Check quantity offers',
     toolLabels: {
+      setMoveInBasket: 'Planning the first day in your apartment',
+      reviewReceipt: 'Comparing the order and receipt',
+      compareBasketPromotions: 'Checking quantity offers',
+      createToppingPoll: 'Creating a group link',
+      findRememberedProduct: 'Finding products with photos',
       getCurrentCart: 'Looking at your cart',
       updateCart: 'Updating your cart',
       addItems: 'Updating your cart',
@@ -70,8 +102,23 @@ export const messages = {
       optimizeBasket: 'Finding the best basket',
       compareStores: 'Comparing the stores',
       explainRecommendation: 'Explaining my choice',
-      requestClarification: 'Asking you a question'
+      requestClarification: 'Asking you a question',
+      rememberBrandPreference: 'Saving your brand preference',
+      rememberPantryItems: 'Saving ingredients at home',
+      compareCheaperBasket: 'Comparing cheaper products',
+      restorePreviousCart: 'Restoring the previous cart',
+      findStockAlternatives: 'Finding alternatives for missing products',
+      addMealMenu: 'Combining ingredients across meals',
+      offerPhotoMeal: 'Identifying the dish in the photo'
     } as Record<string, string>,
+    photoAttach: 'Attach dish photo',
+    photoAttached: 'Dish photo attached',
+    photoRemove: 'Remove photo',
+    photoInvalid: 'Use a JPEG, PNG or WebP photo up to 24 MB.',
+    photoDefaultRequest: 'Suggest a home version of the dish in the photo and build a shopping cart.',
+    sharedAcrossMeals: 'Shared by',
+    sharedBase: 'Shared base',
+    separateTopping: 'Serve separately',
 
     // Cart
     cartTitle: 'Your cart',
@@ -104,7 +151,7 @@ export const messages = {
     needsCalculationTitle: 'Your list changed',
     needsCalculation: 'Update the prices to see your new total.',
     recalculate: 'Update prices',
-    noCompleteBasketTitle: 'No single store has everything yet',
+    noCompleteBasketTitle: 'No complete basket found in the price lists',
     noCompleteBasket: 'Choose how to continue:',
     optionSubstitutes: 'Pick substitutes and keep one store',
     finishAt: 'Finish at {store}',
@@ -112,12 +159,21 @@ export const messages = {
     optionSplit: 'Or buy everything in several stores',
     splitOffer: 'Split between {stores}: {total}',
     splitSeparateOrders: 'Each store is a separate order and delivery.',
+    splitDeliveryEstimate: 'Split estimate {total}, including {fees} for delivery',
+    splitSingleEstimate: 'Lowest single-store estimate with delivery {total}',
+    splitDeliverySaves: 'Splitting saves about {amount} after delivery.',
+    splitDeliveryCostsMore: 'Splitting costs about {amount} more after delivery.',
+    splitDeliverySame: 'The two options cost about the same with delivery.',
+    splitDeliveryUnknown: 'Delivery fees are still unconfirmed for this comparison.',
+    splitDeliveryNoSingle: 'The price lists show a complete basket only across multiple stores.',
+    recordPurchase: 'I bought these products',
+    purchaseRecorded: 'Saved as purchased. We’ll check what’s left before your next recipe.',
     splitShort: 'Split between stores ({total})',
     otherOptions: 'Other options',
     splitBasket: 'Split between stores',
     splitPart: '{store}: {items} · {total}',
     splitSelectedTitle: 'Your list is split between stores',
-    splitSelectedBody: 'Fill each store’s cart below. Each store is a separate order and delivery.',
+    splitSelectedBody: 'SmartCart syncs each order to its linked store account. Each store handles its own checkout and delivery.',
     backToOneStore: 'Back to one store',
     splitSaves: 'Saves {amount}',
     useSplit: 'Split my list',
@@ -152,7 +208,16 @@ export const messages = {
     missingEverywhereTitle: 'Not found in any store',
     weightedTitle: 'Sold by weight, so not added automatically',
     about: 'about',
-    snapshotNote: 'Prices come from the stores’ published price lists{dates}. They don’t include live stock, promotions or delivery.',
+    snapshotNote: 'Basket recommendations use the stores’ published price lists{dates}. Online prices and stock are shown next to each order when verified.',
+    snapshotComparison: 'The comparison uses published price lists. See each store’s online quote and delivery fee below.',
+    onlineItemsPrice: 'Items on the store website',
+    publishedDelivery: 'Published delivery fee',
+    estimatedWithDelivery: 'Estimated total with delivery',
+    onlineQuotePending: 'Unconfirmed',
+    onlineOutOfStock: 'Out of stock on the store website',
+    onlinePrice: 'Online price',
+    catalogPrice: 'Price list',
+    onlineCheckoutNote: 'Final price and stock depend on your address, delivery slot and offers at checkout.',
     snapshotDates: ' ({dates})',
     clear: 'Clear cart',
     clearConfirm: 'Remove everything from your cart?',
@@ -160,21 +225,25 @@ export const messages = {
     // Ordering on the store's website
     checkoutTitle: 'Order at {store}',
     checkoutTitleSplit: 'Your {store} order',
-    checkoutHelp: 'Link your {store} account and SmartCart fills your {store} cart. Then open it on your phone, tablet or computer and pay there.',
+    checkoutAssigned: 'Products for {store}',
+    checkoutHelp: 'Link your {store} account to sync this order automatically.',
     checkoutLinked: 'Linked to {account}',
     checkoutLinkedNoName: 'Your {store} account is linked',
     checkoutUnlink: 'Unlink',
     checkoutEmail: 'Email of your {store} account',
-    checkoutRamiLevyHint: 'Rami Levy texts a code to your account’s phone number. Confirm the code to link your account and fill this basket.',
+    checkoutRamiLevyHint: 'Rami Levy texts a code to your account’s phone number. Confirm it to link your account.',
     checkoutNewCode: 'Wrong email or no SMS? Send a new code',
     checkoutPassword: 'Password',
-    checkoutLinkAccount: 'Link & fill my {store} cart',
+    checkoutLinkAccount: 'Link my {store} account',
     checkoutSendCode: 'Send me a code',
     checkoutCodeLabel: 'Code from the SMS',
-    checkoutVerify: 'Verify code & fill cart',
+    checkoutVerify: 'Verify code & link account',
     checkoutPrivacy: 'SmartCart never stores your password. It keeps only the encrypted {store} login, and you can unlink it at any time.',
-    checkoutFill: 'Fill my {store} cart',
-    checkoutFilling: 'Filling your cart… this takes about half a minute',
+    checkoutSyncing: 'Syncing your {store} cart in the background…',
+    checkoutSyncFailed: 'Could not sync your {store} cart. {error}',
+    checkoutStatusError: 'Could not check whether your {store} account is linked.',
+    checkoutRetry: 'Retry sync',
+    checkoutRefreshSupplier: 'If the store cart was already open, refresh its page to see the latest quantities.',
     checkoutResult: '{store} confirmed {added} of {total} products in your account cart.',
     checkoutOpenCart: 'Open my {store} cart',
     checkoutOpenRamiLevy: 'Open Rami Levy',
@@ -183,13 +252,16 @@ export const messages = {
     checkoutRamiLevyLoadHint: 'This replaces the cart on Rami Levy. Sign in there and choose a delivery address or pickup branch to see availability.',
     retailerCarts: 'Retailer carts',
     retailerCartsHelp: 'Open a retailer cart to add products manually.',
-    checkoutOpenHint: 'The first time on each phone or computer, {store} asks you to sign in once with the same account (keep “Remember me” on). After that this button opens your cart directly. In the {store} app, just open the cart.',
-    checkoutNotAdded: 'Check these products on {store}',
+    checkoutOpenHint: 'Open the cart for your linked account on the store’s website.',
+    checkoutNotAdded: '{store} could not confirm these products or quantities',
     checkoutUnavailable: 'This server can’t fill store carts. Add the products yourself with the links below.',
     linksTitle: 'Add the products yourself',
+    checkoutManual: 'Add this order manually on {store}',
     linksHelp: 'Each link opens the product on the {store} website.',
     linksLoading: 'Finding the products on {store}…',
+    checkoutLinksUnavailable: 'Product links are temporarily unavailable. Try again in a moment.',
     linksNotOnline: 'not sold online · search',
+    linksSearch: 'Search {store}',
     checkoutPriceNote: 'Online prices and stock can differ from SmartCart’s price-list snapshot.',
     retailerNames: { shufersal: 'Shufersal', rami_levy: 'Rami Levy' },
     mobileCart: 'Your cart',
@@ -271,4 +343,10 @@ export const messages = {
   }
 } as const;
 
-export type Messages = (typeof messages)['en'];
+type LocaleShape<T> = T extends string ? string
+  : T extends readonly (infer Item)[] ? readonly LocaleShape<Item>[]
+  : T extends object ? { [Key in keyof T]: LocaleShape<T[Key]> }
+  : T;
+
+export type Messages = Omit<LocaleShape<typeof defaults.en>, 'lang' | 'dir'> & { lang: Language; dir: 'ltr' | 'rtl' };
+export const messages: Record<Language, Messages> = { en: defaults.en, he, ar, ru };

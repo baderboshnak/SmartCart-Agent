@@ -14,11 +14,12 @@ export function newId(prefix: string): string {
 }
 
 /** Create an anonymous session. The secret token is returned once and only its hash is stored. */
-export async function createSession(db: Db): Promise<{ session: ShoppingSession; token: string }> {
+export async function createSession(db: Db, checkoutOwnerId?: string): Promise<{ session: ShoppingSession; token: string }> {
   const now = new Date();
   const token = randomBytes(32).toString('base64url');
   const session: ShoppingSession = {
     _id: randomUUID(),
+    ...(checkoutOwnerId ? { checkoutOwnerId } : {}),
     tokenHash: hashToken(token),
     messages: [],
     intent: null,
@@ -39,7 +40,7 @@ export async function getSession(db: Db, sessionId: string): Promise<ShoppingSes
 /** Load a session only when the caller presents its secret token. */
 export async function authenticateSession(db: Db, sessionId: string, token: string): Promise<ShoppingSession> {
   const session = await getSession(db, sessionId);
-  if (!session) throw new UnauthorizedError();
+  if (!session || session.expiresAt <= new Date()) throw new UnauthorizedError();
   const expected = Buffer.from(session.tokenHash, 'hex');
   const actual = Buffer.from(hashToken(token), 'hex');
   if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) throw new UnauthorizedError();

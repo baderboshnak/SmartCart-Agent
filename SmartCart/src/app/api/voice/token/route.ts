@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { getDb } from '@/lib/db/mongodb';
-import { LANGUAGE_NAMES } from '@/lib/i18n/language';
+import { LANGUAGE_NAMES, parseLanguage } from '@/lib/i18n/language';
 import { assertSameOrigin, errorResponse, json } from '@/lib/server/http';
 import { requireSession } from '@/lib/server/session-cookie';
 import { createTerminalTrace } from '@/lib/server/terminal-trace';
@@ -24,7 +24,8 @@ export async function POST(request: Request): Promise<Response> {
     checkVoiceRateLimit(session._id);
     trace('token.issuing');
     const started = Date.now();
-    const token = await createVoiceToken(session.messages);
+    const preference = parseLanguage(new URL(request.url).searchParams.get('language')) ?? undefined;
+    const token = await createVoiceToken(session.messages, preference);
     trace('token.issued', { model: token.model, durationMs: Date.now() - started });
     const unsure = unsureLanguage(session.messages);
     trace.detail('voice session settings', {

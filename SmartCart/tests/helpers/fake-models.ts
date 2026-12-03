@@ -50,6 +50,7 @@ export function createFakeMatcher(options: { codes?: Record<string, Set<string>>
           let evidenceSource: 'NAME' | 'MANUFACTURER' = 'NAME';
           if (matches && requirement.includes('%')) evidence = candidate.name.match(/\d+%/u)?.[0];
           if (matches && /shredded/iu.test(requirement)) evidence = candidate.name.match(/מגורדת|פתיתי/u)?.[0];
+          if (matches && /^(?:vegan|טבעוני(?:ת)?)$/iu.test(requirement)) evidence = candidate.name.match(/vegan|טבעוני(?:ת|ים|ות)?/iu)?.[0];
           if (matches && /tnuva|תנובה/iu.test(requirement)) {
             kind = 'BRAND';
             evidence = candidate.manufacturer ?? candidate.name.match(/תנובה/u)?.[0];

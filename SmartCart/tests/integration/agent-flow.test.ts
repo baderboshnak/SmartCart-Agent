@@ -1,14 +1,24 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { after, before, describe, test } from 'node:test';
 import { runShoppingAgent } from '@/lib/agent/agent';
 import type { AgentEvent } from '@/lib/agent/events';
 import type { AgentModel } from '@/lib/agent/gemini';
-import { getCart } from '@/lib/db/carts.repository';
+import type { MealPhoto } from '@/lib/shared/meal-photo';
+import { toProductDocument } from '@/lib/catalog/normalize';
+import { getCart, getOrCreateCart, mutableFields, saveCart } from '@/lib/db/carts.repository';
 import { collections } from '@/lib/db/mongodb';
 import { createSession } from '@/lib/db/sessions.repository';
+import { archiveCart, listShoppingMemory } from '@/lib/db/shopping-memory.repository';
+import { getToppingPoll, toppingPollView, voteForTopping } from '@/lib/db/topping-polls.repository';
 import { selectBasket } from '@/lib/shopping/optimizer';
 import { toCartView } from '@/lib/shopping/cart-view';
-import { STORES } from '../helpers/fixtures';
+import { CartPipeline } from '@/lib/shopping/pipeline';
+import type { PromotionLookup } from '@/lib/shopping/basket-promotions';
+import { stockAlternatives } from '@/lib/shopping/stock-alternatives';
+import { substituteChoice } from '@/lib/shopping/substitutions';
+import { importToppingPoll } from '@/lib/shopping/topping-poll';
+import { cartItem, record, referenceItems, STORES } from '../helpers/fixtures';
 import { cartFromInstruction, createFakeMatcher, functionCallTurn, lastToolResponses, MATCHING_CODES, scriptedModel, textTurn } from '../helpers/fake-models';
 import { createTestDatabase, databaseSkipReason, type TestDatabase } from '../helpers/test-db';
 
@@ -32,14 +42,381 @@ describe('agent end to end with MongoDB and a scripted Gemini', { skip: database
   before(async () => { testDb = await createTestDatabase({ seed: true }); });
   after(async () => { await testDb?.cleanup(); });
 
-  async function send(sessionId: string, message: string, model: AgentModel) {
+  async function send(sessionId: string, message: string, model: AgentModel, options?: {
+    photo?: MealPhoto; via?: 'voice'; matcher?: ReturnType<typeof createFakeMatcher>; promotionLookup?: PromotionLookup
+  }) {
     const events: AgentEvent[] = [];
     const result = await runShoppingAgent({
-      db: testDb.db, sessionId, message, model, matcher: { callModel: matcher.callModel, model: 'fake-matcher' },
-      emit: event => events.push(event), signal: new AbortController().signal, limits: { retryDelayMs: 5 }
+      db: testDb.db, sessionId, message, model, photo: options?.photo, via: options?.via, matcher: { callModel: (options?.matcher ?? matcher).callModel, model: 'fake-matcher' },
+      promotionLookup: options?.promotionLookup, emit: event => events.push(event), signal: new AbortController().signal, limits: { retryDelayMs: 5 }
     });
     return { result, events, cart: (await getCart(testDb.db, sessionId))! };
   }
+
+  test('a shared tortilla line covers two meals with one six-piece package', async () => {
+    const { session } = await createSession(testDb.db);
+    const code = '7299000000019';
+    const recordId = `${STORES.shufersal}:${code}`;
+    await collections.products(testDb.db).insertOne(toProductDocument({
+      ...record(`${STORES.shufersal}:7290001201572`), _id: recordId, productCode: code, name: 'טורטיות חיטה 6 יחידות',
+      package: { quantity: 6, unit: 'units', isWeighted: false }, pricing: { listedPriceIls: 9.5 }
+    }, { sourceFile: 'test-menu', sourceSha256: 'synthetic', now: new Date() }));
+    const menuMatcher = createFakeMatcher({ codes: { ...MATCHING_CODES, טורטיות: new Set([code]) } });
+    const request = 'תכנן תפריט אחד עם טורטיות לשתי ארוחות';
+    const ingredient = (amount: number) => ({ name: 'טורטיות', coreSearchTerm: 'טורטיות', quantity: { amount, unit: 'units' } });
+    const result = await send(session._id, request, scriptedModel([
+      functionCallTurn([{ name: 'addMealMenu', args: { requestText: request, title: 'תפריט טורטיות', servings: 2, servingsSource: 'ASSUMED',
+        meals: [{ dish: 'טורטיות ממולאות', ingredients: [ingredient(2)] }, { dish: 'קסדייה', ingredients: [ingredient(4)] }]
+      } }]), functionCallTurn([{ name: 'optimizeBasket', args: {} }]), textTurn('חבילת טורטיות אחת מספיקה לשתי הארוחות.')
+    ]), { matcher: menuMatcher });
+    assert.equal(result.cart.items.length, 1, JSON.stringify(result.events.filter(event => event.type === 'tool.completed')));
+    assert.deepEqual(result.cart.items[0]!.quantity, { amount: 6, unit: 'units' });
+    assert.deepEqual(result.cart.items[0]!.mealUses, ['טורטיות ממולאות', 'קסדייה']);
+    assert.deepEqual(toCartView(result.cart).items[0]!.mealUses, ['טורטיות ממולאות', 'קסדייה']);
+    assert.equal(selectBasket(result.cart).basket?.items[0]?.packageCount, 1);
+    assert.equal(selectBasket(result.cart).basket?.totalPriceIls, 9.5);
+  });
+
+  async function addMealOffers(offers: Array<{ code: string; name: string; amount: number; unit: string; price: number }>) {
+    await collections.products(testDb.db).insertMany(offers.map(({ code, name, amount, unit, price }) => toProductDocument({
+      ...record(`${STORES.shufersal}:7290001201572`),
+      _id: `${STORES.shufersal}:${code}`, productCode: code, name,
+      package: { quantity: amount, unit, isWeighted: false }, pricing: { listedPriceIls: price }
+    }, { sourceFile: 'test-meal-offers', sourceSha256: 'synthetic', now: new Date() })));
+  }
+
+  test('the move-in basket excludes owned essentials and revises the same plan for appliances', async () => {
+    const { session } = await createSession(testDb.db);
+    const products = [
+      ['שקיות אשפה', '7299000000309'], ['ספוג לכלים', '7299000000316'], ['נוזל כלים', '7299000000323'],
+      ['טבליות למדיח', '7299000000330'], ['חומר ניקוי רב־תכליתי', '7299000000347'], ['מגבות נייר', '7299000000354']
+    ] as const;
+    await addMealOffers(products.map(([name, code]) => ({
+      code,
+      name: name.replace('ספוג לכלים', 'ספוג כלים').replace('חומר ניקוי רב־תכליתי', 'מנקה רב תכליתי') + ' 1 יחידה',
+      amount: 1, unit: 'units', price: 8
+    })));
+    const householdMatcher = createFakeMatcher({ codes: Object.fromEntries(products.map(([name, code]) => [name, new Set([code])])) });
+    const requestText = 'תעשה לי סל כניסה לדירה. יש לי רק נייר טואלט וסבון ידיים.';
+    const optimize = functionCallTurn([{ name: 'optimizeBasket', args: {} }]);
+    const first = await send(session._id, requestText, scriptedModel([
+      functionCallTurn([{ name: 'setMoveInBasket', args: { requestText, owned: [
+        { supply: 'toiletPaper', present: true, quote: 'יש לי רק נייר טואלט וסבון ידיים' },
+        { supply: 'handSoap', present: true, quote: 'יש לי רק נייר טואלט וסבון ידיים' }
+      ] } }]), optimize, textTurn('סידרתי סל ליום הראשון בדירה.')
+    ]), { matcher: householdMatcher });
+    assert.equal(first.cart.recipePlans.length, 1);
+    assert.ok(first.cart.items.some(item => item.product === 'נוזל כלים'));
+    assert.ok(first.cart.items.some(item => item.product === 'שקיות אשפה'));
+    assert.ok(first.cart.items.some(item => item.product === 'ספוג לכלים'));
+    assert.ok(first.cart.items.every(item => !['נייר טואלט', 'סבון ידיים'].includes(item.product)));
+    const original = first.cart.recipePlans[0]!;
+    const handpicked = referenceItems()[0]!;
+    const sponge = first.cart.items.find(item => item.product === 'ספוג לכלים')!;
+    const editedItems = first.cart.items.map(item => item.id === sponge.id ? { ...item, quantity: { amount: 2, unit: 'pack' } } : item);
+    await saveCart(testDb.db, session._id, first.cart.revision, { ...mutableFields(first.cart), items: [...editedItems, handpicked], itemsVersion: first.cart.itemsVersion + 1 });
+    const correction = 'בעצם יש מדיח ואין מכונת כביסה';
+    const next = await send(session._id, correction, scriptedModel([
+      functionCallTurn([{ name: 'setMoveInBasket', args: { requestText: correction, planId: original.id,
+        dishwasher: { present: true, quote: 'יש מדיח' }, washingMachine: { present: false, quote: 'אין מכונת כביסה' }
+      } }]), optimize, textTurn('עברתי לטבליות למדיח והשארתי את הספוג.')
+    ]), { matcher: createFakeMatcher({ codes: { ...MATCHING_CODES, ...Object.fromEntries(products.map(([name, code]) => [name, new Set([code])])) } }) });
+    assert.equal(next.cart.recipePlans.length, 1);
+    assert.equal(next.cart.recipePlans[0]?.id, original.id);
+    assert.deepEqual(next.cart.recipePlans[0]?.moveIn, { language: 'he', owned: ['toiletPaper', 'handSoap'], dishwasher: true, washingMachine: false });
+    assert.ok(next.cart.items.some(item => item.product === 'טבליות למדיח'));
+    assert.ok(next.cart.items.every(item => !['נוזל כלים', 'חומר כביסה', 'נייר טואלט', 'סבון ידיים'].includes(item.product)));
+    assert.ok(next.cart.items.some(item => item.id === handpicked.id));
+    assert.ok(next.cart.items.some(item => item.id === sponge.id));
+    assert.equal(toCartView(next.cart).recipePlans[0]?.ingredients.find(item => item.name === sponge.product)?.quantityLabel, '2 pack');
+  });
+
+  test('receipt review carries order evidence across photos and reports the actual 7.80 ILS difference', async () => {
+    const { session } = await createSession(testDb.db);
+    const photo: MealPhoto = { mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jXioAAAAASUVORK5CYII=' };
+    const ask = 'תעבור על הקבלה שלי. משהו במחיר מרגיש לי מוזר.';
+    const initial = await send(session._id, ask, scriptedModel([
+      functionCallTurn([{ name: 'reviewReceipt', args: { requestText: ask } }])
+    ]));
+    assert.match(initial.result.message.content, /אישור ההזמנה/u);
+    const orderText = 'הנה ההזמנה';
+    const order = await send(session._id, orderText, scriptedModel([model => {
+      assert.deepEqual(model.tools.map(tool => tool.name), ['reviewReceipt']);
+      return functionCallTurn([{ name: 'reviewReceipt', args: { requestText: orderText, order: {
+        orderNumber: '42', lines: [{ name: 'קפה', barcode: '1234567', quantity: 2, promotion: { label: '2 ב־20', quantity: 2, totalIls: 20 } }]
+      } } }]);
+    }]), { photo });
+    assert.match(order.result.message.content, /צרפו את הקבלה/u);
+    const receiptText = 'הנה צילום החיוב';
+    const final = await send(session._id, receiptText, scriptedModel([model => {
+      assert.match(model.systemInstruction, /2 ב־20/u);
+      return functionCallTurn([{ name: 'reviewReceipt', args: { requestText: receiptText, receipt: {
+        orderNumber: '42', lines: [{ name: 'קפה', barcode: '1234567', quantity: 2, unitPriceIls: 13.9 }]
+      } } }]);
+    }]), { photo });
+    assert.match(final.result.message.content, /20\.00[\s\S]*27\.80[\s\S]*13\.90[\s\S]*7\.80/u);
+    assert.equal(final.cart.revision, initial.cart.revision);
+  });
+
+  test('a priced basket automatically displays the alternative bundle while keeping the requested quantity', async () => {
+    const { session } = await createSession(testDb.db);
+    const requested = '1 pack of eggs';
+    const lookup: PromotionLookup = async (_db, basket) => ({
+      store: 'Rami Levy · store 331', basis: 'website',
+      products: new Map(basket.items.flatMap(line => line.products.map(product =>
+        [product.productId, { unitPriceIls: 10, deals: [{ quantity: 2, totalIls: 14, limit: 1, label: '2 for 14' }] }])))
+    });
+    const checked = await send(session._id, `Add ${requested}`, scriptedModel([
+      functionCallTurn([{ name: 'addItems', args: { requestText: requested, items: [{
+        sourceText: requested, product: 'eggs', coreSearchTerm: 'ביצים', quantity: { amount: 1, unit: 'pack' }
+      }] } }]), functionCallTurn([{ name: 'optimizeBasket', args: {} }]), textTurn('I added the eggs.')
+    ]), { promotionLookup: lookup });
+    assert.deepEqual(checked.cart.items[0]?.quantity, { amount: 1, unit: 'pack' });
+    assert.match(checked.result.message.content, /10\.00[\s\S]*14\.00[\s\S]*7\.00[\s\S]*4\.00/u);
+    assert.ok(checked.events.some(event => event.type === 'tool.completed' && event.tool === 'compareBasketPromotions' && event.status === 'ok'));
+  });
+
+  test('a taco bar keeps a mild vegan base and separate toppings in one basket', async () => {
+    const { session } = await createSession(testDb.db);
+    const tortilla = '7299000000040';
+    const plainTortilla = '7299000000057';
+    const vegetable = '7299000000064';
+    const beans = '7299000000071';
+    const pepper = '7299000000088';
+    await addMealOffers([
+      { code: tortilla, name: 'טורטיות טבעוני 8 יחידות', amount: 8, unit: 'units', price: 10 },
+      { code: plainTortilla, name: 'טורטיות חיטה 8 יחידות', amount: 8, unit: 'units', price: 6 },
+      { code: vegetable, name: 'עגבניות 500 גרם', amount: 500, unit: 'g', price: 7 },
+      { code: beans, name: 'שעועית שחורה 400 גרם', amount: 400, unit: 'g', price: 8 },
+      { code: pepper, name: 'פלפל חריף 100 גרם', amount: 100, unit: 'g', price: 4 }
+    ]);
+    const request = 'תכנן בר טאקו ל-4 אנשים, אחד טבעוני, אחת לא אוכלת חריף והשאר זורמים';
+    const ingredient = (name: string, amount: number, unit = 'g') => ({ name, coreSearchTerm: name, quantity: { amount, unit } });
+    const base = { dish: 'בסיס לכולם', servingGroup: 'sharedBase', ingredients: [ingredient('טורטיות', 8, 'units'), ingredient('עגבניות', 400)] };
+    const topping = { dish: 'פלפל חריף בצד', servingGroup: 'separateTopping', ingredients: [ingredient('פלפל חריף', 80)] };
+    const beanTopping = { dish: 'מילוי שעועית', servingGroup: 'separateTopping', ingredients: [ingredient('שעועית שחורה', 400)] };
+    const add = (meals: unknown[]) => functionCallTurn([{ name: 'addMealMenu', args: {
+      requestText: request, title: 'בר טאקו', servings: 4, servingsSource: 'EXPLICIT', meals
+    } }]);
+    const response = await send(session._id, request, scriptedModel([
+      add([{ ...base, ingredients: [...base.ingredients, ingredient('פלפל חריף', 80)] }, beanTopping]),
+      model => {
+        assert.match(String(lastToolResponses(model)[0]?.response.error), /spicy ingredients/u);
+        return add([base, topping, beanTopping]);
+      },
+      functionCallTurn([{ name: 'optimizeBasket', args: {} }]),
+      textTurn('מגישים טורטיות ועגבניות לכולם, ומניחים את השעועית והפלפל החריף בקערות נפרדות.')
+    ]), { matcher: createFakeMatcher({ codes: {
+      טורטיות: new Set([tortilla, plainTortilla]), עגבניות: new Set([vegetable]),
+      'שעועית שחורה': new Set([beans]), 'פלפל חריף': new Set([pepper])
+    } }) });
+    assert.deepEqual(response.cart.items.map(item => item.servingGroup), ['sharedBase', 'sharedBase', 'separateTopping', 'separateTopping']);
+    assert.deepEqual(response.cart.items[0]?.quantity, { amount: 8, unit: 'units' });
+    assert.equal(toCartView(response.cart).items[0]?.servingGroup, 'sharedBase');
+    assert.deepEqual(response.cart.items[0]?.requirements, ['טבעוני']);
+    assert.equal(selectBasket(response.cart).basket?.items[0]?.products[0]?.productCode, tortilla);
+    assert.equal(selectBasket(response.cart).basket?.totalPriceIls, 29);
+  });
+
+  test('a travel breakfast keeps evening preparation and prices only the specified drink container', async () => {
+    const { session } = await createSession(testDb.db);
+    const carton = '7299000000095';
+    const generic = '7299000000101';
+    await addMealOffers([
+      { code: carton, name: 'מיץ תפוחים קרטון 250 מ״ל', amount: 250, unit: 'ml', price: 4 },
+      { code: generic, name: 'מיץ תפוחים 250 מ״ל', amount: 250, unit: 'ml', price: 2 }
+    ]);
+    const request = 'מחר אני יוצא ב־6 בבוקר ויש לי שעתיים נסיעה. תרכיב לי סל לארוחת בוקר לדרך שאפשר להכין בערב ולאכול ביד אחת, עם שתייה בלי כוס';
+    const eveningPrep = 'להכין את כריך הביצים בערב, לעטוף בנייר ולשמור במקרר עד היציאה.';
+    const result = await send(session._id, request, scriptedModel([
+      functionCallTurn([{ name: 'addTravelBreakfast', args: {
+        requestText: request, dish: 'כריך ביצים לדרך', servings: 1, servingsSource: 'ASSUMED', eveningPrep,
+        ingredients: [
+          { name: 'bread', coreSearchTerm: 'לחם', quantity: { amount: 100, unit: 'g' } },
+          { name: 'eggs', coreSearchTerm: 'ביצים', quantity: { amount: 2, unit: 'units' } }
+        ],
+        drink: { name: 'מיץ תפוחים', coreSearchTerm: 'מיץ תפוחים', quantity: { amount: 1, unit: 'carton' } }
+      } }]),
+      functionCallTurn([{ name: 'optimizeBasket', args: {} }]),
+      textTurn(eveningPrep)
+    ]), { matcher: createFakeMatcher({ codes: { ...MATCHING_CODES, 'מיץ תפוחים': new Set([carton, generic]) } }) });
+    assert.equal(result.cart.recipePlans[0]?.notes, eveningPrep);
+    assert.deepEqual(result.cart.items[2]?.quantity, { amount: 1, unit: 'carton' });
+    assert.equal(selectBasket(result.cart).basket?.items[2]?.products[0]?.productCode, carton);
+  });
+
+  test('a produce waste preview verifies each basket total and leftover grams without editing the cart', async () => {
+    const { session } = await createSession(testDb.db);
+    const small = '7299000000118';
+    const large = '7299000000125';
+    const carrot = '7299000000132';
+    await addMealOffers([
+      { code: small, name: 'חסה 150 גרם', amount: 150, unit: 'g', price: 7 },
+      { code: large, name: 'חסה 300 גרם', amount: 300, unit: 'g', price: 5 },
+      { code: carrot, name: 'גזר 500 גרם', amount: 500, unit: 'g', price: 6 }
+    ]);
+    const cart = await getOrCreateCart(testDb.db, session._id);
+    const existing = await saveCart(testDb.db, session._id, cart.revision, { ...mutableFields(cart), items: [referenceItems()[0]!], itemsVersion: 1 });
+    const text = 'כל שבוע אני זורק חצי שקית חסה';
+    const lettuce = (amount: number) => ({ name: 'חסה', coreSearchTerm: 'חסה', quantity: { amount, unit: 'g' } });
+    const model = scriptedModel([
+      functionCallTurn([{ name: 'compareProduceWaste', args: {
+        requestText: text, servings: 1, servingsSource: 'ASSUMED', produce: 'חסה',
+        firstMeal: { dish: 'סלט חסה', ingredients: [lettuce(120)] },
+        secondMeal: { dish: 'חסה וגזר צלויים', ingredients: [lettuce(130), { name: 'גזר', coreSearchTerm: 'גזר', quantity: { amount: 100, unit: 'g' } }] }
+      } }])
+    ]);
+    const result = await send(session._id, text, model, { matcher: createFakeMatcher({ codes: { חסה: new Set([small, large]), גזר: new Set([carrot]) } }) });
+    assert.equal(result.cart.revision, existing.revision);
+    assert.deepEqual(result.cart.items, existing.items);
+    assert.match(result.result.message.content, /7\.00[\s\S]*150 גרם[\s\S]*להישאר 30 גרם/u);
+    assert.match(result.result.message.content, /11\.00[\s\S]*300 גרם[\s\S]*להישאר 50 גרם/u);
+  });
+
+  test('a group link combines guest choices into one priced cart without duplicate imports', async () => {
+    const { session } = await createSession(testDb.db);
+    const dough = '7299000000149';
+    const olives = '7299000000156';
+    const mushrooms = '7299000000163';
+    await addMealOffers([
+      { code: dough, name: 'בצק פיצה 3 יחידות', amount: 3, unit: 'units', price: 17 },
+      { code: olives, name: 'זיתים 150 גרם', amount: 150, unit: 'g', price: 9 },
+      { code: mushrooms, name: 'פטריות 200 גרם', amount: 200, unit: 'g', price: 8 }
+    ]);
+    const requestText = 'בואו נעשה ערב פיצה. שכל אחד יבחר תוספת';
+    const plan = {
+      requestText, title: 'ערב פיצה',
+      base: [{ name: 'בצק פיצה', coreSearchTerm: 'בצק פיצה', quantity: { amount: 1, unit: 'units' } }],
+      toppings: [
+        { name: 'זיתים', coreSearchTerm: 'זיתים', quantity: { amount: 40, unit: 'g' } },
+        { name: 'פטריות', coreSearchTerm: 'פטריות', quantity: { amount: 40, unit: 'g' } }
+      ]
+    };
+    const created = await send(session._id, requestText, scriptedModel([functionCallTurn([{ name: 'createToppingPoll', args: plan }])]));
+    const attachment = created.result.message.attachment;
+    assert.equal(attachment?.type, 'toppingPoll');
+    assert.equal(created.cart.items.length, 0);
+    assert.deepEqual(created.events.find(event => event.type === 'agent.completed')?.message.attachment, attachment);
+    const token = attachment.token;
+    const guestIds = [randomUUID(), randomUUID(), randomUUID()];
+    await Promise.all(guestIds.map((id, index) => voteForTopping(testDb.db, token, id, index === 0 ? '1' : '2')));
+    const changed = await voteForTopping(testDb.db, token, guestIds[1]!, '1');
+    assert.deepEqual(toppingPollView(changed, undefined, guestIds[1]).toppings.map(topping => topping.votes), [2, 1]);
+    const pollMatcher = createFakeMatcher({ codes: {
+      'בצק פיצה': new Set([dough]), זיתים: new Set([olives]), פטריות: new Set([mushrooms])
+    } });
+    const pipeline = new CartPipeline({ db: testDb.db, matcher: { callModel: pollMatcher.callModel, model: 'fake-poll-matcher' } });
+    const owner = session.checkoutOwnerId ?? session._id;
+    await assert.rejects(importToppingPoll(testDb.db, token, session._id, 'different-owner', pipeline), /Group link unavailable/u);
+    const cart = await importToppingPoll(testDb.db, token, session._id, owner, pipeline);
+    assert.equal(cart.recipePlans[0]?.servings, 3);
+    assert.deepEqual(cart.items.map(item => item.quantity), [{ amount: 3, unit: 'units' }, { amount: 80, unit: 'g' }, { amount: 40, unit: 'g' }]);
+    assert.deepEqual(selectBasket(cart).basket?.items.map(line => line.packageCount), [1, 1, 1]);
+    assert.equal(selectBasket(cart).basket?.totalPriceIls, 34);
+    assert.equal((await importToppingPoll(testDb.db, token, session._id, owner, pipeline)).revision, cart.revision);
+    assert.ok((await getToppingPoll(testDb.db, token)).closedAt);
+    await assert.rejects(voteForTopping(testDb.db, token, guestIds[0]!, '2'), /Voting has closed/u);
+  });
+
+  test('catalog photos remain numbered when a voice follow-up refines a remembered snack', async () => {
+    const { session } = await createSession(testDb.db);
+    const names = ['ופלון שוקולד מריר', 'ופלון במילוי שוקולד', 'ופלון שוקולד חלב', 'ופלון במילוי וניל'];
+    const codes = ['7299000000200', '7299000000217', '7299000000224', '7299000000231'];
+    const offers = names.map((name, index) => ({ code: codes[index]!, name, amount: 30, unit: 'g', price: 5 }));
+    await addMealOffers(offers);
+    await collections.supplierProducts(testDb.db).insertMany(offers.map(({ code, name }) => ({
+      _id: `offer-v1:shufersal:web:${code}`, retailer: 'shufersal', productCode: code, name, url: null, online: true,
+      imageUrl: `https://res.cloudinary.com/shufersal/image/upload/v1/${code}.jpg`, fetchedAt: new Date(), expiresAt: new Date(Date.now() + 60_000)
+    })));
+    const requestText = 'תמצא לי את החטיף שהייתי אוכל בבית ספר. עטיפה כחולה, עגול, עם שוקולד בפנים.';
+    const question = 'האם המרקם שלו היה פריך כמו ופל?';
+    const first = await send(session._id, requestText, scriptedModel([functionCallTurn([{ name: 'findRememberedProduct', args: {
+      requestText, searchTerms: ['ופלון שוקולד', 'ופלון'], question
+    } }])]));
+    const initial = first.result.message.attachment;
+    assert.equal(initial?.type, 'productPhotos');
+    assert.equal(initial.candidates.length, 3);
+    assert.deepEqual(initial.candidates.map(candidate => candidate.name), names.slice(0, 3));
+    assert.ok(first.result.message.content.endsWith(question));
+    assert.equal(first.cart.items.length, 0);
+    const spoken = 'השני נראה דומה, אבל זה היה במילוי וניל';
+    const second = await send(session._id, spoken, scriptedModel([model => {
+      assert.ok(model.systemInstruction.includes('Active product identification'));
+      assert.ok(model.systemInstruction.includes(initial.candidates[1]!.productId));
+      return functionCallTurn([{ name: 'findRememberedProduct', args: {
+        requestText: spoken, searchTerms: ['ופלון'], refinementTerms: ['ופלון וניל'], reference: 2, question: 'זוכרים אם הציפוי מבחוץ היה שוקולד?'
+      } }]);
+    }]), { via: 'voice' });
+    const updated = second.result.message.attachment;
+    assert.equal(updated?.type, 'productPhotos');
+    assert.equal(updated.candidates[0]?.name, names[3]);
+    const savedSession = await collections.sessions(testDb.db).findOne({ _id: session._id });
+    assert.ok(savedSession?.messages.some(message => message.via === 'voice' && message.content === spoken));
+    assert.equal(savedSession?.pendingClarification?.productIdentification?.clues.at(-1), spoken);
+    assert.equal(second.cart.revision, first.cart.revision);
+  });
+
+  test('a milk replacement keeps the volume of the existing cartons and keeps the requirement', async () => {
+    const { session } = await createSession(testDb.db);
+    const oversized = '7299000000033';
+    await collections.products(testDb.db).insertOne(toProductDocument({
+      ...record(`${STORES.shufersal}:7290000042015`), _id: `${STORES.shufersal}:${oversized}`, productCode: oversized,
+      name: 'חלב טרי 3% 1.5 ליטר', package: { quantity: 1.5, unit: 'l', isWeighted: false }, pricing: { listedPriceIls: 8.5 }
+    }, { sourceFile: 'test-milk-volume', sourceSha256: 'synthetic', now: new Date() }));
+    const cart = await getOrCreateCart(testDb.db, session._id);
+    const item = { ...referenceItems()[0]!, quantity: { amount: 2, unit: 'pack' as const } };
+    await saveCart(testDb.db, session._id, cart.revision, {
+      ...mutableFields(cart), items: [item], selectedStoreKey: STORES.shufersal, mode: 'preferences-first', itemsVersion: 1
+    });
+    const optimize = functionCallTurn([{ name: 'optimizeBasket', args: {} }]);
+    const priced = await send(session._id, 'Price my milk', scriptedModel([optimize, textTurn('I priced the milk.')]));
+    await assert.rejects(substituteChoice(testDb.db, priced.cart, item.id, `${STORES.shufersal}:7290000042435`, true), /keep these requirements/u);
+    const message = 'Replace the milk with a suitable product in the same amount';
+    const replace = (code: string) => functionCallTurn([{ name: 'replaceProduct', args: {
+      itemId: item.id, productId: `${STORES.shufersal}:${code}`, userQuote: message
+    } }]);
+    const swapped = await send(session._id, message, scriptedModel([
+      replace(oversized), request => {
+        assert.match(String(lastToolResponses(request)[0]?.response.error), /same total volume/u);
+        return replace('7290000042015');
+      }, optimize, textTurn('I replaced the milk and kept the same volume.')
+    ]));
+    assert.equal(swapped.cart.items.length, 1);
+    assert.equal(swapped.cart.items[0]?.id, item.id);
+    assert.equal(swapped.cart.items[0]?.catalogProductCode, '7290000042015');
+    assert.deepEqual(swapped.cart.items[0]?.quantity, { amount: 2000, unit: 'ml' });
+    assert.deepEqual(swapped.cart.items[0]?.requirements, ['3%']);
+    assert.equal(selectBasket(swapped.cart).basket?.items[0]?.products[0]?.packageCount, 2);
+  });
+
+  test('the attached photo produces visible evidence and assumptions before building the selected recipe', async () => {
+    const { session } = await createSession(testDb.db);
+    const photo: MealPhoto = { mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jXioAAAAASUVORK5CYII=' };
+    const caption = 'Suggest a home version of the dish in the photo and build a shopping cart.';
+    const choice = 'Baked omelette';
+    const estimate = 'I would use an oven; the cooking method is unclear.';
+    const inspection = await send(session._id, caption, scriptedModel([request => {
+      assert.deepEqual(request.tools.map(tool => tool.name), ['offerPhotoMeal']);
+      assert.deepEqual(request.contents.at(-1)?.parts?.at(-1)?.inlineData, photo);
+      return functionCallTurn([{ name: 'offerPhotoMeal', args: { requestText: caption, dish: 'Possibly an omelette', visible: ['A folded, golden dish'],
+        assumptions: [estimate], options: [{ title: choice, description: 'Eggs cooked in the oven' }, { title: 'Skillet omelette', description: 'Eggs cooked in a pan' }]
+      } }]);
+    }]), { photo });
+    assert.equal(inspection.result.status, 'clarification');
+    assert.match(inspection.result.message.content, /Visible in the photo/u);
+    assert.match(inspection.result.message.content, /cooking method is unclear/u);
+    assert.equal(inspection.cart.items.length, 0);
+    const stored = await collections.sessions(testDb.db).findOne({ _id: session._id });
+    assert.equal(stored?.messages[0]?.hasPhoto, true);
+    assert.equal(JSON.stringify(stored).includes(photo.data), false);
+    const cooked = await send(session._id, choice, scriptedModel([request => {
+      assert.match(request.systemInstruction, /cooking method is unclear/u);
+      return functionCallTurn([{ name: 'addRecipe', args: { requestText: caption, recipe: { dish: choice, servings: 2, servingsSource: 'ASSUMED',
+        ingredients: [{ name: 'eggs', coreSearchTerm: 'ביצים', quantity: { amount: 4, unit: 'units' } }]
+      } } }]);
+    }, functionCallTurn([{ name: 'optimizeBasket', args: {} }]), textTurn('The ingredients for the baked omelette are in the cart.')]));
+    assert.deepEqual(cooked.cart.items.map(item => item.product), ['eggs']);
+  });
 
   test('builds, verifies and saves a multi-item cart, then follows up conversationally (27)', async () => {
     const { session } = await createSession(testDb.db);
@@ -321,6 +698,275 @@ describe('agent end to end with MongoDB and a scripted Gemini', { skip: database
     const stored = await collections.sessions(testDb.db).findOne({ _id: session._id });
     assert.equal(stored?.messages[0]?.via, 'voice');
     assert.equal(stored?.messages[1]?.via, undefined, 'the answer is a normal assistant message');
+  });
+
+  test('shopping choices wait for approval, remember a selected method across carts and replace it after another choice', async () => {
+    const { session } = await createSession(testDb.db);
+    const request = 'אני רוצה להכין פיצה ל-4 אנשים';
+    const homemade = { title: 'בצק ביתי', description: 'קמח ושמרים להכנת בצק בבית' };
+    const ready = { title: 'בצק מוכן', description: 'בצק קנוי עם רוטב ומוצרלה' };
+    const offer = (requestText: string, options = [homemade, ready]) => functionCallTurn([{ name: 'offerShoppingChoices', args: {
+      requestText, topic: 'pizza', kind: 'recipe', options
+    } }]);
+    const plan = (requestText: string, servings: number, dish: string, ingredient: string) => functionCallTurn([{ name: 'addRecipe', args: {
+      requestText, recipe: { dish, servings, servingsSource: 'EXPLICIT', ingredients: [
+        { name: ingredient, coreSearchTerm: ingredient, quantity: { amount: 1, unit: 'pack' } }
+      ] }
+    } }]);
+    const optimize = functionCallTurn([{ name: 'optimizeBasket', args: {} }]);
+    const first = await send(session._id, request, scriptedModel([
+      plan(request, 4, 'פיצה מבצק ביתי', 'קמח'),
+      response => {
+        assert.match(String(lastToolResponses(response)[0]?.response.error), /offerShoppingChoices/u);
+        return offer(request);
+      }
+    ]));
+    assert.deepEqual(first.result.message.options, [homemade.title, ready.title]);
+    assert.match(first.result.message.content, /קמח ושמרים/u);
+    assert.equal(first.cart.items.length, 0);
+    assert.deepEqual(await listShoppingMemory(testDb.db, session._id), []);
+
+    const chosen = await send(session._id, homemade.title, scriptedModel([
+      response => {
+        assert.match(response.systemInstruction, /Current shopping choice[\s\S]+קמח ושמרים/u);
+        return plan(request, 4, 'פיצה מבצק ביתי', 'קמח');
+      }, optimize, textTurn('הוספתי את המצרכים לבצק ביתי.')
+    ]));
+    assert.equal(chosen.cart.recipePlans[0]?.servings, 4);
+    assert.deepEqual(await listShoppingMemory(testDb.db, session._id), [{ type: 'choice', topic: 'pizza', kind: 'recipe', choice: homemade }]);
+
+    const { session: next } = await createSession(testDb.db, session._id);
+    const nextRequest = 'אני רוצה פיצה ל-6 אנשים';
+    const recurring = await send(next._id, nextRequest, scriptedModel([offer(nextRequest, [])]));
+    assert.match(recurring.result.message.content, /בפעם הקודמת[\s\S]+בצק ביתי[\s\S]+קמח ושמרים/u);
+    assert.deepEqual(recurring.result.message.options, ['אותה בחירה', 'הציעו אפשרויות אחרות']);
+    assert.equal(recurring.cart.items.length, 0);
+
+    const alternatives = await send(next._id, 'משהו אחר', scriptedModel([
+      plan(nextRequest, 6, 'פיצה מבצק ביתי', 'קמח'),
+      response => {
+        assert.match(String(lastToolResponses(response)[0]?.response.error), /asked for alternatives/u);
+        return offer(nextRequest, [ready, { title: 'פיצה על פיתה', description: 'פיתה עם רוטב וגבינה' }]);
+      }
+    ]));
+    assert.deepEqual(alternatives.result.message.options, ['בצק מוכן', 'פיצה על פיתה']);
+    assert.equal(alternatives.cart.items.length, 0);
+    const changed = await send(next._id, ready.title, scriptedModel([plan(nextRequest, 6, 'פיצה מבצק מוכן', 'בצק פיצה'), optimize, textTurn('הוספתי בצק פיצה מוכן.') ]));
+    assert.equal(changed.cart.recipePlans[0]?.servings, 6);
+    assert.deepEqual(await listShoppingMemory(testDb.db, session._id), [{ type: 'choice', topic: 'pizza', kind: 'recipe', choice: ready }]);
+    const { session: english } = await createSession(testDb.db, session._id);
+    const englishRequest = 'I want pizza';
+    const englishMenu = await send(english._id, englishRequest, scriptedModel([functionCallTurn([{ name: 'offerShoppingChoices', args: {
+      requestText: englishRequest, topic: 'pizza', kind: 'recipe',
+      previousChoiceTranslation: { title: 'Ready-made dough', description: 'Store-bought dough with sauce and mozzarella' }
+    } }])]));
+    assert.match(englishMenu.result.message.content, /Last time you chose \*\*Ready-made dough\*\*/u);
+    assert.deepEqual(englishMenu.result.message.options, ['Use my last choice', 'Show me other options']);
+    const { session: personal } = await createSession(testDb.db);
+    assert.deepEqual(await listShoppingMemory(testDb.db, personal._id), []);
+  });
+
+  test('a new shopping request keeps the current cart until append, replace, or keep is selected', async () => {
+    const { session } = await createSession(testDb.db);
+    const optimize = functionCallTurn([{ name: 'optimizeBasket', args: {} }]);
+    const add = (product: string, coreSearchTerm: string, requestText = product) => functionCallTurn([{ name: 'addItems', args: {
+      requestText, items: [{ product, sourceText: product, coreSearchTerm, quantity: { amount: 0, unit: 'unspecified' } }]
+    } }]);
+    await send(session._id, 'לחם', scriptedModel([add('לחם', 'לחם'), optimize, textTurn('הלחם בסל.')]));
+    const first = await send(session._id, 'אני רוצה ביצים', scriptedModel([add('ביצים', 'ביצים')]));
+    assert.equal(first.result.status, 'clarification', JSON.stringify(first.events.filter(event => event.type === 'tool.completed')));
+    assert.deepEqual(first.result.message.options, ['להוסיף לסל הקיים', 'להחליף בסל חדש', 'להשאיר את הסל כפי שהוא']);
+    assert.deepEqual(first.cart.items.map(item => item.product), ['לחם']);
+    const keep = await send(session._id, 'להשאיר את הסל כפי שהוא', scriptedModel([]));
+    assert.equal(keep.result.message.content, 'השארתי את הסל כפי שהוא.');
+    assert.equal(keep.cart.revision, first.cart.revision);
+
+    await send(session._id, 'אני רוצה ביצים', scriptedModel([add('ביצים', 'ביצים')]));
+    const appended = await send(session._id, 'להוסיף לסל הקיים', scriptedModel([add('ביצים', 'ביצים'), optimize, textTurn('הוספתי ביצים לסל.')]));
+    assert.deepEqual(appended.cart.items.map(item => item.product), ['לחם', 'ביצים']);
+
+    await send(session._id, 'אני רוצה מוצרלה', scriptedModel([add('מוצרלה', 'מוצרלה')]));
+    const invalid = await send(session._id, 'להחליף בסל חדש', scriptedModel([add('ביצים', 'ביצים'), textTurn('הבקשה לא הצליחה.')]));
+    assert.equal(invalid.cart.revision, appended.cart.revision, 'validation did not clear the previous cart');
+    const replaced = await send(session._id, 'להחליף בסל חדש', scriptedModel([add('מוצרלה', 'מוצרלה'), optimize, textTurn('התחלתי סל חדש עם מוצרלה.')]));
+    assert.deepEqual(replaced.cart.items.map(item => item.product), ['מוצרלה']);
+  });
+
+  test('a cheaper basket preview shows comparable prices, then applies the approved exact substitutions', async () => {
+    const { session } = await createSession(testDb.db);
+    const cart = await getOrCreateCart(testDb.db, session._id);
+    await saveCart(testDb.db, session._id, cart.revision, {
+      ...mutableFields(cart), items: [referenceItems()[0]!], mode: 'preferences-first', itemsVersion: 1
+    });
+    const compare = functionCallTurn([{ name: 'compareCheaperBasket', args: {} }]);
+    const offered = await send(session._id, 'Compare cheaper alternatives and show exactly what changes', scriptedModel([compare]));
+    assert.equal(offered.result.status, 'clarification', JSON.stringify(offered.events.filter(event => event.type === 'tool.completed')));
+    assert.match(offered.result.message.content, /per L/u);
+    assert.match(offered.result.message.content, /14\.40/u);
+    assert.match(offered.result.message.content, /12\.82/u);
+    assert.match(offered.result.message.content, /1\.58/u);
+    assert.equal(offered.cart.mode, 'preferences-first');
+    const accepted = await send(session._id, 'Apply these substitutions', scriptedModel([compare]));
+    assert.match(accepted.result.message.content, /I applied the cheaper options/u);
+    assert.equal(accepted.cart.mode, 'cheapest');
+    assert.equal(selectBasket(accepted.cart).basket?.totalPriceIls, 12.82);
+    assert.deepEqual(accepted.cart.items[0]?.requirements, ['3%']);
+  });
+
+  test('explicit budget authorization selects cheaper verified products and reports the amount saved', async () => {
+    const { session } = await createSession(testDb.db);
+    const cart = await getOrCreateCart(testDb.db, session._id);
+    await saveCart(testDb.db, session._id, cart.revision, {
+      ...mutableFields(cart), items: [referenceItems()[0]!], mode: 'preferences-first', itemsVersion: 1
+    });
+    const quote = 'if the basket exceeds it, replace products with cheaper alternatives';
+    const adjusted = await send(session._id, `My budget is ₪13 and ${quote}`, scriptedModel([
+      functionCallTurn([{ name: 'setBudget', args: { userQuote: 'My budget is ₪13', budgetIls: 13 } }]),
+      functionCallTurn([{ name: 'compareCheaperBasket', args: { conditionalQuote: quote } }])
+    ]));
+    assert.match(adjusted.result.message.content, /I applied the cheaper options/u);
+    assert.equal(adjusted.cart.mode, 'cheapest');
+    assert.equal(adjusted.cart.budget?.amountIls, 13);
+    assert.equal(selectBasket(adjusted.cart).basket?.totalPriceIls, 12.82);
+  });
+
+  test('restore retrieves the prior cart for the same shopper and excludes snacks when requested', async () => {
+    const { session } = await createSession(testDb.db);
+    const cart = await getOrCreateCart(testDb.db, session._id);
+    const items = [...referenceItems(), cartItem({ product: 'במבה', searchTerms: ['במבה'], quantity: { amount: 1, unit: 'pack' } })];
+    const earlier = await saveCart(testDb.db, session._id, cart.revision, { ...mutableFields(cart), items, itemsVersion: 1 });
+    await archiveCart(testDb.db, session._id, earlier);
+    const { session: next } = await createSession(testDb.db, session._id);
+    const restore = functionCallTurn([{ name: 'restorePreviousCart', args: { userQuote: 'שחזר את הסל הקודם', excludeSnacksQuote: 'הוצא חטיפים' } }]);
+    const message = 'שחזר את הסל הקודם, הוצא חטיפים';
+    const restored = await send(next._id, message, scriptedModel([
+      restore, functionCallTurn([{ name: 'optimizeBasket', args: {} }]), textTurn('שחזרתי את הסל והסרתי במבה.')
+    ]));
+    assert.deepEqual(restored.cart.items.map(item => item.product), referenceItems().map(item => item.product));
+    assert.equal(restored.cart.calculation?.verification.passed, true);
+    const { session: other } = await createSession(testDb.db);
+    const isolated = await send(other._id, message, scriptedModel([restore, textTurn('אין סל קודם לשחזור.')]));
+    assert.deepEqual(isolated.cart.items, []);
+  });
+
+  test('a reported missing product has compatible alternatives without claiming unknown stock', async () => {
+    const { session } = await createSession(testDb.db);
+    const cart = await getOrCreateCart(testDb.db, session._id);
+    await saveCart(testDb.db, session._id, cart.revision, {
+      ...mutableFields(cart), items: [referenceItems()[0]!], mode: 'preferences-first', selectedStoreKey: STORES.shufersal, itemsVersion: 1
+    });
+    const priced = await send(session._id, 'Price my list', scriptedModel([
+      functionCallTurn([{ name: 'optimizeBasket', args: {} }]), textTurn('I checked the price.')
+    ]));
+    const selected = selectBasket(priced.cart).basket!.items[0]!.products[0]!.productId;
+    const offered = await stockAlternatives(testDb.db, priced.cart, async (_db, ids) => Object.fromEntries(ids.map(id => [id, {
+      name: null, url: null, imageUrl: null, online: true,
+      offer: { stock: id === selected ? 'outOfStock' as const : 'unknown' as const, priceIls: null, checkedAt: new Date().toISOString() }
+    }])));
+    assert.equal(offered.needs[0]?.reason, 'outOfStock');
+    const choices = offered.needs[0]?.alternatives ?? [];
+    assert.ok(choices.length);
+    assert.ok(choices.every(choice => choice.storeKey === STORES.shufersal && !choice.current &&
+      choice.onlineStock === 'unknown' && choice.unmetRequirements.length === 0));
+  });
+
+  test('recipes use current pantry declarations and ask about remembered products before adding ingredients', async () => {
+    const { session } = await createSession(testDb.db);
+    const firstRequest = 'יש לי פסטה ורוטב עגבניות, מה אפשר להכין?';
+    const recipe = { title: 'פסטה אפויה', description: 'משתמשים בפסטה וברוטב ומוסיפים מוצרלה' };
+    const offer = (requestText: string) => functionCallTurn([{ name: 'offerShoppingChoices', args: {
+      requestText, topic: 'pasta bake', kind: 'recipe', options: [recipe, { title: 'פסטה במחבת', description: 'פסטה ברוטב על הכיריים' }]
+    } }]);
+    const plan = (requestText: string, names = ['פסטה', 'רוטב עגבניות', 'מוצרלה']) => functionCallTurn([{ name: 'addRecipe', args: {
+      requestText, recipe: { dish: recipe.title, servings: 2, servingsSource: 'ASSUMED',
+        ingredients: names.map(name => ({ name, coreSearchTerm: name, quantity: { amount: 1, unit: 'pack' } })) }
+    } }]);
+    const optimize = functionCallTurn([{ name: 'optimizeBasket', args: {} }]);
+    const options = await send(session._id, firstRequest, scriptedModel([
+      functionCallTurn([{ name: 'rememberPantryItems', args: {
+        userQuote: 'יש לי פסטה ורוטב עגבניות', inStock: true,
+        items: [{ name: 'פסטה', coreSearchTerm: 'פסטה' }, { name: 'רוטב עגבניות', coreSearchTerm: 'רוטב עגבניות' }]
+      } }]), offer(firstRequest)
+    ]));
+    assert.deepEqual(options.cart.items, []);
+    const withFreshPantry = await send(session._id, recipe.title, scriptedModel([plan(firstRequest), optimize, textTurn('הוספתי רק מוצרלה.')]));
+    assert.deepEqual(withFreshPantry.cart.items.map(item => item.product), ['מוצרלה'], JSON.stringify(withFreshPantry.events.filter(event => event.type === 'tool.completed')));
+    assert.equal((await listShoppingMemory(testDb.db, session._id)).filter(item => item.type === 'pantry').length, 2);
+
+    const { session: next } = await createSession(testDb.db, session._id);
+    const nextRequest = 'אני רוצה להכין פסטה';
+    await send(next._id, nextRequest, scriptedModel([offer(nextRequest)]));
+    const pantry = await send(next._id, 'אותה בחירה', scriptedModel([plan(nextRequest)]));
+    assert.match(pantry.result.message.content, /פסטה/u);
+    assert.equal(pantry.cart.items.length, 0);
+    const sauce = await send(next._id, 'כן', scriptedModel([plan(nextRequest)]));
+    assert.match(sauce.result.message.content, /רוטב עגבניות/u);
+    assert.equal(sauce.cart.items.length, 0);
+    const withCheckedPantry = await send(next._id, 'להוסיף לרשימת הקניות', scriptedModel([plan(nextRequest), optimize, textTurn('הוספתי רוטב עגבניות ומוצרלה.')]));
+    assert.deepEqual(withCheckedPantry.cart.items.map(item => item.product), ['רוטב עגבניות', 'מוצרלה']);
+  });
+
+  test('a remembered product choice preserves the exact catalog product and the requested sugar claim', async () => {
+    const { session } = await createSession(testDb.db);
+    const request = 'ממתקים לסבתא בלי תוספת סוכר';
+    const candy = { title: 'סוכריות מיה בטעם ריבת חלב', description: 'סוכריות ללא תוספת סוכר', productId: `${STORES.ramiLevy}:7290012454202` };
+    const choose = functionCallTurn([{ name: 'offerShoppingChoices', args: { requestText: request, topic: 'no-added-sugar sweets', kind: 'product',
+      options: [candy, { title: 'חטיף שוקולד', description: 'חיפוש חטיף שוקולד בלי תוספת סוכר' }]
+    } }]);
+    const plan = (requirements: string[]) => functionCallTurn([{ name: 'addRecipe', args: { requestText: request,
+      recipe: { dish: 'ממתקים לסבתא', servings: 1, servingsSource: 'ASSUMED', ingredients: [
+        { name: candy.title, coreSearchTerm: 'סוכריות', quantity: { amount: 1, unit: 'pack' }, requirements }
+      ] }
+    } }]);
+    const offered = await send(session._id, request, scriptedModel([plan(['בלי תוספת סוכר']), response => {
+      assert.match(String(lastToolResponses(response)[0]?.response.error), /different types first/u);
+      return choose;
+    }]));
+    assert.equal(offered.cart.items.length, 0);
+    assert.deepEqual(offered.result.message.options, [candy.title, 'חטיף שוקולד']);
+    const approved = await send(session._id, 'הראשונה', scriptedModel([
+      plan([]), response => {
+        assert.match(String(lastToolResponses(response)[0]?.response.error), /בלי תוספת סוכר/u);
+        return plan(['בלי תוספת סוכר']);
+      }, functionCallTurn([{ name: 'optimizeBasket', args: {} }]), textTurn('בחרת סוכריות מיה בלי תוספת סוכר.')
+    ]));
+    assert.equal(approved.cart.items[0]?.catalogProductCode, '7290012454202');
+    assert.deepEqual(approved.cart.items[0]?.requirements, ['בלי תוספת סוכר']);
+    assert.equal(approved.cart.calculation?.verification.passed, true);
+    const { session: next } = await createSession(testDb.db, session._id);
+    const repeat = await send(next._id, request, scriptedModel([choose]));
+    assert.match(repeat.result.message.content, /סוכריות מיה בטעם ריבת חלב/u);
+    assert.equal(repeat.cart.items.length, 0);
+    const same = await send(next._id, 'אותה בחירה', scriptedModel([plan(['בלי תוספת סוכר']), functionCallTurn([{ name: 'optimizeBasket', args: {} }]), textTurn('הוספתי את אותן הסוכריות.') ]));
+    assert.equal(same.cart.items[0]?.catalogProductCode, '7290012454202');
+  });
+
+  test('an exclusive brand is remembered by product type and can be changed to a preference', async () => {
+    const { session } = await createSession(testDb.db);
+    const declare = (type: 'REQUIREMENT' | 'PREFERENCE') => functionCallTurn([{ name: 'rememberBrandPreference', args: {
+      productQuote: 'שוקולד', coreSearchTerm: 'שוקולד', brand: 'עלית', type
+    } }]);
+    const request = 'אני רוצה שוקולד';
+    const shop = scriptedModel([
+      functionCallTurn([{ name: 'addItems', args: { requestText: 'שוקולד', items: [{
+        sourceText: 'שוקולד', product: 'שוקולד', coreSearchTerm: 'שוקולד', quantity: { amount: 0, unit: 'unspecified' }
+      }] } }]), functionCallTurn([{ name: 'optimizeBasket', args: {} }]), textTurn('עדכנתי את הסל.')
+    ]);
+    const stated = await send(session._id, 'אני קונה שוקולד רק של עלית', scriptedModel([declare('REQUIREMENT'), textTurn('אשמור את עלית כדרישה לשוקולד.') ]));
+    assert.equal(stated.cart.items.length, 0);
+    const { session: next } = await createSession(testDb.db, session._id);
+    const hard = await send(next._id, request, shop);
+    assert.deepEqual(hard.cart.items[0]?.requirements, ['עלית']);
+    assert.deepEqual(hard.cart.items[0]?.preferences, []);
+    await send(next._id, 'לשוקולד אני מעדיף עלית', scriptedModel([declare('PREFERENCE'), textTurn('שמרתי את עלית כהעדפה לשוקולד.') ]));
+    const { session: later } = await createSession(testDb.db, session._id);
+    const soft = await send(later._id, request, scriptedModel([
+      functionCallTurn([{ name: 'addItems', args: { requestText: 'שוקולד', items: [{
+        sourceText: 'שוקולד', product: 'שוקולד', coreSearchTerm: 'שוקולד', quantity: { amount: 0, unit: 'unspecified' }
+      }] } }]), functionCallTurn([{ name: 'optimizeBasket', args: {} }]), textTurn('עדכנתי את הסל.')
+    ]));
+    assert.deepEqual(soft.cart.items[0]?.requirements, []);
+    assert.deepEqual(soft.cart.items[0]?.preferences, ['עלית']);
   });
 
   test('replies in the language of the customer\'s words, or of their earlier messages when a message has none', async () => {

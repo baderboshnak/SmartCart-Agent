@@ -6,6 +6,7 @@ export interface ShoppingDetail {
 }
 
 export function shoppingDetailsIn(text: string): ShoppingDetail[];
+export function requiredQualifiersIn(text: string): string[];
 export function assertGroceryRequest(request: string): void;
 export function assertProductPhrase(item: unknown, index: number): void;
 export function assertRequestedQuantity(item: unknown, index: number): void;

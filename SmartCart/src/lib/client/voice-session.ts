@@ -1,6 +1,6 @@
 import type { FunctionCall, FunctionResponse, LiveServerMessage, Session } from '@google/genai';
 import { concatFloat32, downsample, floatToPcm16, pcm16ToBase64, pcm16ToFloat, base64ToPcm16 } from '@/lib/client/audio';
-import { parseLanguage, type Language } from '@/lib/i18n/language';
+import { LANGUAGE_NAMES, resolveSpokenLanguage, type Language } from '@/lib/i18n/language';
 import { VOICE_INPUT_RATE, VOICE_OUTPUT_RATE, VOICE_TOOL_NAME } from '@/lib/voice/constants';
 
 export type VoiceState = 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking';
@@ -73,6 +73,7 @@ export class VoiceSession {
   private exchangeNumber = 0;
   /** The language code Gemini Live reported for the customer's speech in this exchange. */
   private heardLanguage = '';
+  private transcriptFinished = false;
   /** When this exchange started (performance.now()), for the debug timings. */
   private exchangeStartedAt = 0;
   /** Whether Gemini Live's audio for the current reply has started (logged once). */
@@ -90,7 +91,7 @@ export class VoiceSession {
    */
   private agentAnswers: string[] = [];
 
-  constructor(private readonly callbacks: VoiceCallbacks) {}
+  constructor(private readonly callbacks: VoiceCallbacks, private readonly preference?: Language) {}
 
   /** Debug mode only. Record lifecycle events and text without logging audio or the Live token. */
   private log(event: string, details?: VoiceTraceData, level: 'info' | 'warn' | 'error' = 'info', elapsedMs = this.traceElapsed()) {
@@ -172,7 +173,7 @@ export class VoiceSession {
     try {
       this.voiceId = globalThis.crypto?.randomUUID?.();
       const requestedTokenAt = this.traceElapsed();
-      const response = await fetch('/api/voice/token', {
+      const response = await fetch(this.preference ? `/api/voice/token?language=${this.preference}` : '/api/voice/token', {
         method: 'POST',
         credentials: 'same-origin',
         headers: this.voiceId ? { 'X-SmartCart-Voice-ID': this.voiceId } : undefined
@@ -284,6 +285,7 @@ export class VoiceSession {
     this.usedTool = false;
     this.agentAnswers = [];
     this.heardLanguage = '';
+    this.transcriptFinished = false;
     this.exchangeStartedAt = performance.now();
     this.speaking = false;
   }
@@ -313,10 +315,11 @@ export class VoiceSession {
       this.stopPlayback();
     }
     if (message.goAway) this.log('Gemini Live will close the connection soon', { timeLeft: message.goAway.timeLeft ?? 'unknown' }, 'warn');
-    if (content?.inputTranscription?.text) {
+    if (content?.inputTranscription) {
       this.openExchange();
-      this.userText += content.inputTranscription.text;
+      this.userText += content.inputTranscription.text ?? '';
       if (content.inputTranscription.languageCode) this.heardLanguage = content.inputTranscription.languageCode;
+      if (content.inputTranscription.finished) this.transcriptFinished = true;
       this.callbacks.onCaption({ user: this.userText.trim(), assistant: this.assistantText.trim() });
     }
     if (content?.outputTranscription?.text) {
@@ -361,14 +364,16 @@ export class VoiceSession {
         continue;
       }
       const args = (call.args ?? {}) as { request?: unknown; language?: unknown };
-      const request = String(args.request ?? '').trim() || this.userText.trim();
+      const transcript = this.userText.trim();
+      const modelRequest = String(args.request ?? '').trim();
+      const request = (this.transcriptFinished && transcript) || modelRequest || transcript;
       this.log('Gemini Live asked the shopping agent', {
         request, language: String(args.language ?? 'not given'), heardAs: this.heardLanguage || undefined, sinceStartMs: this.sinceStart()
       });
       this.flushTrace();
       const agentStarted = performance.now();
       const agentMs = () => Math.round(performance.now() - agentStarted);
-      const language = parseLanguage(args.language) ?? undefined;
+      const language = this.preference ?? resolveSpokenLanguage(this.userText, this.heardLanguage, request, args.language);
       // The same request while its answer is still being made (Live re-asked with a new ID)
       // waits for that answer instead of changing the cart a second time.
       const requestKey = `${language ?? ''}\u0000${request}`;
@@ -384,7 +389,7 @@ export class VoiceSession {
         const answer = await pendingAnswer;
         this.log(running ? 'reused the answer of the same request still running' : 'shopping agent returned an answer', { answer, agentMs: agentMs() });
         if (!running) this.agentAnswers.push(answer);
-        functionResponses.push({ id: call.id, name: call.name, response: { answer } });
+        functionResponses.push({ id: call.id, name: call.name, response: { answer, ...(language ? { replyLanguage: LANGUAGE_NAMES[language] } : {}) } });
       } catch (error) {
         const message = error instanceof Error ? error.message : 'The shopping agent failed.';
         this.log('the shopping agent failed', { error: message, agentMs: agentMs() }, 'warn');

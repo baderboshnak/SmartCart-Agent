@@ -3,12 +3,14 @@ import { MAX_MESSAGE_CHARS, runShoppingAgent } from '@/lib/agent/agent';
 import { encodeSse, type AgentEvent } from '@/lib/agent/events';
 import { getDb } from '@/lib/db/mongodb';
 import { LANGUAGES } from '@/lib/i18n/language';
-import { assertSameOrigin, errorResponse, readJson } from '@/lib/server/http';
+import { assertSameOrigin, errorResponse } from '@/lib/server/http';
+import { MealPhotoSchema, readMealAgentRequest, verifyMealPhoto } from '@/lib/server/meal-photo';
 import { getAgentModel, getMatcher } from '@/lib/server/services';
 import { requireSession } from '@/lib/server/session-cookie';
 import { createTerminalTrace, traceAgentEvent } from '@/lib/server/terminal-trace';
 import { toPublicError } from '@/lib/shared/errors';
 import { normalizeSpokenRequest } from '@/lib/voice/normalize-speech';
+import { lookupBasketPromotions } from '@/lib/shopping/basket-promotions';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -18,6 +20,7 @@ const AgentRequestSchema = z.object({
   message: z.string().trim().min(1).max(MAX_MESSAGE_CHARS),
   via: z.literal('voice').optional(),
   voiceId: z.uuid().optional(),
+  photo: MealPhotoSchema.optional(),
   /** Reply language from the voice model or a suggestion button. Typed messages are detected from their words. */
   language: z.enum(LANGUAGES).optional()
 });
@@ -40,7 +43,8 @@ export async function POST(request: Request): Promise<Response> {
     const db = await getDb();
     const session = await requireSession(db, request);
     trace('session.authenticated');
-    const body = AgentRequestSchema.parse(await readJson(request, 16_000));
+    const body = AgentRequestSchema.parse(await readMealAgentRequest(request));
+    if (body.photo) verifyMealPhoto(body.photo);
     // Spoken requests spell numbers out; the agent's checks need digits and %.
     const message = body.via === 'voice' ? normalizeSpokenRequest(body.message) : body.message;
     trace('request.validated', {
@@ -54,12 +58,12 @@ export async function POST(request: Request): Promise<Response> {
         language: body.language ?? 'not given'
       });
     }
-    prepared = { db, session, message, via: body.via, language: body.language, model: getAgentModel(trace), matcher: getMatcher(signal, trace) };
+    prepared = { db, session, message, photo: body.photo, via: body.via, language: body.language, model: getAgentModel(trace), matcher: getMatcher(signal, trace) };
   } catch (error) {
     return errorResponse(error, trace);
   }
 
-  const { db, session, message, via, language, model, matcher } = prepared;
+  const { db, session, message, photo, via, language, model, matcher } = prepared;
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
     cancel() {
@@ -82,7 +86,8 @@ export async function POST(request: Request): Promise<Response> {
       };
       const heartbeat = setInterval(() => write(': keep-alive\n\n'), 15_000);
       try {
-        await runShoppingAgent({ db, sessionId: session._id, message, via, language, model, matcher, emit: send, signal, trace });
+        await runShoppingAgent({ db, sessionId: session._id, message, photo, via, language, model, matcher, emit: send, signal, trace,
+          promotionLookup: lookupBasketPromotions });
       } catch (error) {
         // Failures inside a run are handled by the run; these stopped it from starting.
         const publicError = toPublicError(error);

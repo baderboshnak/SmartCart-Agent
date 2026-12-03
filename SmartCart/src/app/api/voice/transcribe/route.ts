@@ -1,4 +1,5 @@
 import { getDb } from '@/lib/db/mongodb';
+import { parseLanguage } from '@/lib/i18n/language';
 import { assertSameOrigin, errorResponse, json } from '@/lib/server/http';
 import { requireSession } from '@/lib/server/session-cookie';
 import { ValidationError } from '@/lib/shared/errors';
@@ -19,8 +20,9 @@ export async function POST(request: Request): Promise<Response> {
     const session = await requireSession(db, request);
     checkTranscribeRateLimit(session._id);
     const audio = Buffer.from(await request.arrayBuffer());
-    const context = new URL(request.url).searchParams.get('context')?.trim().slice(0, 80) || null;
-    return json({ text: await transcribeSpeech(audio, mimeType, context) });
+    const params = new URL(request.url).searchParams;
+    const context = params.get('context')?.trim().slice(0, 80) || null;
+    return json(await transcribeSpeech(audio, mimeType, context, parseLanguage(params.get('language')) ?? undefined));
   } catch (error) {
     return errorResponse(error);
   }

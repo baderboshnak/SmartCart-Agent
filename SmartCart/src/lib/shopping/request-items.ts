@@ -103,8 +103,8 @@ export interface ExtractedItemArgs {
 // Hebrew and Arabic words may carry a one- or two-letter prefix ("ומשהו", "وشي").
 // "something like X" names a product by example, so it is allowed.
 const VAGUE_PRODUCT = new RegExp(
-  String.raw`(?<![\p{L}\p{N}])(?:something|anything|whatever|stuff|[ושהבלמכ]{0,2}(?:משהו|כלשהו|כלשהי|איזשהו|איזושהי)|و?(?:شي|شيء|اشي|إشي|حاجة))` +
-  String.raw`(?![\p{L}\p{N}])(?!\s+(?:like|similar|כמו|בסגנון|مثل|زي))`,
+  String.raw`(?<![\p{L}\p{N}])(?:something|anything|whatever|stuff|что[- ](?:то|нибудь)|[ושהבלמכ]{0,2}(?:משהו|כלשהו|כלשהי|איזשהו|איזושהי)|و?(?:شي|شيء|اشي|إشي|حاجة))` +
+  String.raw`(?![\p{L}\p{N}])(?!\s+(?:like|similar|вроде|наподобие|כמו|בסגנון|مثل|زي))`,
   'iu'
 );
 
@@ -196,6 +196,8 @@ export function validateQuantity(quantity: { amount: number; unit: string; maxAm
 }
 
 const NUMBER_WORDS = new Map([
+  ['один', 1], ['одна', 1], ['два', 2], ['две', 2], ['трёх', 3], ['три', 3], ['четыре', 4], ['четверых', 4],
+  ['пять', 5], ['пятерых', 5], ['шесть', 6], ['семь', 7], ['восемь', 8], ['девять', 9], ['десять', 10], ['двенадцать', 12],
   ['one', 1], ['two', 2], ['three', 3], ['four', 4], ['five', 5], ['six', 6], ['seven', 7], ['eight', 8], ['nine', 9], ['ten', 10],
   ['eleven', 11], ['twelve', 12], ['dozen', 12], ['twenty', 20],
   ['אחד', 1], ['אחת', 1], ['שניים', 2], ['שתיים', 2], ['שני', 2], ['שתי', 2], ['שלושה', 3], ['שלוש', 3],
@@ -217,12 +219,12 @@ function mentionsNumber(text: string, value: number): boolean {
 }
 
 const HEADCOUNT_NUMBER = `(?:[0-9]{1,3}|${[...NUMBER_WORDS.keys()].map(escapeRegex).join('|')})`;
-const HEADCOUNT_UNIT = '(?:people|persons?|guests?|servings?|attendees?|אנשים|איש|אורחים|מנות|סועדים|משתתפים|أشخاص|اشخاص|شخص|ضيوف|أفراد|افراد|حصص)';
+const HEADCOUNT_UNIT = '(?:people|persons?|guests?|servings?|attendees?|человек(?:а)?|гост(?:ь|я|ей)|порци(?:я|и|й)|אנשים|איש|אורחים|מנות|סועדים|משתתפים|أشخاص|اشخاص|شخص|ضيوف|أفراد|افراد|حصص)';
 const HEADCOUNT_WITH_UNIT = new RegExp(`(?<![\\p{L}\\p{N}.,])${HEADCOUNT_NUMBER}\\s+${HEADCOUNT_UNIT}(?![\\p{L}\\p{N}])`, 'iu');
 const HEADCOUNT_ONLY = new RegExp([
-  '^(?:(?:actually|instead|בעצם|למעשה|في الواقع|بدل ذلك)[,،]?\\s+)?',
+  '^(?:(?:actually|instead|вообще-то|точнее|בעצם|למעשה|في الواقع|بدل ذلك)[,،]?\\s+)?',
   "(?:(?:make (?:it|(?:that|the) (?:party|event|meal|plan|recipe))|change (?:it|the plan)|(?:the )?(?:party|event|meal|plan) (?:is|will be)|it(?:['’]s| is| will be)|ה(?:מסיבה|ארוחה|אירוע|מתכון|תוכנית) (?:היא|הוא)|ת(?:שנה|עשה|עדכן)(?: (?:את זה|את התוכנית))?|الحفلة (?:هي|ستكون)|اجعلها|خليها)\\s+)?",
-  '(?<prefix>for\\s+|to\\s+|ל[-־]?\\s*|עבור\\s+|ل\\s*|لعدد\\s+)?',
+  '(?<prefix>for\\s+|to\\s+|на\\s+|для\\s+|ל[-־]?\\s*|עבור\\s+|ل\\s*|لعدد\\s+)?',
   `(?<amount>${HEADCOUNT_NUMBER})(?:\\s+(?<unit>${HEADCOUNT_UNIT}))?[.!?؟]*$`
 ].join(''), 'iu');
 
@@ -283,6 +285,7 @@ export interface RecipeArgs {
 
 export interface NewItemFields {
   product: string;
+  catalogProductCode?: string;
   searchTerms: string[];
   requirements: string[];
   preferences: string[];

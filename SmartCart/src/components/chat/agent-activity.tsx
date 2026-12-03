@@ -2,18 +2,19 @@ import { Check, Loader2, X } from 'lucide-react';
 import { LogoMark } from '@/components/brand/logo-mark';
 import type { ActivityStep } from '@/lib/client/api';
 import { formatDuration } from '@/lib/client/format';
-import { messages } from '@/lib/i18n/messages';
+import { useMessages } from '@/lib/i18n/locale';
 import { cn } from '@/lib/utils';
 
-const t = messages.en;
 
 /** The agent's real backend steps as a timeline, in plain words. */
 export function StepList({ steps, live }: { steps: ActivityStep[]; live?: boolean }) {
+  const t = useMessages();
   return (
     <ol className="space-y-3">
       {steps.map((step, index) => {
         const percent = step.total ? Math.min(100, Math.round(((step.processed ?? 0) / step.total) * 100)) : null;
-        const detail = step.status === 'running' ? step.message : step.summary;
+        const detail = t.lang === 'en' ? (step.status === 'running' ? step.message : step.summary)
+          : step.status === 'error' ? t.operationFailed : null;
         const last = index === steps.length - 1;
         return (
           <li key={step.callId} className="relative flex gap-3">
@@ -26,14 +27,14 @@ export function StepList({ steps, live }: { steps: ActivityStep[]; live?: boolea
                 step.status === 'error' && 'border-destructive/25 bg-destructive/10 text-destructive'
               )}
             >
-              {step.status === 'running' && <Loader2 className="size-3.5 animate-spin" aria-label="In progress" />}
-              {step.status === 'ok' && <Check className="size-3.5" strokeWidth={3} aria-label="Done" />}
-              {step.status === 'error' && <X className="size-3.5" strokeWidth={3} aria-label="Failed" />}
+              {step.status === 'running' && <Loader2 className="size-3.5 animate-spin" aria-label={t.operationInProgress} />}
+              {step.status === 'ok' && <Check className="size-3.5" strokeWidth={3} aria-label={t.operationDone} />}
+              {step.status === 'error' && <X className="size-3.5" strokeWidth={3} aria-label={t.operationFailed} />}
             </span>
             <div className="min-w-0 flex-1 pt-1">
               <div className="flex items-baseline gap-2">
-                <span className="text-[0.95rem] font-semibold">{t.toolLabels[step.tool] ?? step.label}</span>
-                {step.durationMs !== undefined && <span className="text-xs text-muted-foreground tabular-nums">{formatDuration(step.durationMs)}</span>}
+                <span className="text-[0.95rem] font-semibold">{t.toolLabels[step.tool === 'offerShoppingChoices' ? 'requestClarification' : step.tool] ?? t.toolLabels.updateCart}</span>
+                {step.durationMs !== undefined && <span className="text-xs text-muted-foreground tabular-nums">{formatDuration(step.durationMs, t.durationMs, t.durationSeconds)}</span>}
               </div>
               {detail && (
                 <p dir="auto" className={cn('mt-0.5 line-clamp-2 text-sm leading-relaxed', step.status === 'error' ? 'text-destructive' : 'text-muted-foreground')}>
@@ -65,6 +66,7 @@ function TypingDots() {
 
 /** Live view of the agent's real backend activity during a run. */
 export function AgentActivity({ steps }: { steps: ActivityStep[] }) {
+  const t = useMessages();
   return (
     <div className="flex gap-3 animate-in fade-in duration-300" aria-live="polite">
       <LogoMark className="size-10" />

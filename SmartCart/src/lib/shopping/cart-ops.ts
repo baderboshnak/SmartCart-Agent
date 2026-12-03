@@ -7,11 +7,12 @@ import type { NewItemFields } from '@/lib/shopping/request-items';
 export const MAX_CART_ITEMS = 40;
 
 export type CartOperation =
-  | { op: 'add_items'; items: ValidatedPlanItem[]; messageId?: string }
+  | { op: 'add_items'; items: Array<ValidatedPlanItem & { catalogProductCode?: string }>; messageId?: string }
   | {
       op: 'add_recipe';
-      plan: { dish: string; servings: number; servingsSource: 'EXPLICIT' | 'ASSUMED'; requestText: string; notes?: string };
-      ingredients: Array<NewItemFields & { name: string; optional: boolean; note?: string }>;
+      plan: Pick<RecipePlan, 'dish' | 'servings' | 'servingsSource' | 'requestText' | 'notes' | 'meals' | 'toppingPollId' | 'moveIn'>;
+      updatePlanId?: string;
+      ingredients: Array<NewItemFields & { name: string; optional: boolean; note?: string; mealUses?: string[]; servingGroup?: CartItem['servingGroup'] }>;
     }
   | { op: 'resize_plan'; planId: string; servings: number; quantities: Array<{ itemId: string; quantity: Quantity }> }
   | { op: 'remove_items'; itemIds: string[] }
@@ -21,6 +22,7 @@ export type CartOperation =
       itemId: string;
       product: string;
       catalogProductCode: string;
+      quantity?: Quantity;
       /** The line's requirements after the choice (ones the product does not prove are dropped). */
       requirements?: string[];
       constraintEvidence?: ConstraintEvidence[];
@@ -94,6 +96,7 @@ export function applyCartOperations(cart: Cart, operations: CartOperation[], now
           const item: CartItem = {
             id: newId('itm'),
             product: validated.product,
+            ...(validated.catalogProductCode ? { catalogProductCode: validated.catalogProductCode } : {}),
             searchTerms: validated.searchTerms,
             requirements: validated.requirements,
             preferences: validated.preferences,
@@ -112,25 +115,36 @@ export function applyCartOperations(cart: Cart, operations: CartOperation[], now
         break;
       }
       case 'add_recipe': {
-        const recipePlanId = newId('rcp');
+        const previous = operation.updatePlanId ? next.recipePlans.find(plan => plan.id === operation.updatePlanId && plan.moveIn) : undefined;
+        if (operation.updatePlanId && !previous) throw new ValidationError('The move-in plan is no longer in the cart.');
+        const recipePlanId = previous?.id ?? newId('rcp');
+        const previousIngredients = new Map(previous?.ingredients.map(ingredient => [ingredient.name, ingredient]));
         const recipe: RecipePlan = {
           id: recipePlanId,
           ...operation.plan,
           ingredients: [],
-          createdAt: now
+          createdAt: previous?.createdAt ?? now
         };
         for (const ingredient of operation.ingredients) {
+          const prior = previousIngredients.get(ingredient.name);
+          if (prior) {
+            recipe.ingredients.push(prior);
+            continue;
+          }
           let itemId: string | undefined;
           if (!ingredient.optional) {
             const item: CartItem = {
               id: newId('itm'),
               product: ingredient.product,
+              ...(ingredient.catalogProductCode ? { catalogProductCode: ingredient.catalogProductCode } : {}),
               searchTerms: ingredient.searchTerms,
               requirements: ingredient.requirements,
               preferences: ingredient.preferences,
               constraintEvidence: ingredient.constraintEvidence,
               quantity: ingredient.quantity,
-              origin: { type: 'RECIPE', recipePlanId, dish: operation.plan.dish },
+              ...(ingredient.mealUses?.length ? { mealUses: ingredient.mealUses } : {}),
+              ...(ingredient.servingGroup ? { servingGroup: ingredient.servingGroup } : {}),
+              origin: { type: 'RECIPE', recipePlanId, dish: operation.plan.dish, ...(operation.plan.moveIn ? { moveIn: true } : {}) },
               addedAt: now
             };
             next.items.push(item);
@@ -142,16 +156,24 @@ export function applyCartOperations(cart: Cart, operations: CartOperation[], now
             ...(ingredient.note ? { note: ingredient.note } : {}), ...(itemId ? { itemId } : {})
           });
         }
-        next.recipePlans.push(recipe);
-        const optional = recipe.ingredients.filter(entry => entry.optional).map(entry => entry.name);
-        changes.push(`Added ${recipe.ingredients.length - optional.length} ingredients for ${recipe.dish} (${recipe.servings} servings${recipe.servingsSource === 'ASSUMED' ? ', assumed' : ''}).` +
-          (optional.length ? ` Optional, not added: ${optional.join(', ')}.` : ''));
+        if (previous) {
+          const plannedIds = new Set(recipe.ingredients.map(item => item.itemId));
+          const removed = next.items.filter(item => item.origin.type === 'RECIPE' && item.origin.recipePlanId === recipePlanId && !plannedIds.has(item.id));
+          next.items = next.items.filter(item => !removed.includes(item));
+          next.recipePlans = next.recipePlans.map(plan => plan.id === previous.id ? recipe : plan);
+          changes.push(`Updated ${recipe.dish}. ${removed.map(item => `Removed ${item.product}.`).join(' ')}`.trim());
+        } else {
+          next.recipePlans.push(recipe);
+          const optional = recipe.ingredients.filter(entry => entry.optional).map(entry => entry.name);
+          changes.push(`Added ${recipe.ingredients.length - optional.length} ingredients for ${recipe.dish} (${recipe.servings} servings${recipe.servingsSource === 'ASSUMED' ? ', assumed' : ''}).` +
+            (optional.length ? ` Optional, not added: ${optional.join(', ')}.` : ''));
+        }
         calculationAffected = true;
         break;
       }
       case 'resize_plan': {
         const plan = next.recipePlans.find(entry => entry.id === operation.planId);
-        if (!plan) throw new ValidationError(`No shopping plan has id ${operation.planId}. Call getCurrentCart for current plan ids.`);
+        if (!plan || plan.moveIn) throw new ValidationError(`No meal plan has id ${operation.planId}. Call getCurrentCart for current plan ids.`);
         const items = next.items.filter(item => item.origin.type === 'RECIPE' && item.origin.recipePlanId === plan.id);
         if (!items.length) throw new ValidationError('This shopping plan has no current cart items to resize.');
         const quantities = new Map(operation.quantities.map(entry => [entry.itemId, entry.quantity]));
@@ -203,6 +225,7 @@ export function applyCartOperations(cart: Cart, operations: CartOperation[], now
         replaceItem(operation.itemId, {
           product: operation.product,
           catalogProductCode: operation.catalogProductCode,
+          ...(operation.quantity ? { quantity: operation.quantity } : {}),
           requirements,
           constraintEvidence,
           original: item.original ?? {

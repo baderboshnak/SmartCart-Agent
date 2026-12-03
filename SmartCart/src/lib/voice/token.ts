@@ -1,5 +1,6 @@
 import { GoogleGenAI, type CreateAuthTokenConfig, type LiveConnectConfig } from '@google/genai';
 import { getVoiceConfig } from '@/lib/env';
+import type { Language } from '@/lib/i18n/language';
 import { errorMessage, ModelError, RateLimitError } from '@/lib/shared/errors';
 import type { ChatMessage } from '@/lib/shared/types';
 import { buildLiveConfig } from '@/lib/voice/live-config';
@@ -40,9 +41,9 @@ export interface VoiceTokenResponse {
 }
 
 /** Create a short-lived Gemini Live token. The real API key never leaves the server. */
-export async function createVoiceToken(messages: readonly ChatMessage[] = []): Promise<VoiceTokenResponse> {
+export async function createVoiceToken(messages: readonly ChatMessage[] = [], preference?: Language): Promise<VoiceTokenResponse> {
   const { apiKey, liveModel } = getVoiceConfig();
-  const config = buildLiveConfig(messages);
+  const config = buildLiveConfig(messages, preference);
   const tokenConfig = buildTokenConfig(liveModel, config);
   const ai = new GoogleGenAI({ apiKey, httpOptions: { apiVersion: 'v1alpha' } });
   try {

@@ -1,19 +1,27 @@
 'use client';
 
 import { ShoppingBasket, Store } from 'lucide-react';
+import { useState } from 'react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { CartPanel } from '@/components/cart/cart-panel';
 import { StoreComparison } from '@/components/stores/store-comparison';
 import type { CartEditHandler, CartView } from '@/lib/client/api';
 import { count } from '@/lib/client/format';
-import { messages } from '@/lib/i18n/messages';
+import { useMessages } from '@/lib/i18n/locale';
+import { SPLIT_STORE_KEY } from '@/lib/shared/types';
 
 export function CartTabs({ cart, busy, onEdit, onAsk }: { cart: CartView | null; busy: boolean; onEdit: CartEditHandler; onAsk?: (text: string) => void }) {
-  const t = messages.en;
+  const [tab, setTab] = useState('cart');
+  const t = useMessages();
   const items = cart?.items.length ?? 0;
   const completeStores = cart?.stores.filter(store => store.complete).length ?? 0;
+  const editFromComparison: CartEditHandler = async operation => {
+    const saved = await onEdit(operation);
+    if (saved && operation.op === 'select_store' && operation.storeKey === SPLIT_STORE_KEY) setTab('cart');
+    return saved;
+  };
   return (
-    <Tabs defaultValue="cart" className="h-full min-h-0 gap-0">
+    <Tabs value={tab} onValueChange={setTab} className="h-full min-h-0 gap-0">
       <div className="space-y-4 px-6 pt-6 pb-4">
         <div className="flex items-baseline justify-between gap-2 pe-8 lg:pe-0">
           <h2 className="font-display text-[1.75rem] font-semibold tracking-tight">{t.cartTitle}</h2>
@@ -31,7 +39,7 @@ export function CartTabs({ cart, busy, onEdit, onAsk }: { cart: CartView | null;
         <CartPanel cart={cart} busy={busy} onEdit={onEdit} onAsk={onAsk} />
       </TabsContent>
       <TabsContent value="stores" className="scrollbar-thin min-h-0 overflow-y-auto px-6 pb-10">
-        <StoreComparison cart={cart} busy={busy} onEdit={onEdit} onAsk={onAsk} />
+        <StoreComparison cart={cart} busy={busy} onEdit={editFromComparison} onAsk={onAsk} />
       </TabsContent>
     </Tabs>
   );

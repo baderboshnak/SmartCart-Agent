@@ -36,9 +36,10 @@ describe('store website search order', () => {
 });
 
 describe('voice recognition is told the customers\' languages', () => {
-  test('Live transcription gets Hebrew, English and Arabic hints and grocery words', () => {
+  test('Live transcription gets hints for all supported languages and grocery words', () => {
     const transcription = buildLiveConfig().inputAudioTranscription!;
     assert.deepEqual(transcription.languageCodes, [...VOICE_LANGUAGES]);
+    assert.ok(transcription.languageCodes?.includes('ru-RU'));
     assert.ok(transcription.customVocabulary?.includes('תנובה'));
     assert.match(String(buildLiveConfig().systemInstruction), /Never treat the speech as Spanish/u);
   });

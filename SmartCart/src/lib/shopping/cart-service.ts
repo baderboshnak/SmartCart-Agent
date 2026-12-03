@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { CallModel } from '@engine/smartcart-matcher.mjs';
 import { isKnownBrand } from '@engine/smartcart-requirement-evidence.mjs';
 import { getOrCreateCart, mutableFields, saveCart } from '@/lib/db/carts.repository';
+import { archiveCart } from '@/lib/db/shopping-memory.repository';
 import { ConflictError, errorMessage, toPublicError, ValidationError } from '@/lib/shared/errors';
 import { SHOPPING_MODES, type Cart, type ConstraintEvidence } from '@/lib/shared/types';
 import { QuantitySchema } from '@/lib/agent/schemas';
@@ -100,6 +101,7 @@ async function toOperations(db: Db, cart: Cart, operation: UiCartOperation): Pro
  */
 export async function applyUiCartEdit(db: Db, sessionId: string, input: z.infer<typeof UiCartPatchSchema>, deps: {
   matcher: { callModel: CallModel | null; model: string };
+  ownerId?: string;
   signal?: AbortSignal;
   trace?: TerminalTrace;
 }): Promise<{ cart: Cart; recalculationError: string | null }> {
@@ -112,6 +114,7 @@ export async function applyUiCartEdit(db: Db, sessionId: string, input: z.infer<
   let needsCalculation = input.operation.op === 'recalculate';
   if (operations.length) {
     const { cart: next, calculationAffected } = applyCartOperations(cart, operations);
+    if (input.operation.op === 'clear') await archiveCart(db, deps.ownerId ?? sessionId, cart);
     trace?.('edit.saving');
     saved = await saveCart(db, sessionId, cart.revision, mutableFields(next));
     trace?.('edit.saved', { revision: saved.revision, itemCount: saved.items.length });

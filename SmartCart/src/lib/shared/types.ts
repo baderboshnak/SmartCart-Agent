@@ -1,5 +1,7 @@
 import type { ConstraintEvidence, EngineQuantity } from '@engine/engine-types.mjs';
 import type { BasketMode, BasketResult, SplitBasket } from '@engine/smartcart-basket-optimizer.mjs';
+import type { MoveInState } from '@/lib/shared/move-in';
+import type { ReceiptReview } from '@/lib/shared/receipt';
 
 export type { CatalogRecord, ConstraintEvidence, EngineItem, RequirementCheck } from '@engine/engine-types.mjs';
 
@@ -9,13 +11,13 @@ export const DEFAULT_MAX_PREMIUM_PCT = 15;
 /** selectedStoreKey value for the basket split between stores. */
 export const SPLIT_STORE_KEY = 'split';
 
-export const QUANTITY_UNITS = ['l', 'ml', 'kg', 'g', 'units', 'unspecified', 'bottle', 'can', 'loaf', 'bag', 'roll', 'capsule', 'pack'] as const;
+export const QUANTITY_UNITS = ['l', 'ml', 'kg', 'g', 'units', 'unspecified', 'bottle', 'can', 'carton', 'loaf', 'bag', 'roll', 'capsule', 'pack'] as const;
 export type QuantityUnit = (typeof QUANTITY_UNITS)[number];
 export type Quantity = EngineQuantity;
 
 export type ItemOrigin =
   | { type: 'DIRECT'; messageId?: string }
-  | { type: 'RECIPE'; recipePlanId: string; dish: string };
+  | { type: 'RECIPE'; recipePlanId: string; dish: string; moveIn?: true };
 
 /** A requested shopping line stored in the cart. MongoDB is the source of truth. */
 export interface CartItem {
@@ -27,6 +29,9 @@ export interface CartItem {
   preferences: string[];
   constraintEvidence: ConstraintEvidence[];
   quantity: Quantity;
+  /** Meals that share this requested ingredient in a combined menu. */
+  mealUses?: string[];
+  servingGroup?: 'sharedBase' | 'separateTopping';
   sourceText?: string;
   /** What the line asked for before the customer picked a specific product (restored on "let SmartCart choose"). */
   original?: { product: string; requirements: string[]; preferences: string[]; constraintEvidence: ConstraintEvidence[] };
@@ -47,6 +52,9 @@ export interface RecipeIngredient {
 export interface RecipePlan {
   id: string;
   dish: string;
+  toppingPollId?: string;
+  moveIn?: MoveInState;
+  meals?: string[];
   servings: number;
   servingsSource: 'EXPLICIT' | 'ASSUMED';
   requestText: string;
@@ -125,21 +133,76 @@ export interface Cart {
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
+  hasPhoto?: boolean;
   content: string;
   kind: 'text' | 'clarification' | 'error';
   options?: string[];
+  attachment?: ChatAttachment;
   /** Set when the customer spoke the message. */
   via?: 'voice';
   runId?: string;
   createdAt: Date;
 }
 
+export interface ProductPhotoCandidate {
+  productId: string;
+  name: string;
+}
+
+export type ChatAttachment =
+  | { type: 'toppingPoll'; token: string }
+  | { type: 'productPhotos'; candidates: ProductPhotoCandidate[] };
+
+export interface ProductIdentification {
+  clues: string[];
+  terms: string[];
+  candidates: ProductPhotoCandidate[];
+}
+
+export interface ShoppingChoice {
+  title: string;
+  description: string;
+  /** A particular offer from the catalog, when the customer is choosing an exact product. */
+  productId?: string;
+}
+
+export interface ShoppingChoiceMenu {
+  topic: string;
+  kind: 'recipe' | 'product';
+  requestText: string;
+  sourceMessageId: string;
+  options: Array<ShoppingChoice & { button: string }>;
+  differentButton?: string;
+}
+
+export interface PendingClarification {
+  question: string;
+  options: string[];
+  shopping?: ShoppingChoiceMenu;
+  continuation?: ShoppingContinuation;
+  confirmation?: 'cart' | 'pantry';
+  pantryTopic?: string;
+  savings?: { revision: number; offerKey: string };
+  productIdentification?: ProductIdentification;
+  receiptReview?: ReceiptReview;
+}
+
+export interface ShoppingContinuation {
+  sourceMessageId: string;
+  destination?: 'append' | 'replace';
+  itemsVersion?: number;
+  pantryAnswers?: Record<string, boolean>;
+  selected?: { menu: ShoppingChoiceMenu; selection: ShoppingChoiceMenu['options'][number] };
+}
+
 export interface ShoppingSession {
   _id: string;
   tokenHash: string;
+  /** Server-owned identity for linked suppliers, carried into a new cart on the same browser. */
+  checkoutOwnerId?: string;
   messages: ChatMessage[];
   intent: string | null;
-  pendingClarification: { question: string; options: string[] } | null;
+  pendingClarification: PendingClarification | null;
   activeRun: { runId: string; expiresAt: Date } | null;
   createdAt: Date;
   updatedAt: Date;

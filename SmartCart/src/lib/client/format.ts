@@ -1,13 +1,20 @@
-const ils = new Intl.NumberFormat('en-IL', { style: 'currency', currency: 'ILS', minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const day = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+import { LANGUAGES, type Language } from '@/lib/i18n/language';
 
-export function formatIls(value: number | null | undefined): string {
-  return typeof value === 'number' && Number.isFinite(value) ? ils.format(value) : '—';
+const ils = new Map(LANGUAGES.map(language => [language, new Intl.NumberFormat(language === 'en' ? 'en-IL' : language, {
+  style: 'currency', currency: 'ILS', currencyDisplay: 'narrowSymbol', minimumFractionDigits: 2, maximumFractionDigits: 2
+})]));
+
+export function formatIls(value: number | null | undefined, language: Language = 'en'): string {
+  return typeof value === 'number' && Number.isFinite(value) ? ils.get(language)!.format(value) : '—';
 }
 
-export function formatDuration(milliseconds: number | undefined): string {
+export function ilsParts(value: number, language: Language): Intl.NumberFormatPart[] {
+  return ils.get(language)!.formatToParts(value);
+}
+
+export function formatDuration(milliseconds: number | undefined, ms = 'ms', seconds = 's'): string {
   if (milliseconds === undefined) return '';
-  return milliseconds < 1000 ? `${milliseconds} ms` : `${(milliseconds / 1000).toFixed(1)} s`;
+  return milliseconds < 1000 ? `${milliseconds} ${ms}` : `${(milliseconds / 1000).toFixed(1)} ${seconds}`;
 }
 
 /** Replace {name} placeholders in a UI string. */
@@ -21,12 +28,13 @@ export function count(amount: number, singular: string, plural: string): string 
 }
 
 /** Catalog snapshot days such as ["2026-11-16", "2026-11-17"] as "16 Nov 2026 and 17 Nov 2026". */
-export function formatSnapshotDates(dates: string[]): string {
+export function formatSnapshotDates(dates: string[], language: Language = 'en'): string {
+  const day = new Intl.DateTimeFormat(language === 'en' ? 'en-GB' : language, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
   const readable = dates
     .map(date => new Date(`${date}T00:00:00Z`))
     .filter(date => !Number.isNaN(date.getTime()))
     .map(date => day.format(date));
-  return readable.length > 1 ? `${readable.slice(0, -1).join(', ')} and ${readable.at(-1)}` : (readable[0] ?? '');
+  return new Intl.ListFormat(language).format(readable);
 }
 
 /** "2000 ml" -> "2 l", "+1500 g" -> "+1.5 kg"; other labels are unchanged. */

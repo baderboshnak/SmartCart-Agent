@@ -10,7 +10,8 @@ export function readSessionCookie(request: Request): { sessionId: string; token:
   for (const part of header.split(';')) {
     const [name, ...rest] = part.trim().split('=');
     if (name !== SESSION_COOKIE) continue;
-    const value = decodeURIComponent(rest.join('='));
+    let value: string;
+    try { value = decodeURIComponent(rest.join('=')); } catch { return null; }
     const [sessionId, token] = value.split('.');
     if (sessionId && token && /^[0-9a-f-]{36}$/u.test(sessionId) && /^[A-Za-z0-9_-]{20,100}$/u.test(token)) return { sessionId, token };
   }

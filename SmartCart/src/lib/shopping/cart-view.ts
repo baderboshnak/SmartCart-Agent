@@ -23,6 +23,7 @@ export interface CartLineView {
     productId: string;
     name: string;
     packageCount: number;
+    isWeighted?: boolean;
     packageLabel: string;
     unitPriceIls: number;
     linePriceIls: number;
@@ -30,6 +31,8 @@ export interface CartLineView {
     requirementChecks: Array<{ requirement: string; result: string; evidence: string }>;
   }>;
 }
+
+export type OnlineQuoteProduct = Pick<CartLineView['products'][number], 'productId' | 'name' | 'packageCount' | 'isWeighted'>;
 
 export interface CartView {
   revision: number;
@@ -53,6 +56,8 @@ export interface CartView {
     picked: boolean;
     /** What the line asked for before the customer picked a product. */
     originalProduct: string | null;
+    mealUses?: string[];
+    servingGroup?: CartItem['servingGroup'];
   }>;
   basket: null | {
     /** A store key, or "split" when the list is bought in several stores. */
@@ -79,6 +84,7 @@ export interface CartView {
   split: null | {
     totalPriceIls: number;
     storeNames: string[];
+    storeKeys?: string[];
     isSelected: boolean;
     /** How much less than the cheapest single-store basket (null when no store has everything). */
     savingIls: number | null;
@@ -90,6 +96,7 @@ export interface CartView {
     storeKey: string;
     storeName: string;
     complete: boolean;
+    onlineProducts?: OnlineQuoteProduct[];
     cheapestTotalIls: number | null;
     preferencesFirstTotalIls: number | null;
     preferencesFirstSatisfied: number | null;
@@ -101,7 +108,7 @@ export interface CartView {
   }>;
   missingItems: Array<{ itemId: string | null; product: string; reason: string }>;
   weightedEstimates: Array<{ itemId: string | null; product: string; storeName: string; productName: string; estimatedPriceIls: number | null }>;
-  recipePlans: Array<{ id: string; dish: string; servings: number; servingsSource: string; ingredients: Array<{ name: string; quantityLabel: string; optional: boolean; inCart: boolean }> }>;
+  recipePlans: Array<{ id: string; dish: string; servings: number; servingsSource: string; moveIn?: true; ingredients: Array<{ name: string; quantityLabel: string; optional: boolean; inCart: boolean }> }>;
   diagnostics: ItemDiagnostics[];
   verification: { passed: boolean; failures: string[] } | null;
   catalog: { snapshotDates: string[]; priceUpdatedAtRange: { min: string | null; max: string | null } } | null;
@@ -135,6 +142,7 @@ function lineView(basket: Basket, itemIds: string[]): CartLineView[] {
       productId: product.productId,
       name: product.productName,
       packageCount: product.packageCount,
+      isWeighted: product.package.isWeighted,
       packageLabel: `${product.package.quantity} ${product.package.unit}`,
       unitPriceIls: product.listedUnitPriceIls,
       linePriceIls: product.linePriceIls,
@@ -162,6 +170,9 @@ export function toCartView(cart: Cart): CartView {
     storeKey: store.storeKey,
     storeName: storeNameOf(store.storeKey),
     complete: true,
+    onlineProducts: store.cheapest.items.flatMap(line => line.products.map(product => ({
+      productId: product.productId, name: product.productName, packageCount: product.packageCount, isWeighted: product.package.isWeighted
+    }))),
     cheapestTotalIls: store.cheapest.totalPriceIls,
     preferencesFirstTotalIls: store.preferencesFirst.totalPriceIls,
     preferencesFirstSatisfied: store.preferencesFirst.preferencesSatisfied,
@@ -220,6 +231,8 @@ export function toCartView(cart: Cart): CartView {
       alternativeGroup: item.choiceGroup ?? null,
       origin: item.origin,
       picked: Boolean(item.catalogProductCode),
+      ...(item.mealUses?.length ? { mealUses: item.mealUses } : {}),
+      ...(item.servingGroup ? { servingGroup: item.servingGroup } : {}),
       originalProduct: item.catalogProductCode ? item.original?.product ?? null : null
     })),
     basket: shown.parts.length ? {
@@ -243,6 +256,7 @@ export function toCartView(cart: Cart): CartView {
     } : null,
     split: split ? {
       totalPriceIls: split.totalPriceIls,
+      storeKeys: split.stores.map(store => store.storeKey),
       storeNames: split.stores.map(store => storeNameOf(store.storeKey)),
       isSelected: Boolean(shown.split),
       savingIls: result?.cheapestCompleteBasket
@@ -270,12 +284,16 @@ export function toCartView(cart: Cart): CartView {
       dish: plan.dish,
       servings: plan.servings,
       servingsSource: plan.servingsSource,
-      ingredients: plan.ingredients.map(ingredient => ({
-        name: ingredient.name,
-        quantityLabel: formatQuantity(ingredient.quantity),
-        optional: ingredient.optional,
-        inCart: Boolean(ingredient.itemId && cart.items.some(item => item.id === ingredient.itemId))
-      }))
+      ...(plan.moveIn ? { moveIn: true as const } : {}),
+      ingredients: plan.ingredients.map(ingredient => {
+        const item = ingredient.itemId ? cart.items.find(entry => entry.id === ingredient.itemId) : undefined;
+        return {
+          name: ingredient.name,
+          quantityLabel: formatQuantity(plan.moveIn && item ? item.quantity : ingredient.quantity),
+          optional: ingredient.optional,
+          inCart: Boolean(item)
+        };
+      })
     })),
     diagnostics: calculation?.itemDiagnostics ?? [],
     verification: calculation ? { passed: calculation.verification.passed, failures: calculation.verification.failures.slice(0, 5) } : null,
@@ -325,6 +343,8 @@ export function summarizeCartForAgent(cart: Cart) {
       quantity: formatQuantity(item.quantity),
       requirements: item.requirements,
       preferences: item.preferences,
+      ...(item.mealUses?.length ? { mealUses: item.mealUses } : {}),
+      ...(item.servingGroup ? { servingGroup: item.servingGroup } : {}),
       ...(item.choiceGroup ? { alternativeGroup: item.choiceGroup } : {}),
       origin: item.origin.type === 'RECIPE' ? `recipe: ${item.origin.dish}` : 'direct request',
       ...(item.origin.type === 'RECIPE' ? { planId: item.origin.recipePlanId } : {})
@@ -343,7 +363,9 @@ export function summarizeCartForAgent(cart: Cart) {
         : { shownBasket: basketForAgent(selection.basket, calculation.itemIds) }),
       shownBasketIsRecommended: shown.isRecommended
     },
-    recipePlans: cart.recipePlans.map(plan => ({ planId: plan.id, dish: plan.dish, servings: plan.servings, servingsSource: plan.servingsSource }))
+    recipePlans: cart.recipePlans.map(plan => ({ planId: plan.id, dish: plan.dish, servings: plan.servings, servingsSource: plan.servingsSource,
+      ...(plan.meals?.length ? { meals: plan.meals } : {}), ...(plan.notes ? { notes: plan.notes } : {}),
+      ...(plan.moveIn ? { moveIn: plan.moveIn } : {}) }))
   };
 }
 

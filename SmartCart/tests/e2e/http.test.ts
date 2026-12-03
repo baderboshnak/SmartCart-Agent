@@ -4,12 +4,20 @@
  * No Gemini calls are made.
  */
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { after, before, describe, test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { catalogFixture } from '../helpers/fixtures';
+import { saveStoreSession } from '@/lib/db/store-sessions.repository';
+import { getOrCreateCart, mutableFields, saveCart } from '@/lib/db/carts.repository';
+import { createToppingPoll } from '@/lib/db/topping-polls.repository';
+import { listShoppingMemory, previousCart } from '@/lib/db/shopping-memory.repository';
+import { applyUiCartEdit } from '@/lib/shopping/cart-service';
+import { toCartView } from '@/lib/shopping/cart-view';
+import { catalogFixture, referenceItems } from '../helpers/fixtures';
+import { createFakeMatcher } from '../helpers/fake-models';
 import { createTestDatabase, databaseSkipReason, type TestDatabase } from '../helpers/test-db';
 
 const skip = databaseSkipReason || (!existsSync('.next/BUILD_ID') && 'Run `npm run build` before the e2e tests.');
@@ -80,6 +88,38 @@ describe('SmartCart over HTTP', { skip }, () => {
     assert.doesNotMatch(JSON.stringify(health), /mongodb\+srv|AIza/u);
   });
 
+  test('a group link accepts guest votes and reserves building the cart for the host', async () => {
+    const sessionResponse = await call('/api/sessions', { method: 'POST' });
+    const cookie = sessionResponse.headers.get('set-cookie')!.split(';')[0]!;
+    const hostId = decodeURIComponent(cookie.split('=')[1]!).split('.')[0]!;
+    const ingredient = (name: string, amount: number) => ({ name, coreSearchTerm: name, quantity: { amount, unit: 'g' as const } });
+    const token = await createToppingPoll(testDb.db, hostId, 'he', {
+      title: 'ערב פיצה', requestText: 'שכל אחד יבחר תוספת לפיצה',
+      base: [ingredient('בצק פיצה', 120)], toppings: [ingredient('זיתים', 40), ingredient('פטריות', 40)]
+    });
+    const path = `/api/group/${token}`;
+    const page = await call(`/group/${token}`);
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /SmartCart/u);
+    const guestView = await (await call(path)).json();
+    assert.equal(guestView.isHost, false);
+    assert.equal(guestView.voters, 0);
+    assert.doesNotMatch(JSON.stringify(guestView), /ownerId|requestText|coreSearchTerm/u);
+    assert.equal((await (await call(path, { cookie })).json()).isHost, true);
+    const guestId = randomUUID();
+    const vote = await call(path, { method: 'POST', body: JSON.stringify({ action: 'vote', guestId, choice: '2' }) });
+    assert.equal(vote.status, 200);
+    assert.equal((await vote.json()).choice, '2');
+    const view = await (await call(path, { headers: { 'x-smartcart-guest': guestId } })).json();
+    assert.equal(view.choice, '2');
+    assert.equal(view.voters, 1);
+    assert.equal((await call(path, { method: 'POST', body: JSON.stringify({ action: 'import' }) })).status, 401);
+    const other = await call('/api/sessions', { method: 'POST' });
+    const otherCookie = other.headers.get('set-cookie')!.split(';')[0]!;
+    assert.equal((await call(path, { method: 'POST', cookie: otherCookie, body: JSON.stringify({ action: 'import' }) })).status, 404);
+    assert.equal((await (await call(path)).json()).closed, false);
+  });
+
   test('sessions, cart reads and edits, conflicts and isolation', async () => {
     const anonymous = await call('/api/sessions');
     assert.equal(anonymous.status, 401);
@@ -134,7 +174,37 @@ describe('SmartCart over HTTP', { skip }, () => {
     const badVia = await call('/api/agent', { method: 'POST', cookie, body: JSON.stringify({ message: 'milk', via: 'telepathy' }) });
     assert.equal(badVia.status, 400);
     const badLanguage = await call('/api/agent', { method: 'POST', cookie, body: JSON.stringify({ message: 'milk', via: 'voice', language: 'Klingon' }) });
-    assert.equal(badLanguage.status, 400, 'only English, Hebrew or Arabic replies');
+    assert.equal(badLanguage.status, 400, 'only supported reply languages');
+    const badPhoto = await call('/api/agent', { method: 'POST', cookie, body: JSON.stringify({
+      message: 'Make this at home', photo: { mimeType: 'image/jpeg', data: Buffer.from('not an image').toString('base64') }
+    }) });
+    assert.equal(badPhoto.status, 400, 'a claimed image MIME type does not bypass validation');
+  });
+
+  test('a new cart on the same browser retains supplier links without sharing them with another session', async () => {
+    const first = await call('/api/sessions', { method: 'POST' });
+    const cookie = first.headers.get('set-cookie')!.split(';')[0]!;
+    const sessionId = decodeURIComponent(cookie.split('=')[1]!).split('.')[0]!;
+    await saveStoreSession(testDb.db, { sessionId, retailer: 'shufersal', account: 'linked@example.invalid', encryptedState: 'encrypted-fixture' });
+    const original = await getOrCreateCart(testDb.db, sessionId);
+    await saveCart(testDb.db, sessionId, original.revision, { ...mutableFields(original), items: referenceItems(), itemsVersion: 1 });
+
+    const restored = await call('/api/sessions', { cookie });
+    assert.equal(restored.headers.get('set-cookie')?.split(';')[0], cookie);
+    const restarted = await call('/api/sessions', { method: 'POST', cookie });
+    const nextCookie = restarted.headers.get('set-cookie')!.split(';')[0]!;
+    const nextId = decodeURIComponent(nextCookie.split('=')[1]!).split('.')[0]!;
+    assert.notEqual(nextCookie, cookie);
+    assert.equal((await restarted.json()).cart.status, 'EMPTY');
+    assert.deepEqual((await previousCart(testDb.db, sessionId, nextId))?.items.map(item => item.product), referenceItems().map(item => item.product));
+    const connected = async (cookie: string) => (await (await call('/api/checkout', { cookie })).json()).connections;
+    assert.equal((await connected(nextCookie)).find((entry: { retailer: string }) => entry.retailer === 'shufersal')?.account, 'linked@example.invalid');
+
+    const other = await call('/api/sessions', { method: 'POST' });
+    const otherCookie = other.headers.get('set-cookie')!.split(';')[0]!;
+    assert.ok((await connected(otherCookie)).every((entry: { connected: boolean }) => !entry.connected));
+    assert.equal((await call('/api/checkout/login?retailer=shufersal', { method: 'DELETE', cookie: nextCookie })).status, 200);
+    assert.ok((await connected(cookie)).every((entry: { connected: boolean }) => !entry.connected));
   });
 
   test('voice tokens require a session and a same-site request', async () => {
@@ -142,5 +212,27 @@ describe('SmartCart over HTTP', { skip }, () => {
     const cookie = (await call('/api/sessions', { method: 'POST' })).headers.get('set-cookie')!.split(';')[0]!;
     const crossSite = await call('/api/voice/token', { method: 'POST', cookie, headers: { Origin: 'https://evil.example' } });
     assert.equal(crossSite.status, 403);
+  });
+
+  test('a purchased store order is saved for the current shopper only after explicit confirmation', async () => {
+    const created = await call('/api/sessions', { method: 'POST' });
+    const cookie = created.headers.get('set-cookie')!.split(';')[0]!;
+    const owner = decodeURIComponent(cookie.split('=')[1]!).split('.')[0]!;
+    const cart = await getOrCreateCart(testDb.db, owner);
+    const filled = await saveCart(testDb.db, owner, cart.revision, { ...mutableFields(cart), items: referenceItems(), itemsVersion: 1 });
+    const { cart: priced } = await applyUiCartEdit(testDb.db, owner, { expectedRevision: filled.revision, operation: { op: 'recalculate' } },
+      { matcher: { callModel: createFakeMatcher().callModel, model: 'fake-matcher' } });
+    const storeKey = toCartView(priced).basket!.parts[0]!.storeKey;
+    const confirm = (revision: number, storeKey: string, cookie?: string) =>
+      call('/api/cart/purchased', { method: 'POST', ...(cookie ? { cookie } : {}), body: JSON.stringify({ revision, storeKey }) });
+    assert.deepEqual(await listShoppingMemory(testDb.db, owner), []);
+    assert.equal((await confirm(priced.revision, storeKey)).status, 401);
+    assert.equal((await confirm(priced.revision - 1, storeKey, cookie)).status, 409);
+    assert.equal((await confirm(priced.revision, 'different-store', cookie)).status, 400);
+    const saved = await confirm(priced.revision, storeKey, cookie);
+    assert.equal(saved.status, 200);
+    const pantry = (await listShoppingMemory(testDb.db, owner)).filter(entry => entry.type === 'pantry');
+    assert.equal(pantry.length, 4);
+    assert.ok(pantry.every(entry => entry.source === 'purchase' && entry.confirmedFor === null && entry.inStock));
   });
 });

@@ -32,13 +32,13 @@ describe('substitutes and baskets split between stores', { skip: databaseSkipRea
   test('when no store has everything, the list can be split between stores and sent per store', async () => {
     // Chocolate only Shufersal sells, sourdough bread only Rami Levy sells.
     const { sessionId, cart } = await cartWith([
-      cartItem({ id: 'itm_choc', product: 'chocolate', searchTerms: ['שוקולד'], catalogProductCode: '4820005192946', quantity: { amount: 0, unit: 'unspecified' } }),
-      cartItem({ id: 'itm_bread', product: 'bread', searchTerms: ['לחם'], catalogProductCode: '2608509', quantity: { amount: 0, unit: 'unspecified' } })
+      cartItem({ id: 'itm_choc', product: 'chocolate', searchTerms: ['שוקולד'], catalogProductCode: '4820005192946', quantity: { amount: 2, unit: 'pack' } }),
+      cartItem({ id: 'itm_bread', product: 'bread', searchTerms: ['לחם'], catalogProductCode: '2608509', quantity: { amount: 3, unit: 'pack' } })
     ]);
     const view = toCartView(cart);
     assert.equal(view.status, 'NO_COMPLETE_BASKET');
     assert.ok(view.split, 'a split basket is offered');
-    assert.equal(view.split.totalPriceIls, 26.7);
+    assert.equal(view.split.totalPriceIls, 69.2);
     assert.equal(view.split.storeNames.length, 2);
     assert.equal(cart.calculation?.verification.passed, true);
 
@@ -46,14 +46,22 @@ describe('substitutes and baskets split between stores', { skip: databaseSkipRea
     const shown = toCartView(split.cart);
     assert.equal(shown.status, 'COMPLETE');
     assert.equal(shown.basket?.isSplit, true);
-    assert.equal(shown.basket?.totalPriceIls, 26.7);
+    assert.equal(shown.basket?.totalPriceIls, 69.2);
     assert.deepEqual(shown.basket?.parts.map(part => part.storeKey).sort(), [STORES.ramiLevy, STORES.shufersal].sort());
     assert.equal(shown.basket?.lines.find(line => line.itemId === 'itm_choc')?.storeKey, STORES.shufersal);
     assert.equal(shown.basket?.lines.find(line => line.itemId === 'itm_bread')?.storeKey, STORES.ramiLevy);
 
-    // Each store order is filled on its own.
-    assert.deepEqual(basketTransferLines(split.cart, STORES.shufersal).lines.map(line => line.productCode), ['4820005192946']);
-    assert.deepEqual(basketTransferLines(split.cart, STORES.ramiLevy).lines.map(line => line.productCode), ['2608509']);
+    // Each supplier receives the exact product and package count in its part of the cart.
+    const shufersal = basketTransferLines(split.cart, STORES.shufersal);
+    const ramiLevy = basketTransferLines(split.cart, STORES.ramiLevy);
+    assert.equal(shufersal.retailer, 'shufersal');
+    assert.equal(ramiLevy.retailer, 'rami_levy');
+    assert.deepEqual(shufersal.lines.map(line => [line.productCode, line.packageCount]), [['4820005192946', 2]]);
+    assert.deepEqual(ramiLevy.lines.map(line => [line.productCode, line.packageCount]), [['2608509', 3]]);
+    const ramiImport = shown.basket?.parts.find(part => part.storeKey === STORES.ramiLevy)?.ramiLevyBasketUrl;
+    assert.ok(ramiImport);
+    assert.equal(new URL(ramiImport).searchParams.get('items'), '2608509,3');
+    assert.throws(() => basketTransferLines(split.cart, 'rami_levy:1:1:999'), ValidationError);
     assert.throws(() => basketTransferLines(split.cart), ValidationError);
 
     // Back to one store.

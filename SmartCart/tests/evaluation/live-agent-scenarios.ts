@@ -225,7 +225,7 @@ async function runScenario(scenario: Scenario, live: null | { model: AgentModel;
 
 const EMPTY_CART = /cart is empty|העגלה שלך ריקה|سلة المشتريات فارغة/iu;
 const ADDED_CLAIM = /(?:^|[^a-z])added\b|הוספתי|أضفت/iu;
-const SCRIPT: Record<Language, RegExp> = { he: /[֐-׿]/u, ar: /[؀-ۿ]/u, en: /[A-Za-z]{3}/u };
+const SCRIPT: Record<Language, RegExp> = { he: /[֐-׿]/u, ar: /[؀-ۿ]/u, en: /[A-Za-z]{3}/u, ru: /\p{Script=Cyrillic}/u };
 const QUOTED_PRICE = /₪\s?(\d+(?:[.,]\d{1,2})?)|(\d+(?:[.,]\d{1,2})?)\s?(?:₪|ש"ח|ש״ח|שקל|شيكل|شيقل|NIS|ILS)/giu;
 
 /** Live scoring: Gemini may name products and choose tools its own way, so the checks use outcomes. */

@@ -56,6 +56,7 @@ export async function resolveShufersalCode(productCode: string, fetchImpl: Fetch
   const cached = shufersalCodes.get(productCode);
   if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.code;
   let found: string | null = null;
+  let lookupError: unknown;
   for (const code of shufersalCodeCandidates(productCode)) {
     const response = await fetchImpl(shufersalProductUrl(code), {
       method: 'GET',
@@ -63,7 +64,8 @@ export async function resolveShufersalCode(productCode: string, fetchImpl: Fetch
       cache: 'no-store',
       headers: { 'User-Agent': USER_AGENT },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
-    });
+    }).catch(error => { lookupError = error; return null; });
+    if (!response) continue;
     // Only the status matters. Never await this: inside Next.js route handlers the response body
     // can be a tee'd copy whose cancel() waits forever for the other branch.
     void response.body?.cancel().catch(() => {});
@@ -71,8 +73,9 @@ export async function resolveShufersalCode(productCode: string, fetchImpl: Fetch
       found = code;
       break;
     }
-    if (response.status !== 404) throw new Error(`Shufersal answered HTTP ${response.status}.`);
+    if (response.status !== 404) lookupError = new Error(`Shufersal answered HTTP ${response.status}.`);
   }
+  if (!found && lookupError) throw lookupError;
   shufersalCodes.set(productCode, { code: found, at: Date.now() });
   return found;
 }
@@ -106,10 +109,10 @@ export async function resolveProductLinks(
 ): Promise<ProductLink[]> {
   const fetchImpl = options.fetch ?? fetch;
   if (retailer === 'rami_levy') {
-    const ids = await lookupRamiLevyItems(lines.map(line => line.productCode), options.ramiLevyStore, fetchImpl);
+    const ids = await lookupRamiLevyItems(lines.map(line => line.productCode), options.ramiLevyStore, fetchImpl).catch(() => null);
     return lines.map(line => {
-      const id = ids.get(line.productCode.replace(/^0+/u, '')) ?? null;
-      return { ...line, onlineCode: id, availableOnline: Boolean(id), url: ramiLevySearchUrl(id ? line.productCode : line.name) };
+      const id = ids?.get(line.productCode.replace(/^0+/u, '')) ?? null;
+      return { ...line, onlineCode: id, availableOnline: Boolean(id), lookupFailed: !ids, url: ramiLevySearchUrl(id ? line.productCode : line.name) };
     });
   }
 
@@ -119,8 +122,9 @@ export async function resolveProductLinks(
     while (next < lines.length) {
       const index = next++;
       const line = lines[index]!;
-      const code = await resolveShufersalCode(line.productCode, fetchImpl).catch(() => null);
-      links[index] = { ...line, onlineCode: code, availableOnline: Boolean(code), url: code ? shufersalProductUrl(code) : shufersalSearchUrl(line.name) };
+      const code = await resolveShufersalCode(line.productCode, fetchImpl).catch(() => undefined);
+      links[index] = { ...line, onlineCode: code ?? null, availableOnline: Boolean(code), lookupFailed: code === undefined,
+        url: code ? shufersalProductUrl(code) : shufersalSearchUrl(line.name) };
     }
   };
   await Promise.all(Array.from({ length: Math.min(SHUFERSAL_CONCURRENCY, lines.length) }, worker));

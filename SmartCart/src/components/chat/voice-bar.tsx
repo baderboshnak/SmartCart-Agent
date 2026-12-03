@@ -1,9 +1,9 @@
 import { Loader2, Mic, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { MixedText } from '@/components/ui/mixed-text';
 import type { VoiceState } from '@/lib/client/voice-session';
-import { messages } from '@/lib/i18n/messages';
+import { useMessages } from '@/lib/i18n/locale';
 
-const t = messages.en;
 
 /** Rings while listening, sound bars while speaking, a spinner while connecting or working. */
 function VoiceOrb({ state }: { state: VoiceState }) {
@@ -26,6 +26,7 @@ function VoiceOrb({ state }: { state: VoiceState }) {
 
 /** Voice status and live captions while a voice session is open. */
 export function VoiceBar({ state, caption, onStop }: { state: VoiceState; caption: { user: string; assistant: string }; onStop: () => void }) {
+  const t = useMessages();
   return (
     <div className="flex items-start gap-3.5 rounded-3xl border border-primary/20 bg-card p-3.5 shadow-lift animate-in fade-in slide-in-from-bottom-2 duration-300" aria-live="polite">
       <VoiceOrb state={state} />
@@ -34,8 +35,8 @@ export function VoiceBar({ state, caption, onStop }: { state: VoiceState; captio
         <p className="text-xs text-muted-foreground">{t.voiceHints[state]}</p>
         {(caption.user || caption.assistant) && (
           <div className="mt-2.5 space-y-1.5 rounded-2xl bg-surface p-3 text-sm leading-relaxed">
-            {caption.user && <p dir="auto"><span className="font-semibold text-muted-foreground">{t.voiceYou}: </span>{caption.user}</p>}
-            {caption.assistant && <p dir="auto"><span className="font-semibold text-primary">{t.appName}: </span>{caption.assistant}</p>}
+            {caption.user && <p><span className="font-semibold text-muted-foreground">{t.voiceYou}: </span><bdi><MixedText text={caption.user} /></bdi></p>}
+            {caption.assistant && <p><span className="font-semibold text-primary">{t.appName}: </span><bdi><MixedText text={caption.assistant} /></bdi></p>}
           </div>
         )}
       </div>

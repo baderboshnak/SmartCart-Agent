@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { Content, FunctionDeclaration, Part } from '@google/genai';
 import type { z } from 'zod';
 import { AppError, errorMessage, TimeoutError, toPublicError, ValidationError } from '@/lib/shared/errors';
-import type { AgentToolSummary } from '@/lib/shared/types';
+import type { AgentToolSummary, ChatAttachment, PendingClarification } from '@/lib/shared/types';
 import { providerRetryDelayMs } from '@engine/smartcart-matcher.mjs';
 import { isOverloadError, isTransientModelError, type AgentModel, type ModelTurn, type TokenUsage } from '@/lib/agent/gemini';
 import { toGeminiSchema } from '@/lib/agent/schemas';
@@ -22,7 +22,10 @@ export interface ToolResult {
   /** Short, customer-safe summary for the activity feed. */
   summary: string;
   /** Ends the run with a question for the customer. */
-  clarification?: { question: string; options: string[] };
+  clarification?: PendingClarification;
+  /** A customer-language answer already rendered from verified tool data. */
+  answer?: string;
+  attachment?: ChatAttachment;
 }
 
 export interface AgentTool {
@@ -80,7 +83,9 @@ export type LoopStatus = 'completed' | 'clarification' | 'limit_reached' | 'canc
 export interface LoopOutcome {
   status: LoopStatus;
   text: string;
-  clarification: { question: string; options: string[] } | null;
+  clarification: PendingClarification | null;
+  verifiedAnswer?: boolean;
+  attachment?: ChatAttachment;
   modelTurns: number;
   /** Time spent waiting for Gemini, including retries and backup models. */
   modelMs: number;
@@ -283,7 +288,7 @@ export async function runAgentLoop(options: {
 
       contents.push(response.content);
       const parts: Part[] = [];
-      let clarification: { question: string; options: string[] } | null = null;
+      let clarification: PendingClarification | null = null;
       for (const [index, call] of response.functionCalls.entries()) {
         const callId = call.id ?? `call_${++callCounter}`;
         const reply = (body: Record<string, unknown>) => parts.push({
@@ -345,6 +350,10 @@ export async function runAgentLoop(options: {
           toolCalls.push({ name: tool.name, status: 'ok', durationMs, summary: result.summary.slice(0, 300) });
           options.hooks?.toolCompleted?.(callId, tool.name, 'ok', result.summary, durationMs);
           if (result.clarification) clarification = result.clarification;
+          if (result.answer && !clarification) {
+            contents.push({ role: 'user', parts });
+            return finish('completed', result.answer, { verifiedAnswer: true, attachment: result.attachment });
+          }
         } catch (error) {
           const durationMs = Date.now() - started;
           trace?.('tool.execution.failed', {

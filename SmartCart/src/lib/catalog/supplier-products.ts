@@ -5,6 +5,7 @@ import { collections } from '@/lib/db/mongodb';
 import { findProductsByIds } from '@/lib/db/products.repository';
 import { getCheckoutConfig } from '@/lib/env';
 import { errorMessage } from '@/lib/shared/errors';
+import { parseRamiBundlePromotions, type BundlePromotion } from './bundle-promotions';
 
 // The product as the store itself shows it online: its name, photo and page. Price-list names are
 // abbreviated ("חלב 3% מהדרין שקית 1 ל"); the store's site has the full name and a real photo.
@@ -19,9 +20,17 @@ export interface SupplierProduct {
   /** The store's own product name, or null when its site does not list the product. */
   name: string | null;
   imageUrl: string | null;
+  /** True when the supplier included this URL in its listing. */
+  imageFromSupplier?: boolean;
   /** The product's page (or a search) on the store's website. */
   url: string | null;
   online: boolean;
+  offer?: {
+    priceIls: number | null;
+    stock: 'inStock' | 'outOfStock' | 'unknown';
+    checkedAt: string;
+    bundles?: BundlePromotion[];
+  };
 }
 
 export interface SupplierProductDocument extends SupplierProduct {
@@ -32,9 +41,9 @@ export interface SupplierProductDocument extends SupplierProduct {
   expiresAt: Date;
 }
 
-const FOUND_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const MISSING_TTL_MS = 6 * 60 * 60 * 1000;
-const THROTTLED_TTL_MS = 10 * 60 * 1000;
+const FOUND_TTL_MS = 3 * 60 * 1000;
+const MISSING_TTL_MS = 2 * 60 * 1000;
+const THROTTLED_TTL_MS = 30 * 1000;
 const REQUEST_TIMEOUT_MS = 8_000;
 const SHUFERSAL_CONCURRENCY = 4;
 const MAX_FETCHES_PER_CALL = 24;
@@ -52,7 +61,8 @@ const globalStore = globalThis as typeof globalThis & {
 const memory = (globalStore.__smartcartSupplierProducts ??= new Map());
 const inflight = (globalStore.__smartcartSupplierInflight ??= new Map());
 
-const keyOf = (record: Pick<CatalogRecord, 'retailer' | 'productCode'>) => `${record.retailer}:${record.productCode}`;
+const keyOf = (record: Pick<CatalogRecord, 'retailer' | 'productCode'>) =>
+  `offer-v1:${record.retailer}:${record.retailer === 'rami_levy' ? getCheckoutConfig().ramiLevyDefaultStoreId : 'web'}:${record.productCode}`;
 
 function remember(key: string, value: Cached): void {
   memory.delete(key);
@@ -93,6 +103,34 @@ export function parseShufersalProductPage(html: string): { name: string | null; 
   return { name: name ? name.slice(0, 160) : null, imageUrl: shufersalImage(html) };
 }
 
+function offerPrice(value: unknown): number | null {
+  const price = typeof value === 'number' || (typeof value === 'string' && /^\d+(?:\.\d{1,2})?$/u.test(value.trim()))
+    ? Number(value) : NaN;
+  return Number.isFinite(price) && price > 0 ? price : null;
+}
+
+export function parseShufersalOffer(html: string): Pick<NonNullable<SupplierProduct['offer']>, 'priceIls' | 'stock'> {
+  const tagValue = (property: string, attribute: string) => {
+    const tag = html.match(new RegExp(`<(?:meta|span|link)\\b[^>]*\\bitemprop\\s*=\\s*["']${property}["'][^>]*>`, 'iu'))?.[0];
+    return tag?.match(new RegExp(`\\b${attribute}\\s*=\\s*["']([^"']+)["']`, 'iu'))?.[1];
+  };
+  const availability = tagValue('availability', 'href')?.split('/').at(-1)?.toLowerCase();
+  return {
+    priceIls: tagValue('priceCurrency', 'content') === 'ILS' ? offerPrice(tagValue('price', 'content')) : null,
+    stock: availability === 'instock' ? 'inStock' : availability === 'outofstock' || availability === 'soldout' ? 'outOfStock' : 'unknown'
+  };
+}
+
+export function parseRamiLevyOffer(item: { price?: { price?: unknown }; available_in?: unknown }, store: number): Pick<NonNullable<SupplierProduct['offer']>, 'priceIls' | 'stock'> {
+  const branches = item.available_in;
+  const known = Array.isArray(branches) && branches.length > 0 && branches.every(branch =>
+    (typeof branch === 'number' || (typeof branch === 'string' && /^\d+$/u.test(branch))) && Number.isInteger(Number(branch)));
+  return {
+    priceIls: offerPrice(item.price?.price),
+    stock: known ? branches.some(branch => Number(branch) === store) ? 'inStock' : 'outOfStock' : 'unknown'
+  };
+}
+
 async function fetchShufersal(record: CatalogRecord): Promise<Cached> {
   for (const code of shufersalCodeCandidates(record.productCode)) {
     const response = await fetch(shufersalProductUrl(encodeURIComponent(code)), {
@@ -107,29 +145,37 @@ async function fetchShufersal(record: CatalogRecord): Promise<Cached> {
       if (response.status !== 404 && !response.ok) throw new Error(`Shufersal answered HTTP ${response.status}.`);
       continue;
     }
-    const { name, imageUrl } = parseShufersalProductPage(await response.text());
-    return { name, imageUrl, url: page.href, online: true, expiresAt: Date.now() + FOUND_TTL_MS };
+    const html = await response.text();
+    const { name, imageUrl } = parseShufersalProductPage(html);
+    const offer = { ...parseShufersalOffer(html), checkedAt: new Date().toISOString() };
+    return { name, imageUrl, url: page.href, online: true, offer, expiresAt: Date.now() + FOUND_TTL_MS };
   }
   return { name: null, imageUrl: null, url: shufersalSearchUrl(record.name), online: false, expiresAt: Date.now() + MISSING_TTL_MS };
 }
 
 async function fetchRamiLevy(records: CatalogRecord[]): Promise<Map<string, Cached>> {
   const barcodes = [...new Set(records.map(record => record.productCode.replace(/^0+/u, '')).filter(code => /^\d{1,18}$/u.test(code)))];
-  const found = new Map<string, { name: string; image: string | null }>();
+  const found = new Map<string, { name: string; image: string | null; offer: NonNullable<SupplierProduct['offer']> }>();
+  const store = getCheckoutConfig().ramiLevyDefaultStoreId;
   if (barcodes.length) {
     const response = await fetch(`${RAMI_LEVY}/api/catalog`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json;charset=UTF-8', Accept: 'application/json', Locale: 'he', 'User-Agent': USER_AGENT },
-      body: JSON.stringify({ store: getCheckoutConfig().ramiLevyDefaultStoreId, items: barcodes.join(','), itemsBy: 'barcode', size: barcodes.length + 20 }),
+      body: JSON.stringify({ store, items: barcodes.join(','), itemsBy: 'barcode', size: barcodes.length + 20 }),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       cache: 'no-store'
     });
     if (!response.ok) throw new Error(`Rami Levy answered HTTP ${response.status}.`);
-    const data = await response.json() as { data?: Array<{ barcode: number | string; name?: string; images?: { small?: string } }> };
+    const data = await response.json() as { data?: Array<{ barcode: number | string; name?: string; images?: { small?: string }; price?: { price?: unknown }; available_in?: unknown; sale?: unknown }> };
     for (const item of data.data ?? []) {
       const barcode = String(item.barcode).replace(/^0+/u, '');
       const small = item.images?.small;
-      if (item.name) found.set(barcode, { name: item.name.trim().slice(0, 160), image: small && /^\/product\/[\w./-]+$/u.test(small) ? `${RAMI_LEVY_IMAGES}${small}` : null });
+      if (item.name) {
+        const now = new Date();
+        const bundles = parseRamiBundlePromotions(item.sale, now);
+        found.set(barcode, { name: item.name.trim().slice(0, 160), image: small && /^\/product\/[\w./-]+$/u.test(small) ? `${RAMI_LEVY_IMAGES}${small}` : null,
+          offer: { ...parseRamiLevyOffer(item, store), checkedAt: now.toISOString(), ...(Array.isArray(item.sale) ? { bundles } : {}) } });
+      }
     }
   }
   const missingTtl = !found.size && barcodes.length >= 3 ? THROTTLED_TTL_MS : MISSING_TTL_MS;
@@ -138,7 +184,8 @@ async function fetchRamiLevy(records: CatalogRecord[]): Promise<Map<string, Cach
     const barcode = record.productCode.replace(/^0+/u, '');
     const hit = found.get(barcode);
     result.set(keyOf(record), hit
-      ? { name: hit.name, imageUrl: hit.image ?? `${RAMI_LEVY_IMAGES}/product/${barcode}/small.jpg`, url: ramiLevySearchUrl(barcode), online: true, expiresAt: Date.now() + FOUND_TTL_MS }
+      ? { name: hit.name, imageUrl: hit.image ?? `${RAMI_LEVY_IMAGES}/product/${barcode}/small.jpg`, imageFromSupplier: Boolean(hit.image),
+          url: ramiLevySearchUrl(barcode), online: true, offer: hit.offer, expiresAt: Date.now() + FOUND_TTL_MS }
       : {
           name: null,
           imageUrl: /^\d{1,18}$/u.test(barcode) ? `${RAMI_LEVY_IMAGES}/product/${barcode}/small.jpg` : null,
@@ -175,7 +222,9 @@ async function fetchMissing(records: CatalogRecord[]): Promise<Map<string, Cache
   return result;
 }
 
-const publicView = ({ name, imageUrl, url, online }: Cached): SupplierProduct => ({ name, imageUrl, url, online });
+const publicView = ({ name, imageUrl, imageFromSupplier, url, online, offer }: SupplierProduct): SupplierProduct => ({
+  name, imageUrl, url, online, ...(imageFromSupplier !== undefined ? { imageFromSupplier } : {}), ...(offer ? { offer } : {})
+});
 
 /** The store's own name, photo and page for catalog products, by product id. Unknown ids are left out. */
 export async function supplierProducts(db: Db, ids: string[]): Promise<Record<string, SupplierProduct>> {
@@ -193,7 +242,7 @@ export async function supplierProducts(db: Db, ids: string[]): Promise<Record<st
   if (wanted.size) {
     const stored = await collections.supplierProducts(db).find({ _id: { $in: [...wanted.keys()] }, expiresAt: { $gt: new Date() } }).toArray();
     for (const document of stored) {
-      const value: Cached = { name: document.name, imageUrl: document.imageUrl, url: document.url, online: document.online, expiresAt: document.expiresAt.getTime() };
+      const value: Cached = { ...publicView(document), expiresAt: document.expiresAt.getTime() };
       byKey.set(document._id, value);
       remember(document._id, value);
       wanted.delete(document._id);

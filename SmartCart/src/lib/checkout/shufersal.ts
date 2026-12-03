@@ -22,7 +22,10 @@ export async function loginShufersal(page: Page, username: string, password: str
   await usernameInput.fill(username);
   const passwordInput = page.locator('input[name="j_password"]');
   await passwordInput.fill(password);
-  await passwordInput.locator('xpath=ancestor::form[1]').locator('button[type="submit"]').click();
+  const form = passwordInput.locator('xpath=ancestor::form[1]');
+  const remember = form.locator('input[type="checkbox"][name*="remember" i]').first();
+  if (await remember.isVisible()) await remember.check();
+  await form.locator('button[type="submit"]').click();
   await page.waitForURL(url => !url.pathname.includes('/login'), { timeout: 20_000 }).catch(() => {});
   if (new URL(page.url()).pathname.includes('/login')) {
     throw new StoreError('Shufersal did not accept this email and password.', 'STORE_LOGIN_FAILED');
@@ -35,6 +38,7 @@ type CartLines = Record<string, { entryNumber: string; quantity: number }>;
 async function readCart(page: Page): Promise<CartLines> {
   return page.evaluate(async () => {
     const response = await fetch('/online/he/cart/load?restoreCart=true', { credentials: 'include', signal: AbortSignal.timeout(20_000), headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+    if (!response.ok || new URL(response.url).pathname.endsWith('/login')) throw new Error('Could not read the Shufersal account cart.');
     const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
     const lines: Record<string, { entryNumber: string; quantity: number }> = {};
     for (const entry of doc.querySelectorAll('article[data-product-code][data-entry-number]')) {
@@ -85,21 +89,31 @@ async function setQuantity(page: Page, code: string, quantity: number, existing:
 export async function transferToShufersal(page: Page, products: ProductLink[]): Promise<TransferLineResult[]> {
   // Any Shufersal page carries the session cookies and the CSRF meta tags the endpoints need.
   await page.goto(BASE, { waitUntil: 'domcontentloaded' });
-  const signedIn = await page.evaluate(() => /\/logout/u.test(document.body.innerHTML)).catch(() => false);
+  const signedIn = await page.evaluate(() => /\/logout/u.test(document.body.innerHTML)).catch(() => false) ||
+    await page.waitForFunction(() => /\/logout/u.test(document.body.innerHTML), null, { timeout: 8_000 }).then(() => true, () => false);
   if (!signedIn) throw new StoreError('Your Shufersal login has expired. Log in again.', 'STORE_NOT_LOGGED_IN');
 
   const before = await readCart(page);
+  const failedWrites = new Set<string>();
   for (const product of products) {
     const code = product.onlineCode;
     if (!code || before[code]?.quantity === product.packageCount) continue;
-    await setQuantity(page, code, product.packageCount, before[code]);
+    try {
+      await setQuantity(page, code, product.packageCount, before[code]);
+    } catch {
+      failedWrites.add(code);
+    }
   }
 
   const after = await readCart(page);
-  return products.map(({ onlineCode, availableOnline: _available, ...line }) => {
+  return products.map(({ onlineCode, availableOnline: _available, lookupFailed, ...line }) => {
+    if (lookupFailed) return { ...line, status: 'FAILED', detail: 'Could not check this product on Shufersal Online.' };
     if (!onlineCode) return { ...line, status: 'NOT_FOUND_ONLINE', detail: 'Not sold on Shufersal Online' };
     const quantity = after[onlineCode]?.quantity ?? 0;
-    if (quantity >= line.packageCount) return { ...line, status: 'ADDED', detail: null };
-    return { ...line, status: 'FAILED', detail: quantity ? `Only ${quantity} in the Shufersal cart` : 'Shufersal did not add it (it may be out of stock)' };
+    if (quantity === line.packageCount) return { ...line, status: 'ADDED', detail: null };
+    const detail = failedWrites.has(onlineCode)
+      ? `Shufersal did not confirm the update. Its cart shows ${quantity} of ${line.packageCount} requested packages.`
+      : `Shufersal saved ${quantity} of ${line.packageCount} requested packages.`;
+    return { ...line, status: 'FAILED', detail, savedQuantity: quantity };
   });
 }

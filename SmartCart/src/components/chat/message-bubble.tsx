@@ -1,20 +1,21 @@
 import { Fragment, type ReactNode } from 'react';
-import { ChevronRight, CloudAlert, Mic, RotateCw } from 'lucide-react';
+import { ChevronRight, CloudAlert, ImageIcon, Mic, RotateCw } from 'lucide-react';
 import { LogoMark } from '@/components/brand/logo-mark';
+import { ChatAttachment } from '@/components/chat/chat-attachment';
 import { StepList } from '@/components/chat/agent-activity';
 import { Button } from '@/components/ui/button';
+import { MixedText } from '@/components/ui/mixed-text';
 import type { ClientMessage } from '@/lib/client/api';
 import { count } from '@/lib/client/format';
-import { messages } from '@/lib/i18n/messages';
+import { useMessages } from '@/lib/i18n/locale';
 
-const t = messages.en;
 
 function inline(text: string): ReactNode[] {
   // **bold** only; everything else stays plain text (no HTML is ever injected).
   return text.split(/(\*\*[^*]+\*\*)/gu).map((part, index) =>
     part.startsWith('**') && part.endsWith('**') && part.length > 4
-      ? <strong key={index} className="font-semibold">{part.slice(2, -2)}</strong>
-      : <Fragment key={index}>{part}</Fragment>);
+      ? <strong key={index} className="font-semibold"><MixedText text={part.slice(2, -2)} /></strong>
+      : <Fragment key={index}><MixedText text={part} /></Fragment>);
 }
 
 /** Minimal, safe rendering of the assistant's markdown-like answers. */
@@ -25,7 +26,7 @@ function RichText({ content }: { content: string }) {
     if (!list.length) return;
     blocks.push(
       <ul key={`list-${blocks.length}`} className="my-1 list-disc space-y-1 ps-5 marker:text-primary">
-        {list.map((item, index) => <li key={index}>{inline(item)}</li>)}
+        {list.map((item, index) => <li key={index} dir="auto">{inline(item)}</li>)}
       </ul>
     );
     list = [];
@@ -38,8 +39,8 @@ function RichText({ content }: { content: string }) {
     }
     flush();
     const heading = /^\s*#{1,4}\s+(.*)$/u.exec(line);
-    if (heading) blocks.push(<p key={blocks.length} className="mt-1 font-semibold">{inline(heading[1]!)}</p>);
-    else if (line.trim()) blocks.push(<p key={blocks.length}>{inline(line)}</p>);
+    if (heading) blocks.push(<p key={blocks.length} dir="auto" className="mt-1 font-semibold">{inline(heading[1]!)}</p>);
+    else if (line.trim()) blocks.push(<p key={blocks.length} dir="auto">{inline(line)}</p>);
     else blocks.push(<div key={blocks.length} className="h-1.5" />);
   }
   flush();
@@ -53,16 +54,18 @@ export function MessageBubble({ message, onOption, onRetry, disabled }: {
   onRetry?: () => void;
   disabled?: boolean;
 }) {
+  const t = useMessages();
   if (message.role === 'user') {
     return (
       <div className="flex justify-end animate-in fade-in slide-in-from-bottom-1 duration-300">
         <div className="flex max-w-[85%] flex-col items-end gap-1">
-          <div dir="auto" className="rounded-3xl rounded-se-md bg-linear-to-br from-hero-1 to-hero-2 px-5 py-3 text-base leading-relaxed whitespace-pre-wrap text-hero-foreground shadow-glow">
-            {message.content}
+          <div dir="auto" className="rounded-3xl rounded-se-md bg-linear-to-br from-hero-1 to-hero-2 px-5 py-3 text-base leading-relaxed whitespace-pre-wrap text-hero-foreground shadow-glow [unicode-bidi:plaintext]">
+            <MixedText text={message.content} />
           </div>
           {message.via === 'voice' && (
             <span className="flex items-center gap-1 px-1 text-xs text-muted-foreground"><Mic className="size-3" aria-hidden />{t.spoken}</span>
           )}
+          {message.hasPhoto && <span className="flex items-center gap-1 px-1 text-xs text-muted-foreground"><ImageIcon className="size-3" aria-hidden />{t.photoAttached}</span>}
         </div>
       </div>
     );
@@ -78,7 +81,7 @@ export function MessageBubble({ message, onOption, onRetry, disabled }: {
         {isError ? (
           <div className="rounded-3xl rounded-ss-md border border-warning/40 bg-warning-soft px-5 py-4">
             <p className="font-semibold">{t.errorTitle}</p>
-            <p dir="auto" className="mt-1 text-[0.95rem] leading-relaxed text-foreground/80">{message.content}</p>
+            <p dir="auto" className="mt-1 text-[0.95rem] leading-relaxed text-foreground/80"><MixedText text={message.content} /></p>
             {onRetry && (
               <Button size="sm" variant="outline" className="mt-3" disabled={disabled} onClick={onRetry}>
                 <RotateCw />{t.tryAgain}
@@ -90,6 +93,7 @@ export function MessageBubble({ message, onOption, onRetry, disabled }: {
             <RichText content={message.content} />
           </div>
         )}
+        {message.attachment && <ChatAttachment attachment={message.attachment} />}
         {message.kind === 'clarification' && !!message.options?.length && (
           <div className="flex flex-wrap gap-2">
             {message.options.map(option => (
@@ -101,7 +105,7 @@ export function MessageBubble({ message, onOption, onRetry, disabled }: {
                 dir="auto"
                 className="rounded-full border border-primary/30 bg-card px-3.5 py-1.5 text-sm font-semibold text-primary shadow-soft transition hover:-translate-y-px hover:bg-accent focus-visible:ring-4 focus-visible:ring-ring/30 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
               >
-                {option}
+                <MixedText text={option} />
               </button>
             ))}
           </div>

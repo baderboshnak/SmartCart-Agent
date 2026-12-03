@@ -26,7 +26,7 @@ export async function POST(request: Request): Promise<Response> {
     const db = await getDb();
     const session = await requireSession(db, request);
     const input = LoginSchema.parse(await readJson(request));
-    return json(await loginToStore(db, session._id, input));
+    return json(await loginToStore(db, session.checkoutOwnerId ?? session._id, input));
   } catch (error) {
     return errorResponse(error);
   }
@@ -39,7 +39,7 @@ export async function DELETE(request: Request): Promise<Response> {
     const db = await getDb();
     const session = await requireSession(db, request);
     const retailer = z.enum(STORE_RETAILERS).parse(new URL(request.url).searchParams.get('retailer'));
-    await disconnectStore(db, session._id, retailer);
+    await disconnectStore(db, session.checkoutOwnerId ?? session._id, retailer);
     return json({ retailer, connected: false });
   } catch (error) {
     return errorResponse(error);

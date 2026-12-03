@@ -9,18 +9,19 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import type { CartEditHandler, CartView } from '@/lib/client/api';
 import { useSupplierProducts } from '@/lib/client/use-supplier-products';
+import { MixedText } from '@/components/ui/mixed-text';
 import { fill, formatIls, friendlyAmount } from '@/lib/client/format';
 import { productEmoji } from '@/lib/client/product-emoji';
-import { messages } from '@/lib/i18n/messages';
+import { localizedQuantity, localizedStore, useMessages } from '@/lib/i18n/locale';
 import { QUANTITY_UNITS, type QuantityUnit } from '@/lib/shared/types';
 import { cn } from '@/lib/utils';
 
 type Item = CartView['items'][number];
 type Line = NonNullable<CartView['basket']>['lines'][number];
 
-const t = messages.en;
 
 function QuantityEditor({ item, onSave, onCancel, busy }: { item: Item; onSave: (amount: number, unit: QuantityUnit) => void; onCancel: () => void; busy: boolean }) {
+  const t = useMessages();
   const [amount, setAmount] = useState(String(item.quantity.amount || 1));
   const [unit, setUnit] = useState<QuantityUnit>(() =>
     QUANTITY_UNITS.find(option => option !== 'unspecified' && option === item.quantity.unit) ?? 'pack'
@@ -55,7 +56,7 @@ function QuantityEditor({ item, onSave, onCancel, busy }: { item: Item; onSave: 
       >
         {QUANTITY_UNITS.map(option => (
           <option key={option} value={option}>
-            {option === 'pack' ? t.statPackages : option === 'unspecified' ? t.onePackage : option}
+            {option === 'unspecified' ? t.onePackage : t.units[option]}
           </option>
         ))}
       </select>
@@ -74,6 +75,7 @@ function Tag({ value, kind, state, busy, onToggle, onRemove }: {
   onToggle: () => void;
   onRemove: () => void;
 }) {
+  const t = useMessages();
   const Icon = kind === 'must' ? Lock : Heart;
   return (
     <span
@@ -88,7 +90,7 @@ function Tag({ value, kind, state, busy, onToggle, onRemove }: {
       <button type="button" disabled={busy} title={t.toggleHint} onClick={onToggle} className="flex items-center gap-1 py-1 ps-2.5 pe-1 transition hover:bg-black/5 disabled:opacity-60">
         <Icon className="size-3" aria-hidden />
         <span className="sr-only">{kind === 'must' ? t.mustHave : t.niceToHave}:</span>
-        <span dir="auto">{value}</span>
+        <bdi><MixedText text={value} /></bdi>
         {state === 'met' && <><Check className="size-3" strokeWidth={3} aria-hidden /><span className="sr-only">({t.wishMet})</span></>}
         {state === 'missed' && <><X className="size-3" strokeWidth={3} aria-hidden /><span className="sr-only">({t.wishMissed})</span></>}
       </button>
@@ -116,6 +118,7 @@ export function CartItemRow({ item, line, basketComplete, isSplit, revision, bus
   onEdit: CartEditHandler;
   onAsk?: (text: string) => void;
 }) {
+  const t = useMessages();
   const [editing, setEditing] = useState(false);
   const supplier = useSupplierProducts(line?.products.map(product => product.productId) ?? []);
   const satisfied = new Set(line?.preferencesSatisfied ?? []);
@@ -131,7 +134,7 @@ export function CartItemRow({ item, line, basketComplete, isSplit, revision, bus
         <div className="min-w-0 flex-1">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 pt-0.5">
-              <p dir="auto" className="text-[1.05rem] leading-snug font-semibold first-letter:uppercase">{item.product}</p>
+              <p dir="auto" className="text-[1.05rem] leading-snug font-semibold"><MixedText text={item.product} /></p>
               {item.picked && (
                 <p className="mt-1 inline-flex items-center gap-1 rounded-full bg-primary/8 px-2 py-0.5 text-[0.72rem] font-semibold text-primary">
                   <UserCheck className="size-3" />{item.originalProduct ? fill(t.pickedInsteadOf, { product: item.originalProduct }) : t.pickedByYou}
@@ -139,15 +142,22 @@ export function CartItemRow({ item, line, basketComplete, isSplit, revision, bus
               )}
             </div>
             <div className="shrink-0 pt-0.5 text-end">
-              {line ? <p className="text-[1.05rem] font-semibold tabular-nums">{formatIls(line.totalPriceIls)}</p>
+              {line ? <p className="text-[1.05rem] font-semibold tabular-nums">{formatIls(line.totalPriceIls, t.lang)}</p>
                 : basketComplete && item.alternativeGroup ? <Badge variant="outline">{t.alternativeNotChosen}</Badge>
                   : <span className="text-sm text-muted-foreground">—</span>}
             </div>
           </div>
           <p className="mt-0.5 text-sm text-muted-foreground">
-            {item.quantityLabel}
-            {item.origin.type === 'RECIPE' && <> · {t.recipe}: <span className="first-letter:uppercase">{item.origin.dish}</span></>}
+            {localizedQuantity(t, item.quantityLabel)}
+            {item.origin.type === 'RECIPE' && <> · {!item.origin.moveIn && t.recipe + ' '}<bdi><MixedText text={item.origin.dish} /></bdi></>}
           </p>
+          {item.servingGroup && (
+            <p className="mt-1 text-xs text-muted-foreground">{t[item.servingGroup]}{item.mealUses?.length
+              ? <> · <bdi><MixedText text={item.mealUses.join(' · ')} /></bdi></> : null}</p>
+          )}
+          {!item.servingGroup && item.mealUses && item.mealUses.length > 1 && (
+            <p className="mt-1 text-xs text-muted-foreground">{t.sharedAcrossMeals} <bdi><MixedText text={item.mealUses.join(' · ')} /></bdi></p>
+          )}
           {(item.requirements.length > 0 || item.preferences.length > 0) && (
             <div className="mt-2.5 flex flex-wrap gap-1.5">
               {item.requirements.map(value => (
@@ -172,11 +182,12 @@ export function CartItemRow({ item, line, basketComplete, isSplit, revision, bus
       {line && (
         <div className="mt-4 space-y-2.5 rounded-2xl bg-surface p-3.5">
           {isSplit && (
-            <p className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground"><Store className="size-3.5" />{line.storeName}</p>
+            <p className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground"><Store className="size-3.5" />{localizedStore(t, line.storeName)}</p>
           )}
           {line.products.map(product => {
             const info = supplier[product.productId];
             const name = info?.name ?? product.name;
+            const offer = info?.offer;
             return (
             <div key={product.productId} className="flex items-start justify-between gap-3">
               <div className="flex min-w-0 items-center gap-2.5">
@@ -184,23 +195,26 @@ export function CartItemRow({ item, line, basketComplete, isSplit, revision, bus
                 <div className="min-w-0">
                   <p dir="auto" className="line-clamp-2 text-start text-[0.95rem] font-medium" title={name}>
                     {info?.url ? (
-                      <a href={info.url} target="_blank" rel="noopener noreferrer" className="hover:underline">{name}<ExternalLink className="ms-1 inline size-3 align-baseline opacity-60" /></a>
-                    ) : name}
+                      <a href={info.url} target="_blank" rel="noopener noreferrer" className="hover:underline"><MixedText text={name} /><ExternalLink className="ms-1 inline size-3 align-baseline opacity-60" /></a>
+                    ) : <MixedText text={name} />}
                   </p>
+                  {offer?.stock === 'outOfStock'
+                    ? <p className="mt-0.5 text-xs font-medium text-gold-foreground">{t.onlineOutOfStock}</p>
+                    : offer?.priceIls != null && !product.isWeighted && <p className="mt-0.5 text-xs font-medium text-primary">{t.onlinePrice} · {formatIls(offer.priceIls, t.lang)} {t.each}</p>}
                   <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
-                    {product.packageCount} × {product.packageLabel} · {formatIls(product.unitPriceIls)} {t.each}
+                    {product.packageCount} × {localizedQuantity(t, product.packageLabel)} · {formatIls(product.unitPriceIls, t.lang)} {t.each}
                   </p>
                 </div>
               </div>
-              <span className="shrink-0 text-sm font-semibold text-foreground/80 tabular-nums">{formatIls(product.linePriceIls)}</span>
+              <span className="shrink-0 text-sm font-semibold text-foreground/80 tabular-nums">{formatIls(product.linePriceIls, t.lang)}</span>
             </div>
             );
           })}
           <p className="flex items-start gap-1.5 border-t border-border/60 pt-2.5 text-[0.8rem] text-muted-foreground">
             <Package className="mt-0.5 size-3.5 shrink-0" aria-hidden />
             <span>
-              {fill(t.youGet, { purchased: friendlyAmount(line.purchasedLabel) })}
-              {line.overbuyLabel && <> · {fill(t.extra, { amount: friendlyAmount(line.overbuyLabel.replace(/^\+/u, '')) })}</>}
+              {fill(t.youGet, { purchased: localizedQuantity(t, friendlyAmount(line.purchasedLabel)) })}
+              {line.overbuyLabel && <> · {fill(t.extra, { amount: localizedQuantity(t, friendlyAmount(line.overbuyLabel.replace(/^\+/u, ''))) })}</>}
             </span>
           </p>
         </div>

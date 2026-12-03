@@ -10,7 +10,7 @@ import { siteGroup, supplierRanking } from '@/lib/catalog/supplier-search';
 import { findProducts, findProductsByIds } from '@/lib/db/products.repository';
 import { findStores } from '@/lib/db/stores.repository';
 import { ValidationError } from '@/lib/shared/errors';
-import { SPLIT_STORE_KEY, type Cart, type CartItem } from '@/lib/shared/types';
+import { SPLIT_STORE_KEY, type Cart, type CartItem, type Quantity } from '@/lib/shared/types';
 import { engineItemCore } from '@/lib/shopping/engine-items';
 import { isCalculationFresh, shownBaskets } from '@/lib/shopping/optimizer';
 
@@ -39,6 +39,26 @@ export interface SubstituteList {
   stores: Array<{ storeKey: string; storeName: string }>;
   query: string | null;
   substitutes: StoreSubstitute[];
+}
+
+const MILK = /(?<!\p{L})(?:חלב|(?:משקה|משקאות)\s+(?:סויה|שיבולת שועל|שקדים|אורז)|milk|حليب|لبن|молок\p{L}*)(?!\p{L})/iu;
+const NOT_DRINKING_MILK = /(?:אבקת חלב|חלב מרוכז|שוקולד חלב|milk powder|powdered milk|condensed milk|milk chocolate|حليب مكثف|حليب مجفف|сгущ[её]н|сухое молоко)/iu;
+
+export function isMilkLine(item: CartItem): boolean {
+  const names = [item.product, item.original?.product ?? '', ...item.searchTerms];
+  return names.some(name => MILK.test(name)) && !names.some(name => NOT_DRINKING_MILK.test(name));
+}
+
+function milkReplacementQuantity(cart: Cart, item: CartItem): Quantity {
+  if (normalizeAmount(item.quantity.amount, item.quantity.unit)?.family === 'volume') return item.quantity;
+  const index = cart.calculation?.itemIds.indexOf(item.id) ?? -1;
+  const products = shownBaskets(cart).parts.flatMap(basket => basket.items.filter(line => line.itemIndex === index).flatMap(line => line.products));
+  const total = products.reduce<number | null>((amount, product) => {
+    const pack = normalizeAmount(product.package.quantity, product.package.unit);
+    return amount !== null && pack?.family === 'volume' ? amount + pack.amountBase * product.packageCount : null;
+  }, 0);
+  if (!total) throw new ValidationError('The current milk volume is unknown. Price the current line first or ask how many litres to keep.');
+  return { amount: total, unit: 'ml' };
 }
 
 const MAX_SUBSTITUTES = 24;
@@ -254,8 +274,9 @@ export async function itemSubstitutes(db: Db, cart: Cart, input: { itemId: strin
  * Check a product the customer picked for a line and work out the line's new constraints: the
  * requirements the product does not prove are dropped, preferences stay soft.
  */
-export async function substituteChoice(db: Db, cart: Cart, itemId: string, productId: string): Promise<{
+export async function substituteChoice(db: Db, cart: Cart, itemId: string, productId: string, keepMilkAmount = false): Promise<{
   product: CatalogRecord;
+  quantity?: Quantity;
   requirements: string[];
   constraintEvidence: ConstraintEvidence[];
   dropped: string[];
@@ -267,12 +288,24 @@ export async function substituteChoice(db: Db, cart: Cart, itemId: string, produ
   const stores = await substituteStores(db, cart);
   if (!stores.includes(storeKeyOf(product))) throw new ValidationError('This product is from a store SmartCart does not compare.');
   if (product.package?.isWeighted) throw new ValidationError('Products sold by weight cannot be picked automatically.');
-  if (!priceFor(item, [product]).length) {
+  const quantity = keepMilkAmount ? milkReplacementQuantity(cart, item) : undefined;
+  const options = priceFor(quantity ? { ...item, quantity } : item, [product]);
+  if (!options.length) {
     throw new ValidationError(`SmartCart cannot buy ${item.quantity.amount ? `${item.quantity.amount} ${item.quantity.unit}` : 'this amount'} with this product's packages. Change the amount first.`);
   }
   const dropped = unmetRequirements(item, product);
+  if (quantity) {
+    const target = normalizeRequestedQuantity(quantity)!;
+    if (!MILK.test(product.name) || NOT_DRINKING_MILK.test(product.name) || !options.some(option => {
+      const purchased = option.quantityToPurchase;
+      return purchased?.normalizedUnit === 'ml' && purchased.normalizedAmount >= target.amountBase &&
+        purchased.normalizedAmount <= (target.maxAmountBase ?? target.amountBase);
+    })) throw new ValidationError('Choose a milk or milk-style drink whose packages keep the same total volume.');
+    if (dropped.length) throw new ValidationError(`The milk substitute must keep these requirements: ${dropped.join(', ')}.`);
+  }
   return {
     product,
+    ...(quantity ? { quantity } : {}),
     requirements: item.requirements.filter(value => !dropped.includes(value)),
     constraintEvidence: item.constraintEvidence.filter(entry => !(entry.type === 'REQUIREMENT' && dropped.includes(entry.value))),
     dropped

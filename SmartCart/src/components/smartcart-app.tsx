@@ -13,20 +13,27 @@ import { MessageBubble } from '@/components/chat/message-bubble';
 import { Welcome } from '@/components/chat/welcome';
 import { CartTabs } from '@/components/cart/cart-tabs';
 import { api, ApiError, streamAgent, type ActivityStep, type CartView, type ClientMessage, type UiCartOperation } from '@/lib/client/api';
+import { CheckoutSyncContext, useCheckoutSync } from '@/lib/client/checkout-sync';
 import { count, fill, formatIls } from '@/lib/client/format';
 import { VoiceSession, voiceSupported, type VoiceState } from '@/lib/client/voice-session';
-import { conversationLanguage, type Language } from '@/lib/i18n/language';
+import { conversationLanguage, detectLanguage, LANGUAGES, NATIVE_LANGUAGE_NAMES, parseLanguage, type Language } from '@/lib/i18n/language';
+import { LocaleContext, localizedError, localizedStore } from '@/lib/i18n/locale';
 import { messages as i18n } from '@/lib/i18n/messages';
 import { VoiceBar } from '@/components/chat/voice-bar';
+import type { MealPhoto } from '@/lib/shared/meal-photo';
 
-const t = i18n.en;
 const FOLLOW_UP_ICONS = [TrendingDown, HelpCircle, Scale];
+const LANGUAGE_STORAGE_KEY = 'smartcart-language';
 let localIds = 0;
 const localId = (prefix: string) => `${prefix}-${Date.now()}-${++localIds}`;
 
 export function SmartCartApp() {
   const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading');
   const [chat, setChat] = useState<ClientMessage[]>([]);
+  const [preference, setPreference] = useState<Language | 'auto'>('auto');
+  const [browserLanguage, setBrowserLanguage] = useState<Language>('en');
+  const language = preference === 'auto' ? conversationLanguage(chat) ?? browserLanguage : preference;
+  const t = i18n[language];
   const [cart, setCart] = useState<CartView | null>(null);
   const [running, setRunning] = useState(false);
   const [steps, setSteps] = useState<ActivityStep[]>([]);
@@ -35,8 +42,11 @@ export function SmartCartApp() {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [voiceState, setVoiceState] = useState<VoiceState>('idle');
   const [caption, setCaption] = useState({ user: '', assistant: '' });
+  const busy = cartBusy || running;
+  const checkout = useCheckoutSync(cart, busy || phase !== 'ready');
   const stepsRef = useRef<ActivityStep[]>([]);
   const abortRef = useRef<AbortController | null>(null);
+  const lastPhoto = useRef<{ id: string; photo: MealPhoto } | null>(null);
   const runningRef = useRef(false);
   const voiceRef = useRef<VoiceSession | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -51,12 +61,27 @@ export function SmartCartApp() {
       setCart(data.cart);
       setPhase('ready');
     } catch (error) {
-      setNotice(error instanceof ApiError ? error.message : t.connectionError);
       setPhase('error');
     }
   }, []);
 
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    setBrowserLanguage(parseLanguage(navigator.language) ?? 'en');
+    try { setPreference(parseLanguage(localStorage.getItem(LANGUAGE_STORAGE_KEY)) ?? 'auto'); } catch { /* Browser storage can be disabled. */ }
+  }, []);
+  useEffect(() => {
+    document.documentElement.lang = t.lang;
+    document.documentElement.dir = t.dir;
+    document.title = `${t.appName} · ${t.tagline}`;
+  }, [t]);
+
+  function changeLanguage(value: string) {
+    const next = parseLanguage(value) ?? 'auto';
+    setPreference(next);
+    setNotice(null);
+    try { localStorage.setItem(LANGUAGE_STORAGE_KEY, next); } catch { /* The selection still works for this visit. */ }
+  }
 
   useEffect(() => {
     const element = scrollRef.current;
@@ -72,13 +97,17 @@ export function SmartCartApp() {
   };
 
   /** Run the agent for one message. Resolves with the answer text (used by voice to speak it). */
-  const runAgent = useCallback(async (text: string, via?: 'voice', language?: Language, voiceId?: string): Promise<string> => {
+  const runAgent = useCallback(async (text: string, via?: 'voice', heardLanguage?: Language, voiceId?: string, photo?: MealPhoto): Promise<string> => {
     if (!text.trim()) return '';
-    if (runningRef.current) return t.voiceBusy;
+    const replyLanguage = preference === 'auto' ? heardLanguage ?? detectLanguage(text) ?? language : language;
+    const replyCopy = i18n[replyLanguage];
+    if (runningRef.current) return replyCopy.voiceBusy;
     runningRef.current = true;
     setNotice(null);
     const userId = localId('user');
-    setChat(current => [...current, { id: userId, role: 'user', content: text, kind: 'text', ...(via ? { via } : {}), createdAt: new Date().toISOString() }]);
+    lastPhoto.current = photo ? { id: userId, photo } : null;
+    setChat(current => [...current, { id: userId, role: 'user', content: text, kind: 'text', ...(via ? { via } : {}),
+      ...(photo ? { hasPhoto: true } : {}), createdAt: new Date().toISOString() }]);
     setRunning(true);
     updateSteps(() => []);
     const controller = new AbortController();
@@ -113,15 +142,15 @@ export function SmartCartApp() {
             break;
           case 'agent.failed':
             finished = true;
-            answer = event.error.message;
-            setChat(current => [...current, { id: localId('error'), role: 'assistant', kind: 'error', content: event.error.message, createdAt: new Date().toISOString(), steps: stepsRef.current }]);
+            answer = localizedError(replyCopy, event.error);
+            setChat(current => [...current, { id: localId('error'), role: 'assistant', kind: 'error', content: answer, createdAt: new Date().toISOString(), steps: stepsRef.current }]);
             break;
         }
-      }, controller.signal, via, language, voiceId);
-      if (!finished) throw new Error('The connection closed before SmartCart finished.');
+      }, controller.signal, via, replyLanguage, voiceId, photo);
+      if (!finished) throw new Error(replyCopy.connectionError);
     } catch (error) {
       if (!controller.signal.aborted) {
-        const message = error instanceof ApiError ? error.message : error instanceof Error ? error.message : t.connectionError;
+        const message = localizedError(replyCopy, error, replyCopy.connectionError);
         answer = message;
         setChat(current => [...current, { id: localId('error'), role: 'assistant', kind: 'error', content: message, createdAt: new Date().toISOString() }]);
       }
@@ -133,9 +162,9 @@ export function SmartCartApp() {
       updateSteps(() => []);
     }
     return answer;
-  }, []);
+  }, [language, preference]);
 
-  const send = useCallback((text: string) => { void runAgent(text); }, [runAgent]);
+  const send = useCallback((text: string, photo?: MealPhoto) => { void runAgent(text, undefined, undefined, undefined, photo); }, [runAgent]);
   /** A request from the cart (for example a substitute described in words) goes to the assistant. */
   const askFromCart = useCallback((text: string) => { setSheetOpen(false); send(text); }, [send]);
   const stop = () => abortRef.current?.abort();
@@ -169,11 +198,11 @@ export function SmartCartApp() {
           ...(assistantText ? [{ id: localId('voice-reply'), role: 'assistant' as const, content: assistantText, kind: 'text' as const, createdAt: now }] : [])
         ]);
       },
-      onError: message => setNotice(message)
-    });
+      onError: message => setNotice(localizedError(t, { message }))
+    }, preference === 'auto' ? undefined : preference);
     voiceRef.current = session;
     await session.start();
-  }, [runAgent]);
+  }, [preference, runAgent, t]);
 
   useEffect(() => () => { void voiceRef.current?.stop(); }, []);
 
@@ -184,7 +213,7 @@ export function SmartCartApp() {
     try {
       const result = await api.editCart(cart.revision, operation);
       setCart(result.cart);
-      if (result.recalculationError) setNotice(fill(t.recalculationError, { error: result.recalculationError }));
+      if (result.recalculationError) setNotice(fill(t.recalculationError, { error: localizedError(t, { message: result.recalculationError }) }));
       return true;
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
@@ -192,35 +221,37 @@ export function SmartCartApp() {
         if (latest) setCart(latest.cart);
         setNotice(t.conflict);
       } else {
-        setNotice(error instanceof ApiError ? error.message : t.connectionError);
+        setNotice(localizedError(t, error, t.connectionError));
       }
       return false;
     } finally {
       setCartBusy(false);
     }
-  }, [cart, cartBusy]);
+  }, [cart, cartBusy, t]);
 
   const newSession = async () => {
     if (running) return;
     if ((chat.length > 0 || (cart?.items.length ?? 0) > 0) && !window.confirm(t.newChatConfirm)) return;
     try {
       const data = await api.createSession();
+      checkout.reset();
       setChat(data.session.messages);
       setCart(data.cart);
       setNotice(null);
     } catch (error) {
-      setNotice(error instanceof ApiError ? error.message : t.connectionError);
+      setNotice(localizedError(t, error, t.connectionError));
     }
   };
 
-  const busy = cartBusy || running;
   const itemCount = cart?.items.length ?? 0;
   // The latest failed answer offers "Try again" with the customer's last message.
   const lastMessage = chat.at(-1);
-  const retryText = lastMessage?.kind === 'error' ? [...chat].reverse().find(message => message.role === 'user')?.content ?? null : null;
+  const retryMessage = lastMessage?.kind === 'error' ? chat.findLast(message => message.role === 'user') : undefined;
+  const retryPhoto = retryMessage?.id === lastPhoto.current?.id ? lastPhoto.current?.photo : undefined;
+  const retry = retryMessage && (!retryMessage.hasPhoto || retryPhoto) ? () => send(retryMessage.content, retryPhoto) : undefined;
 
   return (
-    <Direction.Provider dir={t.dir}>
+    <LocaleContext.Provider value={language}><Direction.Provider dir={t.dir}>
       <div className="flex h-dvh flex-col">
         <header className="z-30 flex h-[4.5rem] shrink-0 items-center justify-between gap-3 border-b border-border/60 bg-background/70 px-4 backdrop-blur-xl sm:px-8">
           <div className="flex min-w-0 items-center gap-3">
@@ -234,6 +265,11 @@ export function SmartCartApp() {
             <span className="me-1 hidden items-center gap-1.5 rounded-full border border-border/70 bg-card/70 px-3 py-1 text-xs font-medium text-muted-foreground md:inline-flex">
               <Store className="size-3.5" />{t.storesBadge}
             </span>
+            <select aria-label={t.languageLabel} value={preference} onChange={event => changeLanguage(event.target.value)}
+              className="max-w-28 rounded-lg border border-border/70 bg-card px-1.5 py-2 text-xs sm:max-w-none sm:px-2">
+              <option value="auto">{t.languageAuto}</option>
+              {LANGUAGES.map(code => <option key={code} value={code} lang={code}>{NATIVE_LANGUAGE_NAMES[code]}</option>)}
+            </select>
             <ThemeToggle />
             <Button variant="outline" size="sm" onClick={newSession} disabled={running || phase !== 'ready'}><RotateCcw />{t.newChat}</Button>
           </div>
@@ -266,7 +302,7 @@ export function SmartCartApp() {
                     message={message}
                     onOption={send}
                     disabled={running}
-                    onRetry={index === chat.length - 1 && retryText ? () => send(retryText) : undefined}
+                    onRetry={index === chat.length - 1 ? retry : undefined}
                   />
                 ))}
                 {running && <AgentActivity steps={steps} />}
@@ -290,7 +326,7 @@ export function SmartCartApp() {
                           key={text}
                           type="button"
                           // The button text is English UI copy; reply in the language the customer has been using.
-                          onClick={() => void runAgent(text, undefined, conversationLanguage(chat) ?? undefined)}
+                          onClick={() => void runAgent(text, undefined, language)}
                           className="inline-flex shrink-0 items-center gap-2 rounded-full border border-border/80 bg-card px-4 py-2 text-sm font-semibold shadow-soft transition hover:-translate-y-px hover:border-primary/30 hover:text-primary"
                         >
                           <Icon className="size-4 text-primary" />{text}
@@ -313,11 +349,11 @@ export function SmartCartApp() {
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm font-semibold">{t.mobileCart}</span>
                     <span className="block truncate text-xs text-muted-foreground">
-                      {itemCount ? (cart?.basket ? `${count(itemCount, t.item, t.items)} · ${cart.basket.storeName}` : count(itemCount, t.item, t.items)) : t.emptyCartTitle}
+                      {itemCount ? (cart?.basket ? `${count(itemCount, t.item, t.items)} · ${localizedStore(t, cart.basket.storeName)}` : count(itemCount, t.item, t.items)) : t.emptyCartTitle}
                     </span>
                   </span>
                   <span className="text-sm font-semibold tabular-nums">
-                    {cart?.basket ? formatIls(cart.basket.totalPriceIls) : cart?.status === 'NEEDS_CALCULATION' ? <span className="text-xs text-gold-foreground">{t.pricesNeeded}</span> : null}
+                    {cart?.basket ? formatIls(cart.basket.totalPriceIls, t.lang) : cart?.status === 'NEEDS_CALCULATION' ? <span className="text-xs text-gold-foreground">{t.pricesNeeded}</span> : null}
                   </span>
                   <ChevronUp className="size-4 shrink-0 text-muted-foreground" />
                 </button>
@@ -336,7 +372,9 @@ export function SmartCartApp() {
           </main>
 
           <aside className="hidden w-[27rem] shrink-0 flex-col border-s border-border/60 bg-card/55 backdrop-blur-xl lg:flex xl:w-[31rem]" aria-label={t.cartTitle}>
-            <CartTabs cart={cart} busy={busy} onEdit={editCart} onAsk={askFromCart} />
+            <CheckoutSyncContext.Provider value={checkout}>
+              <CartTabs cart={cart} busy={busy} onEdit={editCart} onAsk={askFromCart} />
+            </CheckoutSyncContext.Provider>
           </aside>
         </div>
 
@@ -344,10 +382,12 @@ export function SmartCartApp() {
           <SheetContent className="lg:hidden">
             <SheetTitle className="sr-only">{t.cartTitle}</SheetTitle>
             <SheetDescription className="sr-only">{t.storesIntro}</SheetDescription>
-            <div className="flex min-h-0 flex-1 flex-col"><CartTabs cart={cart} busy={busy} onEdit={editCart} onAsk={askFromCart} /></div>
+            <CheckoutSyncContext.Provider value={checkout}>
+              <div className="flex min-h-0 flex-1 flex-col"><CartTabs cart={cart} busy={busy} onEdit={editCart} onAsk={askFromCart} /></div>
+            </CheckoutSyncContext.Provider>
           </SheetContent>
         </Sheet>
       </div>
-    </Direction.Provider>
+    </Direction.Provider></LocaleContext.Provider>
   );
 }

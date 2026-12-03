@@ -10,6 +10,18 @@ interface IndexDefinition {
 
 export const INDEX_DEFINITIONS: IndexDefinition[] = [
   {
+    collection: COLLECTIONS.toppingPolls,
+    key: { expiresAt: 1 },
+    options: { name: 'topping_poll_expiry_ttl', expireAfterSeconds: 0 },
+    purpose: 'Group topping links expire once their voting period ends.'
+  },
+  {
+    collection: COLLECTIONS.shoppingMemory,
+    key: { ownerId: 1, updatedAt: -1 },
+    options: { name: 'shopping_memory_owner_recent' },
+    purpose: 'Recent recipe choices, product choices and brand preferences for one shopper.'
+  },
+  {
     collection: COLLECTIONS.products,
     key: { retailer: 1, chainId: 1, subChainId: 1, storeId: 1, productCode: 1 },
     options: { name: 'offer_identity_unique', unique: true },

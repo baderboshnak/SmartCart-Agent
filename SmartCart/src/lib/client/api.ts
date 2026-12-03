@@ -1,10 +1,13 @@
 import type { AgentEvent } from '@/lib/agent/events';
 import type { Language } from '@/lib/i18n/language';
+import type { MealPhoto } from '@/lib/shared/meal-photo';
+import type { ChatAttachment } from '@/lib/shared/types';
+import type { ToppingPollView } from '@/lib/shared/topping-poll';
 import type { UiCartOperation } from '@/lib/shopping/cart-service';
 import type { CartView } from '@/lib/shopping/cart-view';
 import type { StoreSubstitute, SubstituteList } from '@/lib/shopping/substitutions';
 import type { SupplierProduct } from '@/lib/catalog/supplier-products';
-
+import type { DeliveryFee } from '@/lib/catalog/delivery-fees';
 import type { CheckoutStatus, LoginResult, ProductLink, StoreRetailer, TransferResult } from '@/lib/checkout/types';
 
 export type { AgentEvent, CartView, CheckoutStatus, LoginResult, ProductLink, StoreRetailer, TransferResult, UiCartOperation };
@@ -30,7 +33,9 @@ export interface ClientMessage {
   content: string;
   kind: 'text' | 'clarification' | 'error';
   options?: string[];
+  attachment?: ChatAttachment;
   via?: 'voice';
+  hasPhoto?: boolean;
   createdAt: string;
   steps?: ActivityStep[];
 }
@@ -61,13 +66,19 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-  transcribe: async (audio: Blob, context?: string): Promise<{ text: string }> => {
-    const response = await fetch(`/api/voice/transcribe${context ? `?${new URLSearchParams({ context })}` : ''}`, {
+  toppingPoll: (token: string, guestId: string, signal?: AbortSignal) =>
+    request<ToppingPollView>(`/api/group/${encodeURIComponent(token)}`, { headers: { 'x-smartcart-guest': guestId }, signal }),
+  voteForTopping: (token: string, guestId: string, choice: string) =>
+    request<ToppingPollView>(`/api/group/${encodeURIComponent(token)}`, { method: 'POST', body: JSON.stringify({ action: 'vote', guestId, choice }) }),
+  importToppingPoll: (token: string) =>
+    request<{ imported: true }>(`/api/group/${encodeURIComponent(token)}`, { method: 'POST', body: JSON.stringify({ action: 'import' }) }),
+  transcribe: async (audio: Blob, context: string, language: Language): Promise<{ text: string; searchText: string }> => {
+    const response = await fetch(`/api/voice/transcribe?${new URLSearchParams({ context, language })}`, {
       method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'Content-Type': audio.type || 'audio/webm' }, body: audio
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new ApiError(response.status, data?.error?.code ?? 'ERROR', data?.error?.message ?? `Request failed (${response.status}).`);
-    return data as { text: string };
+    return data as { text: string; searchText: string };
   },
   checkoutStatus: () => request<CheckoutStatus>('/api/checkout'),
   storeLogin: (body: { retailer: StoreRetailer; username?: string; password?: string; code?: string }) =>
@@ -91,6 +102,9 @@ export const api = {
     })}`),
   supplierProducts: (ids: string[]) =>
     request<{ products: Record<string, SupplierProduct> }>(`/api/catalog/products?${new URLSearchParams({ ids: ids.join(',') })}`),
+  deliveryFees: () => request<Record<StoreRetailer, DeliveryFee>>('/api/catalog/delivery'),
+  recordPurchase: (storeKey: string, revision: number) =>
+    request<{ saved: number }>('/api/cart/purchased', { method: 'POST', body: JSON.stringify({ storeKey, revision }) }),
   editCart: (expectedRevision: number, operation: UiCartOperation) =>
     request<{ cart: CartView; recalculationError: string | null }>('/api/cart', {
       method: 'PATCH',
@@ -99,12 +113,12 @@ export const api = {
 };
 
 /** POST a message and read the agent's Server-Sent Events stream. */
-export async function streamAgent(message: string, onEvent: (event: AgentEvent) => void, signal?: AbortSignal, via?: 'voice', language?: Language, voiceId?: string): Promise<void> {
+export async function streamAgent(message: string, onEvent: (event: AgentEvent) => void, signal?: AbortSignal, via?: 'voice', language?: Language, voiceId?: string, photo?: MealPhoto): Promise<void> {
   const response = await fetch('/api/agent', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-    body: JSON.stringify({ message, via, language, ...(via === 'voice' && voiceId ? { voiceId } : {}) }),
+    body: JSON.stringify({ message, via, language, photo, ...(via === 'voice' && voiceId ? { voiceId } : {}) }),
     signal
   });
   if (!response.ok || !response.body) {

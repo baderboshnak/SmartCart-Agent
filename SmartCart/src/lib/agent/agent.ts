@@ -5,8 +5,10 @@ import { countRecentRuns, createAgentRun, finishAgentRun } from '@/lib/db/agent-
 import { getOrCreateCart } from '@/lib/db/carts.repository';
 import { acquireRunLock, appendMessages, getSession, newId, releaseRunLock, updateSessionState } from '@/lib/db/sessions.repository';
 import { findStores } from '@/lib/db/stores.repository';
+import { listShoppingMemory } from '@/lib/db/shopping-memory.repository';
 import { AppError, errorMessage, RateLimitError, toPublicError, UnauthorizedError, ValidationError } from '@/lib/shared/errors';
-import type { AgentToolSummary, Cart, ChatMessage, ShoppingSession } from '@/lib/shared/types';
+import type { AgentToolSummary, Cart, ChatAttachment, ChatMessage, ShoppingContinuation, ShoppingSession } from '@/lib/shared/types';
+import type { MealPhoto } from '@/lib/shared/meal-photo';
 import { summarizeCalculationForAgent, toCartView } from '@/lib/shopping/cart-view';
 import { availableSplit, isCalculationFresh, shownBaskets } from '@/lib/shopping/optimizer';
 import { CartPipeline, type PipelineProgress } from '@/lib/shopping/pipeline';
@@ -15,11 +17,18 @@ import type { AgentModel, TokenUsage } from '@/lib/agent/gemini';
 import { runAgentLoop, type LoopLimits, type LoopOutcome } from '@/lib/agent/loop';
 import { buildSystemInstruction } from '@/lib/agent/prompts';
 import { answerProblems } from '@/lib/agent/answer-check';
+import { readShoppingChoice, type ShoppingChoiceReply } from '@/lib/agent/shopping-choices';
+import { keptCartMessage, readConfirmation } from '@/lib/agent/shopping-continuation';
+import { readSavingsAnswer, savingsCopy } from '@/lib/agent/savings-message';
 import { calculateAndSave, CART_TOOL_NAMES, createShoppingTools, type ShoppingToolContext } from '@/lib/agent/tools';
 import { storeDisplayName } from '@/lib/catalog/normalize';
 import { conversationLanguage, detectLanguage, LANGUAGE_NAMES, type Language } from '@/lib/i18n/language';
+import { localizedStore } from '@/lib/i18n/display';
+import { messages } from '@/lib/i18n/messages';
 import { formatQuantity } from '@/lib/shopping/cart-ops';
 import { formatDuration, type TerminalTrace } from '@/lib/server/terminal-trace';
+import { RECEIPT_REQUEST } from '@/lib/shopping/receipt-review';
+import { basketPromotionReport, basketPromotionsMessage, type PromotionLookup } from '@/lib/shopping/basket-promotions';
 
 export const MAX_MESSAGE_CHARS = 2000;
 const HISTORY_MESSAGES = 12;
@@ -31,12 +40,14 @@ export interface RunAgentOptions {
   db: Db;
   sessionId: string;
   message: string;
+  photo?: MealPhoto;
   model: AgentModel;
   matcher: { callModel: CallModel | null; model: string };
   emit: AgentEventSink;
   trace?: TerminalTrace;
   signal: AbortSignal;
   limits?: Partial<LoopLimits>;
+  promotionLookup?: PromotionLookup;
   now?: () => Date;
   /** The customer spoke this message. */
   via?: 'voice';
@@ -129,6 +140,23 @@ const SUMMARY_TEXT: Record<Language, SummaryText> = {
     split: (count, total) => `القائمة مقسّمة على ${count} متاجر بإجمالي ₪${total}.`,
     basket: (store, total, items, met, possible) => `${store}: ₪${total} — عدد الأصناف: ${items}، التفضيلات المحققة: ${met}/${possible}.`,
     snapshot: 'الأسعار مأخوذة من نسخة محفوظة من الكتالوج، وليست أسعار الدفع الحالية.'
+  },
+  ru: {
+    empty: 'Ваша корзина пуста. Что вы хотите купить?',
+    notDone: 'Не удалось добавить продукты в корзину. Попробуйте ещё раз или уточните запрос.',
+    resizeNotDone: 'Не удалось пересчитать план. Количество продуктов в корзине осталось прежним.',
+    notUnderstood: 'Не удалось понять запрос. Что вы хотите купить?',
+    failed: (_message, code) => code === 'RATE_LIMITED' ? 'Предыдущий запрос ещё выполняется. Попробуйте чуть позже.' : 'Не удалось завершить запрос. Попробуйте ещё раз.',
+    cancelled: 'Запрос отменён.',
+    stale: 'Корзина обновлена. Чтобы получить цены, попросите пересчитать её.',
+    notPriced: 'Проверенных цен для этой корзины пока нет.',
+    unverified: 'Не удалось проверить корзину по каталогу. Попробуйте ещё раз.',
+    noBasket: missing => `В одном магазине нет всех нужных продуктов${missing.length ? ` (не найдены: ${missing.join(', ')})` : ''}.`,
+    substitutions: 'Можно выбрать замену для отсутствующих продуктов.',
+    splitOffer: (count, total) => `Можно выбрать замену или разделить покупки между магазинами (${count}). Итого ₪${total}.`,
+    split: (count, total) => `Корзина разделена между магазинами (${count}). Итого ₪${total}.`,
+    basket: (store, total, items, met, possible) => `${store}: ₪${total}, позиции: ${items}, пожелания учтены: ${met}/${possible}.`,
+    snapshot: 'Цены указаны по последнему доступному каталогу.'
   }
 };
 
@@ -145,7 +173,7 @@ export function fallbackSummary(cart: Cart, language: Language = 'en', cartChang
     return [text.noBasket([...new Set(missing)]), offer ? text.splitOffer(offer.storeCount, offer.totalPriceIls) : text.substitutions].join(' ');
   }
   const describe = (basket: (typeof parts)[number]) => [
-    text.basket(storeName(basket.storeKey), basket.totalPriceIls, basket.items.length, basket.preferencesSatisfied, basket.preferencesPossible),
+    text.basket(localizedStore(messages[language], storeName(basket.storeKey)), basket.totalPriceIls, basket.items.length, basket.preferencesSatisfied, basket.preferencesPossible),
     ...basket.items.map(line => `• ${line.item}: ${line.products.map(product => `${product.packageCount} × ${product.productName}`).join(' + ')} — ₪${line.totalPriceIls}`)
   ];
   return [
@@ -185,14 +213,21 @@ function historyContents(messages: ChatMessage[]): Content[] {
 
 const normalizeReply = (reply: string) => reply.normalize('NFKC').trim().toLowerCase()
   .replace(/[.!?؟]+$/u, '').replace(/\s+/gu, ' ').trim();
-const AFFIRMATION = /^(?:yes(?:,? please)?|sure|okay|ok|go ahead|do it|you choose|כן(?:,? בבקשה)?|בסדר|אוקיי|תבחר(?:י)?|נعم|أجل|ايوه|أيوه|آه|تمام|اختار أنت)$/u;
-const REFUSAL = /^(?:no(?:,? thanks)?|לא(?:,? תודה)?|لا(?:،? شكرا)?)$/u;
+const AFFIRMATION = /^(?:yes(?:,? please)?|sure|okay|ok|go ahead|do it|you choose|כן(?:,? בבקשה)?|בסדר|אוקיי|תבחר(?:י)?|נعم|أجل|ايوه|أيوه|آه|تمام|اختار أنت|да(?:,? пожалуйста)?|хорошо|выбирай)$/u;
+const REFUSAL = /^(?:no(?:,? thanks)?|לא(?:,? תודה)?|لا(?:،? شكرا)?|нет(?:,? спасибо)?)$/u;
 
 /** Use the customer message that led to this question as evidence for an approval or option. */
-function clarifiedRequest(session: ShoppingSession, reply: string): ShoppingToolContext['clarifiedRequest'] {
+function clarifiedRequest(session: ShoppingSession, reply: string, choice: ShoppingChoiceReply | null, flow?: ShoppingContinuation): ShoppingToolContext['clarifiedRequest'] {
   const pending = session.pendingClarification;
   const answer = normalizeReply(reply);
   const confirmed = AFFIRMATION.test(answer);
+  if (pending?.shopping || pending?.confirmation) {
+    const sourceId = flow?.sourceMessageId ?? choice?.menu.sourceMessageId;
+    if (!sourceId) return;
+    const source = session.messages.find(message => message.role === 'user' && message.id === sourceId);
+    if (source) return { id: source.id, text: source.content, createdAt: source.createdAt, confirmed: true };
+    return;
+  }
   if (!pending || REFUSAL.test(answer) || (!confirmed && !pending.options.some(option => normalizeReply(option) === answer))) return;
   const question = session.messages.findLast(message => message.role === 'assistant' && message.kind === 'clarification' && message.content === pending.question);
   if (!question?.runId) return;
@@ -243,7 +278,8 @@ export async function runShoppingAgent(options: RunAgentOptions): Promise<RunAge
   try {
     const userMessage: ChatMessage = {
       id: newId('msg'), role: 'user', content: text, kind: 'text', runId, createdAt: startedAt,
-      ...(options.via ? { via: options.via } : {})
+      ...(options.via ? { via: options.via } : {}),
+      ...(options.photo ? { hasPhoto: true } : {})
     };
     await appendMessages(db, sessionId, [userMessage]);
     trace?.('agent.message.saved', { role: 'user' });
@@ -263,11 +299,32 @@ export async function runShoppingAgent(options: RunAgentOptions): Promise<RunAge
       trace,
       onProgress: progress => progressTarget?.(progress)
     });
-    const pendingClarification = session.pendingClarification;
-    const previousRequest = clarifiedRequest(session, text);
+    const receiptPhoto = Boolean(options.photo && (RECEIPT_REQUEST.test(text) || session.pendingClarification?.receiptReview));
+    const pendingClarification = options.photo && !receiptPhoto ? null : session.pendingClarification;
+    const answer = normalizeReply(text);
+    const yes = AFFIRMATION.test(answer);
+    const no = REFUSAL.test(answer);
+    const savingsAnswer = pendingClarification?.savings ? readSavingsAnswer(answer, language, yes, no) : null;
+    const confirmation = readConfirmation(pendingClarification, answer, yes, no);
+    const shoppingChoice = typeof confirmation === 'object' && confirmation.selected ? confirmation.selected
+      : pendingClarification?.shopping ? readShoppingChoice(pendingClarification.shopping, answer, yes, no) : null;
+    const flow = typeof confirmation === 'object' ? confirmation : shoppingChoice ? pendingClarification?.continuation : undefined;
+    const previousRequest = clarifiedRequest(session, text, shoppingChoice, flow);
+    const ownerId = session.checkoutOwnerId ?? session._id;
+    const memory = await listShoppingMemory(db, ownerId);
     const toolContext: ShoppingToolContext = {
       db,
       sessionId,
+      ownerId,
+      language,
+      memory,
+      hasPhoto: Boolean(options.photo),
+      receiptReview: pendingClarification?.receiptReview,
+      promotionLookup: options.promotionLookup,
+      productIdentification: pendingClarification?.productIdentification,
+      shoppingChoice: previousRequest ? shoppingChoice ?? undefined : undefined,
+      continuation: previousRequest ? flow : undefined,
+      savingsApproval: savingsAnswer === 'apply' ? pendingClarification?.savings : undefined,
       userMessage: { id: userMessage.id, text },
       hasPendingClarification: Boolean(pendingClarification),
       clarifiedRequest: previousRequest,
@@ -277,21 +334,31 @@ export async function runShoppingAgent(options: RunAgentOptions): Promise<RunAge
       onCartSaved: cart => emit({ type: 'cart.updated', runId, cart: toCartView(cart) }),
       coveredQuotes: []
     };
-    const tools = createShoppingTools(toolContext);
+    const allTools = createShoppingTools(toolContext);
+    const tools = options.photo ? allTools.filter(tool => tool.name === (receiptPhoto ? 'reviewReceipt' : 'offerPhotoMeal')) : allTools;
     const stores = await findStores(db);
     const today = startedAt.toISOString().slice(0, 10);
     trace?.('agent.context.ready', { stores: stores.length, messages: session.messages.length, pendingClarification: Boolean(pendingClarification), language });
 
     const loopStarted = Date.now();
-    const outcome = await runAgentLoop({
+    const repeatQuestion = pendingClarification?.confirmation && !confirmation && (yes || /^[1-9]$/u.test(answer)) ? pendingClarification : null;
+    const simpleReply: LoopOutcome | null = confirmation === 'keep' || savingsAnswer === 'keep' || repeatQuestion ? {
+      status: repeatQuestion ? 'clarification' : 'completed', text: repeatQuestion?.question ?? (savingsAnswer === 'keep' ? savingsCopy[language].kept : keptCartMessage(language)),
+      clarification: repeatQuestion, modelTurns: 0, modelMs: 0, toolCalls: [], usage, error: null, contents: [], malformedReplies: 0
+    } : null;
+    const outcome = simpleReply ?? await runAgentLoop({
       model: options.model,
       tools,
       signal,
       limits: options.limits,
       trace,
-      contents: [...historyContents(session.messages), { role: 'user', parts: [{ text }] }],
+      contents: [...historyContents(session.messages), { role: 'user', parts: [{ text }, ...(options.photo ? [{ inlineData: options.photo }] : [])] }],
       systemInstruction: async () => buildSystemInstruction({
-        cart: await getOrCreateCart(db, sessionId), stores, today, pendingClarification, clarifiedRequest: previousRequest?.text, language
+        cart: await getOrCreateCart(db, sessionId), stores, today, pendingClarification, clarifiedRequest: previousRequest?.text, language,
+        memory, shoppingChoice: previousRequest ? shoppingChoice ?? undefined : undefined, choiceApplied: toolContext.choiceApplied,
+        continuation: previousRequest ? flow : undefined, savingsApproved: savingsAnswer === 'apply', hasPhoto: Boolean(options.photo),
+        receiptPhoto, receiptReview: pendingClarification?.receiptReview,
+        productIdentification: pendingClarification?.productIdentification
       }),
       hooks: {
         toolStarted: (callId, tool) => emit({ type: 'tool.started', runId, callId, tool: tool.name, label: tool.label }),
@@ -313,8 +380,11 @@ export async function runShoppingAgent(options: RunAgentOptions): Promise<RunAge
     let content = outcome.text;
     let kind: ChatMessage['kind'] = 'text';
     let messageOptions: string[] | undefined;
-    const cartChanged = toolSummaries.some(summary => summary.status === 'ok' && CART_TOOL_NAMES.has(summary.name));
-    const additions = toolSummaries.filter(summary => summary.name === 'addItems' || summary.name === 'addRecipe');
+    let cart = await getOrCreateCart(db, sessionId);
+    const cartChanged = cart.revision !== initialCart.revision &&
+      toolSummaries.some(summary => summary.status === 'ok' && CART_TOOL_NAMES.has(summary.name));
+    const additions = toolSummaries.filter(summary => summary.name === 'addItems' || summary.name === 'addRecipe' ||
+      summary.name === 'addMealMenu' || summary.name === 'addTravelBreakfast' || summary.name === 'setMoveInBasket');
     const additionsFailed = additions.length > 0 && additions.every(summary => summary.status === 'error');
     const resizeFailed = toolSummaries.some(summary => summary.name === 'resizeShoppingPlan' && summary.status === 'error');
     if (outcome.status === 'clarification' && outcome.clarification) {
@@ -322,12 +392,13 @@ export async function runShoppingAgent(options: RunAgentOptions): Promise<RunAge
       content = outcome.clarification.question;
       messageOptions = outcome.clarification.options;
       emit({ type: 'clarification.required', runId, question: content, options: messageOptions });
+    } else if (outcome.verifiedAnswer) {
+      // The tool rendered the exact prices and package sizes from its verified calculations.
     } else if (!cartChanged && (resizeFailed || additionsFailed)) {
       trace?.(resizeFailed ? 'agent.finalAnswer.planResizeFailed' : 'agent.finalAnswer.cartAddFailed');
       content = resizeFailed ? SUMMARY_TEXT[language].resizeNotDone : SUMMARY_TEXT[language].notDone;
     } else {
       // Automatically verify prices after a cart edit. Read-only turns can use saved prices.
-      let cart = await getOrCreateCart(db, sessionId);
       const needsCalculation = cartChanged && cart.items.length > 0 && !isCalculationFresh(cart);
       trace?.('cart.finalization.checked', { items: cart.items.length, needsCalculation });
       if (needsCalculation) {
@@ -356,7 +427,7 @@ export async function runShoppingAgent(options: RunAgentOptions): Promise<RunAge
           trace?.detail('the final cart check failed', error, 'warn');
           emit({ type: 'tool.completed', runId, callId, tool: 'optimizeBasket', status: 'error', summary: errorMessage(error).slice(0, 200), durationMs: Date.now() - started });
           toolSummaries.push({ name: 'optimizeBasket', status: 'error', durationMs: Date.now() - started, summary: errorMessage(error).slice(0, 200) });
-          content = `${content ? `${content}\n\n` : ''}I could not finish verifying the cart: ${toPublicError(error).message}`;
+          content = `${content ? `${content}\n\n` : ''}${SUMMARY_TEXT[language].unverified}`;
         } finally {
           toolContext.setProgressTarget(null);
         }
@@ -388,14 +459,34 @@ export async function runShoppingAgent(options: RunAgentOptions): Promise<RunAge
       }
     }
 
+    if (kind === 'text' && !outcome.verifiedAnswer && cartChanged && options.promotionLookup &&
+        isCalculationFresh(cart) && shownBaskets(cart).parts.length && !signal.aborted) {
+      const callId = newId('promo');
+      const started = Date.now();
+      const tool = 'compareBasketPromotions';
+      emit({ type: 'tool.started', runId, callId, tool, label: 'Checking quantity offers' });
+      const report = await basketPromotionReport(db, cart, options.promotionLookup, signal).catch(() => null);
+      const status = report?.reports.some(Boolean) ? 'ok' : 'error';
+      const summary = status === 'ok' ? 'Checked quantity offers' : 'Published quantity offers were unavailable';
+      const durationMs = Date.now() - started;
+      toolSummaries.push({ name: tool, status, durationMs, summary });
+      emit({ type: 'tool.completed', runId, callId, tool, status, durationMs, summary });
+      const promotionText = report && basketPromotionsMessage(report, language, true);
+      if (promotionText) content = `${content}\n\n${promotionText}`;
+    }
+
+    const candidates = outcome.clarification?.productIdentification?.candidates;
+    const attachment: ChatAttachment | undefined = candidates?.length
+      ? { type: 'productPhotos', candidates } : outcome.attachment;
     const assistant: ChatMessage = {
-      id: newId('msg'), role: 'assistant', content: content.slice(0, 6000), kind, runId, createdAt: now(),
-      ...(messageOptions?.length ? { options: messageOptions } : {})
+      id: newId('msg'), role: 'assistant', content: content.slice(0, outcome.verifiedAnswer || outcome.clarification?.savings ? 20_000 : 6000), kind, runId, createdAt: now(),
+      ...(messageOptions?.length ? { options: messageOptions } : {}), ...(attachment ? { attachment } : {})
     };
     await appendMessages(db, sessionId, [assistant]);
     trace?.('agent.message.saved', { role: 'assistant', kind });
-    const nextClarification = kind === 'clarification' ? { question: assistant.content, options: messageOptions ?? [] }
-      : previousRequest && !cartChanged && additionsFailed ? pendingClarification : null;
+    const nextClarification = kind === 'clarification' ? { ...outcome.clarification, question: assistant.content, options: messageOptions ?? [] }
+      : (savingsAnswer === 'apply' && !cartChanged && !outcome.verifiedAnswer) ||
+        (previousRequest && ((!cartChanged && additionsFailed) || (shoppingChoice && !toolContext.choiceApplied))) ? pendingClarification : null;
     await updateSessionState(db, sessionId, {
       pendingClarification: nextClarification,
       intent: nextClarification ? 'CLARIFICATION' : 'SHOPPING'
@@ -409,7 +500,8 @@ export async function runShoppingAgent(options: RunAgentOptions): Promise<RunAge
     });
     trace?.('agent.run.saved', { modelTurns, toolCalls: toolSummaries.length, matcherModelCalls: pipeline.modelCalls });
     trace?.('agent.timing', timingSummary(finishedAt.getTime() - startedAt.getTime(), geminiMs, modelTurns, toolSummaries));
-    emit({ type: 'agent.completed', runId, message: { id: assistant.id, content: assistant.content, kind, ...(assistant.options ? { options: assistant.options } : {}) } });
+    emit({ type: 'agent.completed', runId, message: { id: assistant.id, content: assistant.content, kind,
+      ...(assistant.options ? { options: assistant.options } : {}), ...(attachment ? { attachment } : {}) } });
     return { runId, status: outcome.status, message: assistant };
   } catch (error) {
     const publicError = toPublicError(error);

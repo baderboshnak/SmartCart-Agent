@@ -137,8 +137,10 @@ export async function completeRamiLevyLogin(page: Page, code: string): Promise<v
  */
 export async function transferToRamiLevy(page: Page, lines: TransferLine[], fallbackStore: number): Promise<TransferLineResult[]> {
   await waitForSite(page);
-  await page.waitForTimeout(1_500);
-  if (!(await isLoggedIn(page))) throw new StoreError('Log in to Rami Levy first.', 'STORE_NOT_LOGGED_IN');
+  const restored = await page.waitForFunction(() => Boolean((window as unknown as {
+    $nuxt?: { $store?: { getters: Record<string, unknown> } }
+  }).$nuxt?.$store?.getters['authuser/loggedInUser']), null, { timeout: 10_000 }).then(() => true, () => false);
+  if (!restored) throw new StoreError('Log in to Rami Levy first.', 'STORE_NOT_LOGGED_IN');
 
   const wanted: Record<string, number> = Object.create(null);
   for (const line of lines) {
@@ -199,7 +201,8 @@ export async function transferToRamiLevy(page: Page, lines: TransferLine[], fall
     const detail = saved
       ? `Rami Levy saved ${quantity} of ${expected} requested packages.`
       : 'Rami Levy has not confirmed the quantity in your account cart.';
-    return { ...line, url, status: submitted.get(id) === expected ? 'SENT_UNCONFIRMED' : 'FAILED', detail };
+    return { ...line, url, status: submitted.get(id) === expected ? 'SENT_UNCONFIRMED' : 'FAILED', detail,
+      ...(saved ? { savedQuantity: quantity } : {}) };
   });
 }
 

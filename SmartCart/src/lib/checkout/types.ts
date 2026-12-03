@@ -22,19 +22,23 @@ export interface TransferLine {
 }
 
 /** A basket product on the store's own website, for customers who add products themselves. */
-export interface ProductLink extends TransferLine {
+export interface ProductLink extends Omit<TransferLine, 'productCode'> {
+  productCode: string | null;
   /** Product page when the store sells it online; otherwise a search on the store's site. */
   url: string;
   availableOnline: boolean;
   /** The store's own product code, when known (Shufersal "P_…", Rami Levy item id). */
   onlineCode: string | null;
+  lookupFailed?: boolean;
 }
 
 export type TransferLineStatus = 'ADDED' | 'SENT_UNCONFIRMED' | 'NOT_FOUND_ONLINE' | 'FAILED';
 
-export interface TransferLineResult extends TransferLine {
+export interface TransferLineResult extends Omit<TransferLine, 'productCode'> {
+  productCode: string | null;
   status: TransferLineStatus;
   detail: string | null;
+  savedQuantity?: number;
   url: string;
 }
 

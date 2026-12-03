@@ -9,10 +9,10 @@ import { Input } from '@/components/ui/input';
 import { api, type CartEditHandler, type SubstituteList, type UiCartOperation } from '@/lib/client/api';
 import { count, fill, formatIls } from '@/lib/client/format';
 import { useSupplierProducts } from '@/lib/client/use-supplier-products';
-import { messages } from '@/lib/i18n/messages';
+import { MixedText } from '@/components/ui/mixed-text';
+import { localizedError, localizedStore, useMessages } from '@/lib/i18n/locale';
 import { cn } from '@/lib/utils';
 
-const t = messages.en;
 
 // ---------------------------------------------------------------------------------------------
 // Voice search: a short recording that the server transcribes with Gemini, told that customers
@@ -31,7 +31,8 @@ function recordingType(): string | undefined {
   return ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'].find(type => MediaRecorder.isTypeSupported(type));
 }
 
-function useDictation(onText: (text: string) => void, context: string) {
+function useDictation(onText: (text: string, searchText: string) => void, context: string) {
+  const t = useMessages();
   const [state, setState] = useState<DictationState>('idle');
   const [error, setError] = useState<string | null>(null);
   const [supported, setSupported] = useState(false);
@@ -89,11 +90,11 @@ function useDictation(onText: (text: string) => void, context: string) {
       }
       setState('transcribing');
       try {
-        const { text } = await api.transcribe(audio, contextRef.current);
-        if (text.trim()) onTextRef.current(text.trim());
+        const { text, searchText } = await api.transcribe(audio, contextRef.current, t.lang);
+        if (text.trim()) onTextRef.current(text.trim(), searchText.trim());
         else setError(t.substituteHeardNothing);
       } catch (failure) {
-        setError(failure instanceof Error ? failure.message : t.substituteVoiceFailed);
+        setError(localizedError(t, failure, t.substituteVoiceFailed));
       } finally {
         setState('idle');
       }
@@ -136,6 +137,7 @@ export function SubstitutePicker({ target, revision, busy, onEdit, onSaved, onAs
   /** Offer "continue without this item". */
   allowSkip?: boolean;
 }) {
+  const t = useMessages();
   const radioName = useId();
   const [storeChoice, setStoreChoice] = useState(initialStoreKey);
   const [draft, setDraft] = useState('');
@@ -146,7 +148,7 @@ export function SubstitutePicker({ target, revision, busy, onEdit, onSaved, onAs
   const [selected, setSelected] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
-  const dictation = useDictation(text => { setDraft(text); setQuery(text); }, target.originalProduct ?? target.product);
+  const dictation = useDictation((text, searchText) => { setDraft(text); setQuery(searchText || text); }, target.originalProduct ?? target.product);
 
   useEffect(() => {
     let active = true;
@@ -188,7 +190,7 @@ export function SubstitutePicker({ target, revision, busy, onEdit, onSaved, onAs
             <span className="text-muted-foreground">{t.substituteStore}</span>
             <select value={result.storeKey} disabled={working} onChange={event => setStoreChoice(event.target.value)}
               className="min-w-0 flex-1 rounded-xl border border-border bg-card px-3 py-2">
-              {result.stores.map(store => <option key={store.storeKey} value={store.storeKey}>{store.storeName}</option>)}
+              {result.stores.map(store => <option key={store.storeKey} value={store.storeKey}>{localizedStore(t, store.storeName)}</option>)}
             </select>
           </label>
         )}
@@ -226,7 +228,7 @@ export function SubstitutePicker({ target, revision, busy, onEdit, onSaved, onAs
           <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />{t.substitutesLoading}</p>
         )}
         {!loading && !loadFailed && options.length === 0 && (
-          <p className="text-sm text-muted-foreground">{query ? fill(t.substituteNothingFound, { query }) : t.noSubstitutes}</p>
+          <p className="text-sm text-muted-foreground">{query ? fill(t.substituteNothingFound, { query: draft || query }) : t.noSubstitutes}</p>
         )}
         {!loading && options.length > 0 && (
           <fieldset className="grid gap-2 sm:grid-cols-2">
@@ -234,6 +236,9 @@ export function SubstitutePicker({ target, revision, busy, onEdit, onSaved, onAs
             {options.map(option => {
               const info = supplier[option.id];
               const name = info?.name ?? option.name;
+              const unavailable = info?.offer?.stock === 'outOfStock';
+              const onlinePrice = info?.offer?.priceIls;
+              const total = onlinePrice == null ? option.totalPriceIls : Math.round(onlinePrice * 100) * option.packageCount / 100;
               return (
                 <label key={option.id} className={cn(
                   'flex min-w-0 items-start gap-3 rounded-2xl border bg-card p-2.5 focus-within:ring-2 focus-within:ring-ring/40',
@@ -241,12 +246,14 @@ export function SubstitutePicker({ target, revision, busy, onEdit, onSaved, onAs
                   selected === option.id ? 'border-primary bg-accent/50' : !option.current && 'border-border hover:border-primary/40'
                 )}>
                   <input type="radio" name={radioName} className="sr-only" checked={selected === option.id}
-                    disabled={working || option.current} onChange={() => setSelected(option.id)} />
+                    disabled={working || option.current || unavailable} onChange={() => setSelected(option.id)} />
                   <ProductPhoto productId={option.id} name={name} src={info?.imageUrl} className="size-16" />
                   <span className="min-w-0 flex-1">
-                    <bdi className="line-clamp-2 text-sm font-semibold">{name}</bdi>
+                    <bdi className="line-clamp-2 text-sm font-semibold"><MixedText text={name} /></bdi>
                     <span className="mt-1 block text-xs text-muted-foreground">{count(option.packageCount, 'package', 'packages')} × {option.packageLabel}</span>
-                    <span className="mt-0.5 block text-sm font-semibold tabular-nums">{formatIls(option.totalPriceIls)}</span>
+                    <span className="mt-0.5 block text-sm font-semibold tabular-nums">{formatIls(total, t.lang)}</span>
+                    <span className="block text-[0.7rem] text-muted-foreground">{onlinePrice == null ? t.catalogPrice : t.onlinePrice}</span>
+                    {unavailable && <span className="mt-1 block text-xs font-medium text-gold-foreground">{t.onlineOutOfStock}</span>}
                     {option.current && <span className="mt-1 inline-block rounded-full bg-muted px-2 py-0.5 text-[0.7rem] font-semibold">{t.substituteCurrent}</span>}
                     {option.unmetRequirements.length > 0 && (
                       <span className="mt-1 flex items-start gap-1 text-[0.7rem] text-gold-foreground">
@@ -288,7 +295,7 @@ export function SubstitutePicker({ target, revision, busy, onEdit, onSaved, onAs
           {allowSkip && (
             <Button variant="ghost" disabled={working} onClick={() => void apply({ op: 'remove_item', itemId: target.itemId })}>{t.skipMissingProduct}</Button>
           )}
-          <Button disabled={!selected || working} onClick={() => selected && void apply({ op: 'replace_catalog_product', itemId: target.itemId, productId: selected })}>
+          <Button disabled={!selected || working || supplier[selected]?.offer?.stock === 'outOfStock'} onClick={() => selected && void apply({ op: 'replace_catalog_product', itemId: target.itemId, productId: selected })}>
             {saving && <Loader2 className="animate-spin" />}{t.confirmSubstitute}
           </Button>
         </div>
@@ -306,6 +313,7 @@ export function SubstituteDialog({ open, onOpenChange, trigger, title, descripti
   description: React.ReactNode;
   children: React.ReactNode;
 }) {
+  const t = useMessages();
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>
@@ -335,6 +343,7 @@ export function ItemSubstitutes({ target, revision, busy, onEdit, onAsk, storeKe
   onAsk?: (text: string) => void;
   storeKey?: string;
 }) {
+  const t = useMessages();
   const [open, setOpen] = useState(false);
   return (
     <SubstituteDialog

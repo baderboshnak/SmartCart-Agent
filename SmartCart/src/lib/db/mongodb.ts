@@ -4,9 +4,11 @@ import { DatabaseUnavailableError, errorMessage } from '@/lib/shared/errors';
 import type { AgentRunDocument, Cart, ShoppingSession, StoreDocument } from '@/lib/shared/types';
 import type { MatchCacheDocument } from '@/lib/db/match-cache.repository';
 import type { StoreSessionDocument } from '@/lib/db/store-sessions.repository';
+import type { ShoppingMemoryDocument } from '@/lib/db/shopping-memory.repository';
 import type { SupplierProductDocument } from '@/lib/catalog/supplier-products';
 import type { SupplierSearchDocument } from '@/lib/catalog/supplier-search';
 import type { ProductDocument } from '@/lib/catalog/normalize';
+import type { ToppingPollDocument } from '@/lib/db/topping-polls.repository';
 
 export const COLLECTIONS = {
   products: 'products',
@@ -17,7 +19,9 @@ export const COLLECTIONS = {
   matchCache: 'match_cache',
   storeSessions: 'store_sessions',
   supplierProducts: 'supplier_products',
-  supplierSearches: 'supplier_searches'
+  supplierSearches: 'supplier_searches',
+  shoppingMemory: 'shopping_memory',
+  toppingPolls: 'topping_polls'
 } as const;
 
 interface MongoCache {
@@ -95,7 +99,9 @@ export const collections = {
   matchCache: (db: Db): Collection<MatchCacheDocument> => db.collection<MatchCacheDocument>(COLLECTIONS.matchCache),
   storeSessions: (db: Db): Collection<StoreSessionDocument> => db.collection<StoreSessionDocument>(COLLECTIONS.storeSessions),
   supplierProducts: (db: Db): Collection<SupplierProductDocument> => db.collection<SupplierProductDocument>(COLLECTIONS.supplierProducts),
-  supplierSearches: (db: Db): Collection<SupplierSearchDocument> => db.collection<SupplierSearchDocument>(COLLECTIONS.supplierSearches)
+  supplierSearches: (db: Db): Collection<SupplierSearchDocument> => db.collection<SupplierSearchDocument>(COLLECTIONS.supplierSearches),
+  shoppingMemory: (db: Db): Collection<ShoppingMemoryDocument> => db.collection<ShoppingMemoryDocument>(COLLECTIONS.shoppingMemory),
+  toppingPolls: (db: Db): Collection<ToppingPollDocument> => db.collection<ToppingPollDocument>(COLLECTIONS.toppingPolls)
 };
 
 export type AnyDocument = Document;

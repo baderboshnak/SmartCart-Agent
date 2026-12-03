@@ -1,5 +1,5 @@
 import { ArrowUpRight, BadgeCheck, Cake, CheckCircle2, Keyboard, Languages, MessageSquareText, Mic, Pizza, ScanSearch, ShoppingBasket, Sparkles } from 'lucide-react';
-import { messages } from '@/lib/i18n/messages';
+import { useMessages } from '@/lib/i18n/locale';
 import { cn } from '@/lib/utils';
 
 const SUGGESTION_STYLES = [
@@ -21,7 +21,7 @@ const TILES = [
 const sectionTitle = 'text-xs font-semibold tracking-[0.16em] text-muted-foreground uppercase';
 
 export function Welcome({ onPick, onVoice, disabled }: { onPick: (text: string) => void; onVoice?: () => void; disabled?: boolean }) {
-  const t = messages.en;
+  const t = useMessages();
   return (
     <div className="flex flex-col gap-10 pb-4">
       <section className="relative overflow-hidden rounded-[2rem] bg-linear-to-br from-hero-1 to-hero-2 px-5 py-8 text-center text-hero-foreground shadow-glow sm:px-12 sm:py-14 animate-in fade-in slide-in-from-bottom-2 duration-500">

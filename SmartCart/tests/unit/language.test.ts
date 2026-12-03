@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { fallbackSummary } from '@/lib/agent/agent';
 import { buildSystemInstruction } from '@/lib/agent/prompts';
-import { conversationLanguage, detectLanguage, LANGUAGES, parseLanguage } from '@/lib/i18n/language';
+import { conversationLanguage, detectLanguage, LANGUAGES, parseLanguage, resolveSpokenLanguage } from '@/lib/i18n/language';
+import { messages } from '@/lib/i18n/messages';
+import { validateDirectItems } from '@/lib/shopping/request-items';
 import type { Cart } from '@/lib/shared/types';
 import { cartItem } from '../helpers/fixtures';
 
@@ -18,6 +20,7 @@ describe('the customer\'s language comes from their words', () => {
     assert.equal(detectLanguage('I want 2 liters of 3% milk, preferably Tnuva'), 'en');
     assert.equal(detectLanguage('add קוטג׳ please'), 'en');
     assert.equal(detectLanguage('بدي 2 لتر حليب 3% من Tnuva'), 'ar');
+    assert.equal(detectLanguage('Хочу два литра молока Tnuva'), 'ru');
     assert.equal(detectLanguage('שָׁלוֹם'), 'he', 'vowel points stay part of the word');
   });
 
@@ -44,14 +47,21 @@ describe('the customer\'s language comes from their words', () => {
     assert.equal(parseLanguage('he-IL'), 'he');
     assert.equal(parseLanguage('ar'), 'ar');
     assert.equal(parseLanguage('English'), 'en');
+    assert.equal(parseLanguage('ru-RU'), 'ru');
     for (const value of ['French', 'heb', '', 42, null, undefined]) assert.equal(parseLanguage(value), null, String(value));
+  });
+
+  test('spoken language follows the current transcript ahead of the model tool argument', () => {
+    assert.equal(resolveSpokenLanguage('רוטב עגבניות לبيتزا', 'he-IL', 'tomato sauce for pizza', 'English'), 'he');
+    assert.equal(resolveSpokenLanguage('بدي صلصة بيتزا', '', 'רוטב לפיצה', 'Hebrew'), 'ar');
+    assert.equal(resolveSpokenLanguage('2%', 'ru-RU', 'dva', 'English'), 'ru');
   });
 });
 
 describe('the agent replies in the customer\'s language', () => {
   test('the system instruction names the reply language after the cart data', () => {
     const instruction = buildSystemInstruction({ cart: emptyCart(), stores: [], today: '2026-11-25', pendingClarification: null, language: 'he' });
-    assert.match(instruction, /# Reply language: Hebrew\nThe customer is writing in Hebrew\. Write your whole reply in Hebrew/u);
+    assert.match(instruction, /# Reply language: Hebrew\nWrite your own sentences, questions, retailer names and option labels in Hebrew/u);
     assert.ok(instruction.indexOf('# Reply language') > instruction.indexOf('# Current cart'), 'not buried before the large cart JSON');
     assert.doesNotMatch(instruction, /English by default/u);
     assert.match(buildSystemInstruction({ cart: emptyCart(), stores: [], today: '2026-11-25', pendingClarification: null, language: 'ar' }), /# Reply language: Arabic\n/u);
@@ -66,4 +76,25 @@ describe('the agent replies in the customer\'s language', () => {
     assert.equal(fallbackSummary(emptyCart()), 'Your cart is empty. Tell me what you would like to buy.', 'English stays the default');
     assert.equal(fallbackSummary(emptyCart(), 'he'), 'העגלה שלך ריקה. ספרו לי מה תרצו לקנות.');
   });
+});
+
+test('Russian shopping quantities and qualifiers can be validated against the original words', () => {
+  const requestText = 'два литра молока 3%';
+  const [item] = validateDirectItems({ requestText, items: [{
+    sourceText: requestText, product: 'молока', coreSearchTerm: 'חלב', quantity: { amount: 2, unit: 'l' },
+    constraintEvidence: [{ sourceText: '3%', type: 'REQUIREMENT', kind: 'OTHER' }]
+  }] }, `Хочу ${requestText}`);
+  assert.deepEqual(item?.quantity, { amount: 2, unit: 'l' });
+  assert.deepEqual(item?.requirements, ['3%']);
+});
+
+test('all four interface languages cover the same strings and placeholders', () => {
+  const shape = (value: unknown, prefix = ''): string[] => typeof value === 'string' ?
+    [`${prefix} ${(value.match(/\{\w+\}/gu) ?? []).sort().join(',')}`] :
+    Object.entries(value as object).flatMap(([key, next]) => shape(next, `${prefix}.${key}`));
+  for (const lang of LANGUAGES) {
+    assert.equal(messages[lang].lang, lang);
+    assert.equal(messages[lang].dir, lang === 'he' || lang === 'ar' ? 'rtl' : 'ltr');
+    assert.deepEqual(shape(messages[lang]).sort(), shape(messages.en).sort());
+  }
 });

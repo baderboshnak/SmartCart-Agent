@@ -183,7 +183,7 @@ export class CartPipeline {
     return options;
   }
 
-  async calculate(cart: Cart): Promise<CartCalculation> {
+  async calculate(cart: Cart, smallestPackItemId?: string): Promise<CartCalculation> {
     const { db, signal, trace } = this.deps;
     const started = Date.now();
     if (!cart.items.length) throw new ValidationError('The cart has no items to calculate.');
@@ -200,6 +200,17 @@ export class CartPipeline {
       const { search, match } = outcomes[index]!;
       this.progress({ stage: 'price', itemId: item.id, message: `Working out packages and prices for ${item.product}` });
       const options = this.price(item.id, match, plan.items[index]!, contexts[index]!);
+      if (item.id === smallestPackItemId) {
+        for (const store of options.stores) {
+          const eligible = store.options.filter(option => option.status === 'CALCULATED_FIXED_PACKAGES' &&
+            option.packageCount === 1 && option.quantityToPurchase?.normalizedUnit === 'g');
+          const smallest = Math.min(...eligible.map(option => option.quantityToPurchase!.normalizedAmount));
+          store.options = eligible.filter(option => option.quantityToPurchase!.normalizedAmount === smallest);
+          store.bestFixedPackage = store.options[0] ?? null;
+          store.bestWeightedEstimate = null;
+        }
+        options.optionCount = options.stores.reduce((total, store) => total + store.options.length, 0);
+      }
       files.push(options);
       diagnostics.push({
         itemId: item.id,

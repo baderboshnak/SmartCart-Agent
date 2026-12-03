@@ -4,11 +4,11 @@ import { useEffect, useState } from 'react';
 import { Moon, Sun } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { applyTheme, currentTheme, type Theme } from '@/lib/client/theme';
-import { messages } from '@/lib/i18n/messages';
+import { useMessages } from '@/lib/i18n/locale';
 
 /** Light/dark switch. Until the browser reports the theme, it renders a neutral icon. */
 export function ThemeToggle() {
-  const t = messages.en;
+  const t = useMessages();
   const [theme, setTheme] = useState<Theme | null>(null);
   useEffect(() => { setTheme(currentTheme()); }, []);
   const label = theme === 'dark' ? t.themeToLight : t.themeToDark;

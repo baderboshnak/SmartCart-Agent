@@ -4,11 +4,10 @@ import { useState } from 'react';
 import { SubstituteDialog, SubstitutePicker } from '@/components/cart/substitute-picker';
 import { Button } from '@/components/ui/button';
 import type { CartEditHandler, CartView } from '@/lib/client/api';
-import { messages } from '@/lib/i18n/messages';
+import { useMessages } from '@/lib/i18n/locale';
 
 type MissingItem = CartView['stores'][number]['missingItems'][number];
 type ResolvableItem = MissingItem & { itemId: string };
-const t = messages.en;
 
 /** Finish a basket at one store: pick a substitute (or skip) for each product the store lacks. */
 export function StoreSubstitutes({ storeKey, items, cartItems, revision, busy, onEdit, onAsk, defaultOpen = false }: {
@@ -21,6 +20,7 @@ export function StoreSubstitutes({ storeKey, items, cartItems, revision, busy, o
   onAsk?: (text: string) => void;
   defaultOpen?: boolean;
 }) {
+  const t = useMessages();
   const available = items.filter((item): item is ResolvableItem => Boolean(item.itemId));
   const [open, setOpen] = useState(defaultOpen);
   const [activeId, setActiveId] = useState<string | null>(null);

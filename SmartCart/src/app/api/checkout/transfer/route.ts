@@ -25,7 +25,7 @@ export async function POST(request: Request): Promise<Response> {
     const { expectedRevision, storeKey } = TransferSchema.parse(await readJson(request));
     const cart = await getOrCreateCart(db, session._id);
     if (cart.revision !== expectedRevision) throw new ConflictError();
-    return json({ transfer: await transferBasket(db, session._id, cart, storeKey) });
+    return json({ transfer: await transferBasket(db, session._id, cart, storeKey, session.checkoutOwnerId ?? session._id) });
   } catch (error) {
     return errorResponse(error);
   }

@@ -2,29 +2,31 @@ import { CONTAINER_UNITS, containerType, normalizeAmount, parseUnit } from './sm
 
 // Verify that an extracted plan accounts for the original wording before it
 // can reach search or matching. The semantic audit complements these guards.
-const LEAD_IN = /^(?:i|d|want|need|would|like|please|add|buy|get|me|find|can|could|you|to|some|my|a|shopping|list|for|here|is|s|אני|צריך|צריכה|רוצה|בבקשה|לקנות|תוסיף|תוסיפי|אשמח|קנה|קני|לי|לקבל|רשימת|קניות|بدي|أريد|اريد|أحتاج|احتاج|أشتري|اشتري|أريدك|شراء|لي|رجاء|من|فضلك)$/iu;
+const LEAD_IN = /^(?:i|d|want|need|would|like|please|add|buy|get|me|find|can|could|you|to|some|my|a|shopping|list|for|here|is|s|אני|צריך|צריכה|רוצה|בבקשה|לקנות|תוסיף|תוסיפי|אשמח|קנה|קני|לי|לקבל|רשימת|קניות|بدي|أريد|اريد|أحتاج|احتاج|أشتري|اشتري|أريدك|شراء|لي|رجاء|من|فضلك|я|хочу|хотел|хотела|бы|мне|нужно|надо|пожалуйста|добавь|добавьте|купи|купить|найди)$/iu;
 const SHOPPING_INTRO = /^\s*(?:i\s+(?:could|can)\s+use|i(?:['’]m|\s+am)\s+looking\s+for)\b/iu;
 const SHOPPING_LIST_INTRO = /^\s*(?:i\s+(?:want|would\s+like)\s+to\s+)?(?:make|prepare)\s+(?:me\s+)?(?:a\s+)?(?:shopping|grocery)\s+list(?:\s+(?:of|with))?\b/iu;
 const ENGLISH_COOKING_GOAL = /^(?:(?:i\s+(?:want|need|plan|would\s+like)|i(?:['’]m|\s+am)\s+(?:going|planning))\s+to\s+)?(?:make|cook|bake|prepare)\s+[\p{L}\p{N}][^,;.!?\n]*[.!?]?$/iu;
 const HEBREW_COOKING_GOAL = /^(?:(?:אני\s+)?(?:רוצה|צריך|צריכה|מתכנן|מתכננת|בא לי)\s+)?(?:להכין|לבשל|לאפות)\s+[\p{L}\p{N}][^,;.!?\n]*[.!?]?$/u;
+const RUSSIAN_COOKING_GOAL = /^(?:(?:я\s+)?(?:хочу|собираюсь|планирую)\s+)?(?:приготовить|испечь|сделать|сварить)\s+[^,;.!?\n]+[.!?]?$/iu;
 const ADDED_SHOPPING_CLAUSE = /\b(?:and|then)\s+(?:(?:i|we)\s+)?(?:want|need|buy|get|pick up)\b/iu;
 const UNSPECIFIED_MEAL = /^(?:i\s+(?:want|need|would\s+like)\s+)?(?:something|anything)\s+for\s+(?:breakfast|lunch|dinner|a meal)[.!?]?$/iu;
-const SEPARATOR = /^(?:and|plus|also|as|well|then|please|thanks|thank|you|ו|וגם|גם|וכן|בבקשה|תודה|و|وأيضا|أيضا|ثم|شكرا)$/iu;
-const CHOICE_WORD = /(?<![\p{L}\p{N}])(?:or|או|أو|او)(?![\p{L}\p{N}])/giu;
-const CHOICE_GAP = /^\s*[,،]?\s*(?:or|או|أو|او)\s*$/iu;
+const SEPARATOR = /^(?:and|plus|also|as|well|then|please|thanks|thank|you|ו|וגם|גם|וכן|בבקשה|תודה|و|وأيضا|أيضا|ثم|شكرا|и|или|а|также|ещё|еще|спасибо|пожалуйста)$/iu;
+const CHOICE_WORD = /(?<![\p{L}\p{N}])(?:or|או|أو|او|или)(?![\p{L}\p{N}])/giu;
+const CHOICE_GAP = /^\s*[,،]?\s*(?:or|او|أو|או|или)\s*$/iu;
 const COMMA_GAP = /^\s*[,،]\s*$/u;
-const CONJUNCTION_GAP = /^\s*(?:and|plus|as\s+well\s+as|ו[-־]?|וגם|וכן|و[-ـ]?|ثم)\s*$/iu;
-const OPTIONAL_CUE = /(?<!\p{L})(?:prefer(?:ably|red)?|ideally|if (?:(?:it(?:'s| is) )?(?:possible|available))|would rather|a preference for|nice to have|עדיף|רצוי|בעדיפות|אם אפשר|و?يفضل|و?أفضل|و?افضل|لو أمكن)(?!\p{L})/giu;
-const MANDATORY_CUE = /(?<!\p{L})(?:only|exclusively|must(?: be| have)?|strictly|not optional|required|רק|אך ורק|בלבד|חייב(?:ת)?|فقط|حصرا|يجب)(?!\p{L})/giu;
+const CONJUNCTION_GAP = /^\s*(?:and|plus|as\s+well\s+as|ו[-־]?|וגם|וכן|و[-ـ]?|ثم|и|а также)\s*$/iu;
+const OPTIONAL_CUE = /(?<!\p{L})(?:prefer(?:ably|red)?|ideally|if (?:(?:it(?:'s| is) )?(?:possible|available))|would rather|a preference for|nice to have|עדיף|רצוי|בעדיפות|אם אפשר|و?يفضل|و?أفضل|و?افضل|لو أمكن|желательно|предпочтительно|по возможности)(?!\p{L})/giu;
+const MANDATORY_CUE = /(?<!\p{L})(?:only|exclusively|must(?: be| have)?|strictly|not optional|required|רק|אך ורק|בלבד|חייב(?:ת)?|فقط|حصرا|يجب|только|обязательно|исключительно)(?!\p{L})/giu;
 const DIGIT = String.raw`[0-9٠-٩۰-۹]`;
 const DECIMAL = String.raw`${DIGIT}+(?:[.,٫]${DIGIT}+)?`;
 const PERCENTAGE = String.raw`${DECIMAL}\s*[%٪]`;
-const PERCENT_ATTRIBUTE = String.raw`(?:fat|sugar|protein|cocoa|שומן|סוכר|חלבון|קקאו|دسم|دهون|سكر|بروتين|كاكاو)`;
+const PERCENT_ATTRIBUTE = String.raw`(?:fat|sugar|protein|cocoa|жирности|жира|сахара|белка|какао|שומן|סוכר|חלבון|קקאו|دسم|دهون|سكر|بروتين|كاكاو)`;
 const PERCENT_PAIR = new RegExp(
   String.raw`(?<![\p{N}.,٫])(?<left>${DECIMAL})\s*[%٪]\s*(?<firstAttribute>${PERCENT_ATTRIBUTE})?\s*(?:and\s+|ו\s*|و\s*)(?<right>${DECIMAL})\s*[%٪]\s*(?<lastAttribute>${PERCENT_ATTRIBUTE})(?!\p{L})`,
   'giu'
 );
 const QUALIFIERS = [
+  /(?<!\p{L})(?:без\s+(?:добавленного\s+)?(?:сахара|глютена|лактозы|соли)|т[её]рт(?:ый|ая|ое|ые|ой|ого|ых)|(?:безлактозн|безглютенов)(?:ый|ая|ое|ые|ой|ого|ых))(?!\p{L})/giu,
   new RegExp(String.raw`(?<![\p{N}.,٫])${PERCENTAGE}`, 'gu'),
   /(?<!\p{L})(?:lactose|sugar|gluten|nut|peanut|dairy|salt|soy|egg|wheat|caffeine)[-\s]*free(?!\p{L})/giu,
   /(?<!\p{L})(?:without|no(?: added)?|free from)\s+(?:added\s+)?(?:lactose|sugar|gluten|nuts?|peanuts?|dairy|salt|soy|eggs?|wheat|caffeine)(?!\p{L})/giu,
@@ -38,7 +40,12 @@ const QUALIFIERS = [
 const HARD_VALUE = /(?<!\p{L})(?:only|exclusively|רק|אך ורק)\s+(?:the\s+)?(?!\p{N}|(?:want|need|buy|get|order|add|looking|רוצה|צריך|צריכה)\s)(.+?)(?=\s*(?:[,،;!?\n]|\b(?:and|plus|preferably|please)\b|$))/giu;
 const ITEM_SEPARATOR = /(?<!\p{N})[,،]|[,،](?!\p{N})|[;؛\n]|(?<!\p{L})(?:and|plus|as well as|וגם|וכן|ثم)(?!\p{L})/giu;
 const DETAIL_WORD = /^(?:a|an|the|of|for|from|by|with|in|at|as|is|be|to|but|or|made|size|brand|type|each|per|x|any|another|same|של|עם|מסוג|בגודל|גרם|גרמים|ליטר|ליטרים|מיליליטר|מיליליטרים|יחידות|יחידה|من|في|مع|كل|لكل|واحد|واحدة)$/iu;
-const ARABIC_UNITS = new Map([
+const LOCALIZED_UNITS = new Map([
+  ['литр', 'l'], ['литра', 'l'], ['литров', 'l'], ['л', 'l'], ['миллилитр', 'ml'], ['миллилитра', 'ml'], ['миллилитров', 'ml'], ['мл', 'ml'],
+  ['килограмм', 'kg'], ['килограмма', 'kg'], ['килограммов', 'kg'], ['кило', 'kg'], ['кг', 'kg'], ['грамм', 'g'], ['грамма', 'g'], ['граммов', 'g'], ['г', 'g'],
+  ['штука', 'units'], ['штуку', 'units'], ['штуки', 'units'], ['штук', 'units'], ['шт', 'units'],
+  ['упаковка', 'pack'], ['упаковку', 'pack'], ['упаковки', 'pack'], ['упаковок', 'pack'], ['пачка', 'pack'], ['пачку', 'pack'], ['пачки', 'pack'], ['пачек', 'pack'],
+  ['бутылка', 'bottle'], ['бутылку', 'bottle'], ['бутылки', 'bottle'], ['бутылок', 'bottle'],
   ['لتر', 'l'], ['ليتر', 'l'], ['لترات', 'l'], ['ليترات', 'l'],
   ['مل', 'ml'], ['مليلتر', 'ml'], ['مليلترات', 'ml'],
   ['غ', 'g'], ['غرام', 'g'], ['غرامات', 'g'], ['جرام', 'g'], ['جرامات', 'g'],
@@ -55,6 +62,7 @@ const DUAL_UNITS = new Map([
   ['كيسان', 'bag'], ['كيسين', 'bag'], ['رغيفان', 'loaf'], ['رغيفين', 'loaf']
 ]);
 const WORD_AMOUNTS = new Map([
+  ['один', 1], ['одна', 1], ['одну', 1], ['одно', 1], ['два', 2], ['две', 2], ['три', 3], ['четыре', 4], ['пять', 5], ['шесть', 6], ['семь', 7], ['восемь', 8], ['девять', 9], ['десять', 10], ['двенадцать', 12], ['половина', 0.5],
   ['zero', 0], ['אפס', 0], ['half a', 0.5], ['half an', 0.5], ['half', 0.5], ['חצי', 0.5],
   ['a', 1], ['an', 1], ['one', 1], ['אחד', 1], ['אחת', 1],
   ['two', 2], ['שני', 2], ['שתי', 2], ['שניים', 2], ['שתיים', 2],
@@ -97,7 +105,7 @@ export const REQUEST_UNITS = ['l', 'ml', 'kg', 'g', 'units', 'unspecified', ...C
 const canonical = value => value.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim();
 const words = value => value.match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
 const hasWords = (text, phrase) => ` ${words(canonical(text)).join(' ')} `.includes(` ${words(canonical(phrase)).join(' ')} `);
-const sourceUnit = unit => ARABIC_UNITS.get(canonical(unit)) ?? unit;
+const sourceUnit = unit => LOCALIZED_UNITS.get(canonical(unit)) ?? unit;
 const parseSourceUnit = unit => unit && parseUnit(sourceUnit(unit));
 const normalizeSourceAmount = (amount, unit) => normalizeAmount(amount, sourceUnit(unit));
 
@@ -425,7 +433,7 @@ function assertBareUnit(item, source, bare, { actual, unspecified }, index) {
 
 export function assertGroceryRequest(request) {
   const text = request.trim();
-  const cookingOnly = (ENGLISH_COOKING_GOAL.test(text) || HEBREW_COOKING_GOAL.test(text)) &&
+  const cookingOnly = (ENGLISH_COOKING_GOAL.test(text) || HEBREW_COOKING_GOAL.test(text) || RUSSIAN_COOKING_GOAL.test(text)) &&
     !SHOPPING_LIST_INTRO.test(text) && !ADDED_SHOPPING_CLAUSE.test(text);
   if (UNSPECIFIED_MEAL.test(text) || cookingOnly) {
     throw new Error('Please list the groceries you want to buy for this meal. You can leave out quantities, brands, and preferences.');
@@ -485,6 +493,10 @@ export function shoppingDetailsIn(text) {
     ...[...text.matchAll(OPTIONAL_CUE)].map(match => ({ kind: 'PREFERENCE_CUE', text: match[0] })),
     ...[...text.matchAll(numbers)].map(match => ({ kind: 'NUMBER', text: match[0].trim() }))
   ];
+}
+
+export function requiredQualifiersIn(text) {
+  return [...new Set(explicitQualifiers(text).filter(claim => scopeAt(text, claim.start, claim.end) !== 'PREFERENCE').map(claim => claim.text))];
 }
 
 export function validateRequestEvidence(request, items) {

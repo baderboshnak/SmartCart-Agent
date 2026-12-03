@@ -3,15 +3,16 @@
 import { useEffect, useState } from 'react';
 import { api, type SupplierProduct } from '@/lib/client/api';
 
-// The stores' own product names and photos, fetched in small batches and kept for the page's
-// lifetime. Components ask for the product ids they show; ids asked for in the same tick share one
-// request.
+// Components viewing the same offers share a short-lived request and refresh while visible.
 
-const known = new Map<string, SupplierProduct | null>();
+const known = new Map<string, { value: SupplierProduct | null; expiresAt: number }>();
 const listeners = new Set<() => void>();
+const pending = new Set<string>();
 let queued = new Set<string>();
 let timer: ReturnType<typeof setTimeout> | null = null;
-const BATCH = 40;
+const BATCH = 24;
+const REFRESH_MS = 3 * 60 * 1_000;
+const RETRY_MS = 30_000;
 
 function flush() {
   timer = null;
@@ -19,18 +20,26 @@ function flush() {
   queued = new Set();
   for (let start = 0; start < ids.length; start += BATCH) {
     const chunk = ids.slice(start, start + BATCH);
+    for (const id of chunk) pending.add(id);
     api.supplierProducts(chunk).then(({ products }) => {
-      for (const id of chunk) known.set(id, products[id] ?? null);
+      for (const id of chunk) {
+        const value = products[id] ?? null;
+        const checked = value?.offer ? Date.parse(value.offer.checkedAt) : NaN;
+        const expiresAt = Number.isFinite(checked) ? checked + REFRESH_MS : Date.now() + RETRY_MS;
+        known.set(id, { value, expiresAt });
+      }
     }).catch(() => {
-      for (const id of chunk) known.set(id, null);
+      for (const id of chunk) known.set(id, { value: null, expiresAt: Date.now() + RETRY_MS });
     }).finally(() => {
+      for (const id of chunk) pending.delete(id);
       for (const listener of listeners) listener();
     });
   }
 }
 
 function request(ids: string[]) {
-  for (const id of ids) if (!known.has(id)) queued.add(id);
+  const now = Date.now();
+  for (const id of ids) if (!pending.has(id) && (known.get(id)?.expiresAt ?? 0) <= now) queued.add(id);
   if (queued.size && !timer) timer = setTimeout(flush, 30);
 }
 
@@ -39,10 +48,26 @@ export function useSupplierProducts(ids: string[]): Record<string, SupplierProdu
   const key = [...new Set(ids)].sort().join(',');
   const [, setVersion] = useState(0);
   useEffect(() => {
+    if (!key) return;
     const listener = () => setVersion(version => version + 1);
+    const refresh = () => {
+      if (document.visibilityState === 'hidden') return;
+      request(key.split(','));
+      listener();
+    };
     listeners.add(listener);
-    if (key) request(key.split(','));
-    return () => { listeners.delete(listener); };
+    refresh();
+    const interval = setInterval(refresh, RETRY_MS);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', refresh);
+      listeners.delete(listener);
+    };
   }, [key]);
-  return Object.fromEntries(ids.map(id => [id, known.get(id)]));
+  const now = Date.now();
+  return Object.fromEntries(ids.map(id => {
+    const entry = known.get(id);
+    return [id, entry && entry.expiresAt > now ? entry.value : undefined];
+  }));
 }

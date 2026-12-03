@@ -11,6 +11,7 @@ const unitGroups = [
 const containerGroups = [
   ['bottle', 'bottles', 'בקבוק', 'בקבוקים'],
   ['can', 'cans', 'פחית', 'פחיות'],
+  ['carton', 'cartons', 'קרטון', 'קרטונים'],
   ['loaf', 'loaves', 'כיכר', 'כיכרות'],
   ['bag', 'bags', 'שקית', 'שקיות'],
   ['roll', 'rolls', 'גליל', 'גלילים'],

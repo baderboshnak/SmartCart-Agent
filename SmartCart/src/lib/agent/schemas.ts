@@ -1,12 +1,14 @@
 import { z } from 'zod';
 import { QUANTITY_UNITS, SHOPPING_MODES } from '@/lib/shared/types';
+import { MOVE_IN_SUPPLIES } from '@/lib/shared/move-in';
+import { ReceiptDocumentSchema } from '@/lib/shared/receipt';
 
 const quote = z.string().trim().min(1).max(300);
 const itemId = z.string().trim().min(1).max(64);
 
 export const QuantitySchema = z.object({
   amount: z.number().min(0).max(100_000).describe('Total amount, or the lower bound of a range. Use 0 with unit "unspecified" when the customer gave no amount.'),
-  unit: z.enum(QUANTITY_UNITS).describe('l, ml, kg, g, units, a container (bottle, can, loaf, bag, roll, capsule), pack for a number of sale packages ("2 packs", "שתי חבילות", "a box"), or unspecified.'),
+  unit: z.enum(QUANTITY_UNITS).describe('l, ml, kg, g, units, a container (bottle, can, carton, loaf, bag, roll, capsule), pack for a number of sale packages ("2 packs", "שתי חבילות", "a box"), or unspecified.'),
   maxAmount: z.number().positive().max(100_000).optional().describe('Upper bound in the same unit. Only for an explicit range such as "2-3 liters".')
 });
 
@@ -70,6 +72,103 @@ export const AddItemsInputSchema = z.preprocess(value => {
   return { requestText: text ?? rest.sourceText, items: [rest] };
 }, AddItemsArgsSchema);
 export const AddRecipeArgsSchema = z.object({ requestText, recipe: RecipeSchema });
+
+const applianceEvidence = z.object({
+  present: z.boolean(),
+  quote: quote.describe('Verbatim phrase stating whether the appliance is present, including any negation.')
+});
+
+export const MoveInBasketArgsSchema = z.object({
+  requestText,
+  planId: itemId.optional().describe('Existing move-in plan ID for corrections. Omit only when creating the first-day basket.'),
+  owned: z.array(z.object({
+    supply: z.enum(MOVE_IN_SUPPLIES),
+    present: z.boolean(),
+    quote: quote.describe('Exact phrase stating whether the customer has this supply.')
+  })).max(12).optional(),
+  dishwasher: applianceEvidence.optional(),
+  washingMachine: applianceEvidence.optional()
+});
+
+export const ReviewReceiptArgsSchema = z.object({
+  requestText,
+  order: ReceiptDocumentSchema.optional().describe('Groceries and offers on the ORDER confirmation. Omit when absent or unreadable.'),
+  receipt: ReceiptDocumentSchema.optional().describe('Groceries and actual charges on the final RECEIPT. Omit when absent or unreadable.')
+});
+
+export const CompareBasketPromotionsArgsSchema = z.object({
+  example: z.object({
+    evidence: quote.describe('Exact customer wording giving the two quantities and prices. Use only for a numerical example or an offer the customer reports.'),
+    product: z.string().trim().min(1).max(80),
+    count: z.number().int().min(1).max(100),
+    unitPriceIls: z.number().positive().max(10_000),
+    bundleCount: z.number().int().min(2).max(100),
+    bundleIls: z.number().positive().max(10_000)
+  }).optional()
+});
+
+const MenuMealSchema = z.object({
+  dish: RecipeSchema.shape.dish,
+  ingredients: RecipeSchema.shape.ingredients.describe('The amount used by this dish only. Use units for tortillas or other individually countable pieces.')
+});
+
+const menuServings = {
+  servings: RecipeSchema.shape.servings,
+  servingsSource: RecipeSchema.shape.servingsSource
+};
+
+export const MealMenuArgsSchema = z.object({
+  requestText,
+  title: z.string().trim().min(1).max(80),
+  ...menuServings,
+  meals: z.array(MenuMealSchema.extend({
+    servingGroup: z.enum(['sharedBase', 'separateTopping']).optional().describe('For one shared meal, label the base and each topping served separately. Leave unset for distinct meals.')
+  })).min(2).max(6)
+});
+
+export const TravelBreakfastArgsSchema = z.object({
+  requestText,
+  ...menuServings,
+  dish: RecipeSchema.shape.dish.describe('The one-handed breakfast the customer can prepare the night before.'),
+  ingredients: RecipeSchema.shape.ingredients.describe('Groceries for the food only.'),
+  eveningPrep: z.string().trim().min(1).max(300).describe('In the customer language, say what to prepare at night and how to pack it to eat with one hand.'),
+  drink: RecipeIngredientSchema.omit({ optional: true }).extend({
+    quantity: z.object({
+      amount: z.number().int().min(1).max(100),
+      unit: z.enum(['bottle', 'can', 'carton'])
+    }).describe('Single-serving containers that can be drunk from directly, without a cup.')
+  })
+});
+
+export const CompareProduceWasteArgsSchema = z.object({
+  requestText,
+  ...menuServings,
+  produce: RecipeIngredientSchema.shape.coreSearchTerm.describe('The Hebrew search term for the produce the customer tends to waste. Use this exact term and the same ingredient name in both meals.'),
+  firstMeal: MenuMealSchema.describe('One complete meal. Specify the estimated amount of the produce consumed in grams or kilograms.'),
+  secondMeal: MenuMealSchema.describe('A second complete meal that uses more of the same purchase. Use the same produce identity and constraints as in firstMeal.')
+});
+
+const PerGuestIngredientSchema = RecipeIngredientSchema.omit({ optional: true }).extend({
+  quantity: z.object({ amount: z.number().positive().max(1_000), unit: z.enum(['g', 'kg', 'ml', 'l', 'units']) })
+    .describe('Amount consumed per guest before rounding to retail packages.')
+});
+
+export const CreateToppingPollArgsSchema = z.object({
+  requestText,
+  title: z.string().trim().min(1).max(80).describe('Short name for the group meal in the customer language.'),
+  base: z.array(PerGuestIngredientSchema).min(1).max(12).describe('Shared base groceries and quantities per participating guest.'),
+  toppings: z.array(PerGuestIngredientSchema).min(2).max(8).describe('Distinct toppings guests can choose. Use a short name in the customer language and Hebrew catalog terms.')
+});
+
+export const FindRememberedProductArgsSchema = z.object({
+  requestText,
+  searchTerms: z.array(z.string().trim().min(1).max(48)).min(1).max(6)
+    .describe('Hebrew catalog phrases, best first. Include both specific phrases and plausible product categories.'),
+  refinementTerms: z.array(z.string().trim().min(1).max(48)).min(1).max(4).optional()
+    .describe('Hebrew phrases prioritizing the newest clue. Prefer phrases combining the food type and filling.'),
+  reference: z.number().int().min(1).max(3).optional().describe('Number of a photo the customer referred to in their latest message.'),
+  question: z.string().trim().min(1).max(160).describe('One question in the reply language that distinguishes possibilities, such as the filling, wafer texture or brand.')
+});
 
 // Kitchen measures have no shop package, so one package is bought ("2 tbsp oil" = one bottle).
 const KITCHEN_MEASURE = /^(?:tsp|teaspoons?|tbsps?|tablespoons?|cups?|cloves?|pinch(?:es)?|dash(?:es)?|sprigs?|bunch(?:es)?|slices?|handfuls?|to taste|כפית|כפיות|כף|כפות|כוס|כוסות|שן|שיני|קורט|צרור|פרוסה|פרוסות|ملعقة|ملاعق|كوب|أكواب|فص|فصوص|رشة|حزمة|شريحة|شرائح)$/iu;
@@ -194,6 +293,54 @@ export const ExplainArgsSchema = z.object({
 export const ClarificationArgsSchema = z.object({
   question: z.string().trim().min(5).max(400).describe('One short, specific question.'),
   options: z.array(z.string().trim().min(1).max(80)).max(4).optional().describe('Up to 4 short suggested answers.')
+});
+
+export const ShoppingChoicesArgsSchema = z.object({
+  requestText,
+  topic: z.string().trim().min(1).max(70).describe('A stable English key for this dish or product goal, such as pizza or sugar-free candy. Reuse a matching saved topic exactly.'),
+  kind: z.enum(['recipe', 'product']),
+  previousChoiceTranslation: z.object({
+    title: z.string().trim().min(1).max(75),
+    description: z.string().trim().min(1).max(260)
+  }).describe('Translate the saved choice title and description faithfully if they are in another language.').optional(),
+  options: z.array(z.object({
+    title: z.string().trim().min(1).max(75).describe('A short shopping choice in the customer’s reply language.'),
+    description: z.string().trim().min(1).max(150).describe('Briefly explain the method or products that make this option different.'),
+    productId: z.string().trim().min(1).max(180).optional().describe('An exact offer ID returned by searchProducts for a specific product choice.')
+  })).max(4).describe('Two to four genuine alternatives. Omit when asking whether to repeat a saved choice.').optional()
+});
+
+export const PhotoMealArgsSchema = z.object({
+  requestText,
+  dish: z.string().trim().min(1).max(85).describe('The likely dish, phrased as a possibility when uncertain.'),
+  visible: z.array(z.string().trim().min(1).max(100)).max(8).describe('Only ingredients or features actually visible in the photo. May be empty.'),
+  assumptions: z.array(z.string().trim().min(1).max(130)).min(1).max(6).describe('Uncertain details or choices for the home version, such as a sauce or cooking method.'),
+  options: ShoppingChoicesArgsSchema.shape.options
+});
+
+export const RememberBrandArgsSchema = z.object({
+  productQuote: quote.describe('Words from the customer’s latest message that identify the specific product type this applies to.'),
+  coreSearchTerm: z.string().trim().min(1).max(60).describe('The exact product type in Hebrew as it is searched in the catalog, such as שוקולד.'),
+  brand: z.string().trim().min(1).max(60).describe('The brand as the customer wrote it.'),
+  type: z.enum(['REQUIREMENT', 'PREFERENCE']).describe('REQUIREMENT only for exclusive wording such as “only” or “רק”.')
+});
+
+export const RememberPantryArgsSchema = z.object({
+  userQuote: quote.describe('Exact user clause saying these products are already at home, already bought, or used up.'),
+  inStock: z.boolean().describe('True for goods the user has or bought, false when they say they no longer have them.'),
+  items: z.array(z.object({
+    name: z.string().trim().min(1).max(100).describe('Product wording copied from userQuote.'),
+    coreSearchTerm: z.string().trim().min(1).max(60).describe('Canonical exact product type in Hebrew, such as פסטה or רוטב עגבניות.')
+  })).min(1).max(15)
+});
+
+export const CompareCheaperArgsSchema = z.object({
+  conditionalQuote: quote.optional().describe('Exact words authorizing a switch to cheaper products if the basket exceeds the budget. Omit for a preview.')
+});
+
+export const RestoreCartArgsSchema = z.object({
+  userQuote: quote.describe('Exact words asking to restore the previous cart.'),
+  excludeSnacksQuote: quote.optional().describe('Exact words explicitly asking to remove snack products from that cart.')
 });
 
 const ALLOWED_KEYWORDS = new Set([

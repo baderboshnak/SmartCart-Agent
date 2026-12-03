@@ -157,9 +157,9 @@ describe('agent tool declarations', () => {
     // One small tool per cart action. The combined updateCart stays callable but is not offered:
     // its flat schema, with every field optional, made Gemini misplace fields.
     assert.deepEqual(declarations.map(declaration => declaration.name), [
-      'getCurrentCart', 'addItems', 'addRecipe', 'resizeShoppingPlan', 'removeItems', 'setQuantity', 'setConstraints', 'setSearchTerms',
+      'addMealMenu', 'addTravelBreakfast', 'setMoveInBasket', 'reviewReceipt', 'compareBasketPromotions', 'compareProduceWaste', 'createToppingPoll', 'findRememberedProduct', 'offerPhotoMeal', 'restorePreviousCart', 'compareCheaperBasket', 'findStockAlternatives', 'getCurrentCart', 'addItems', 'addRecipe', 'resizeShoppingPlan', 'removeItems', 'setQuantity', 'setConstraints', 'setSearchTerms',
       'replaceProduct', 'resetProduct', 'setShoppingMode', 'setBudget', 'selectStore', 'clearCart',
-      'searchProducts', 'matchProducts', 'calculatePurchaseOptions', 'optimizeBasket', 'compareStores', 'explainRecommendation', 'requestClarification'
+      'searchProducts', 'matchProducts', 'calculatePurchaseOptions', 'optimizeBasket', 'compareStores', 'explainRecommendation', 'rememberPantryItems', 'rememberBrandPreference', 'offerShoppingChoices', 'requestClarification'
     ]);
     for (const declaration of declarations) walk(declaration.parametersJsonSchema, declaration.name!);
     // Tools that accept looser input declare the strict shape, not the preprocessing.

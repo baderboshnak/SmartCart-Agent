@@ -1,7 +1,7 @@
 import type { Db } from 'mongodb';
 import { finishPendingLogin, hasPendingLogin, holdPendingLogin, withStoreContext, type StoreState } from '@/lib/checkout/browser';
 import { decryptJson, encryptJson, parseSessionKey } from '@/lib/checkout/crypto';
-import { resolveProductLinks } from '@/lib/checkout/links';
+import { ramiLevySearchUrl, resolveProductLinks, shufersalSearchUrl } from '@/lib/checkout/links';
 import { completeRamiLevyLogin, startRamiLevyLogin, transferToRamiLevy } from '@/lib/checkout/rami-levy';
 import { loginShufersal, transferToShufersal } from '@/lib/checkout/shufersal';
 import {
@@ -9,8 +9,9 @@ import {
   type CheckoutStatus, type LoginResult, type ProductLink, type StoreRetailer, type TransferLine, type TransferLineResult, type TransferResult
 } from '@/lib/checkout/types';
 import { deleteStoreSession, getStoreSession, listStoreSessions, refreshStoreSession, saveStoreSession, storeSessionId } from '@/lib/db/store-sessions.repository';
+import { getOrCreateCart } from '@/lib/db/carts.repository';
 import { getCheckoutConfig } from '@/lib/env';
-import { AppError, RateLimitError, ValidationError } from '@/lib/shared/errors';
+import { AppError, ConflictError, RateLimitError, ValidationError } from '@/lib/shared/errors';
 import type { Cart } from '@/lib/shared/types';
 import { shownBaskets } from '@/lib/shopping/optimizer';
 
@@ -130,39 +131,53 @@ export async function disconnectStore(db: Db, sessionId: string, retailer: Store
 }
 
 /** One verified store order in the basket shown to the customer, with equal products merged. */
-export function basketTransferLines(cart: Cart, storeKey?: string | null): { retailer: StoreRetailer; storeKey: string; lines: TransferLine[] } {
+export function basketTransferLines(cart: Cart, storeKey?: string | null): { retailer: StoreRetailer; storeKey: string; lines: TransferLine[]; uncoded: ProductLink[] } {
   const { parts } = shownBaskets(cart);
   if (!parts.length) throw new ValidationError('There is no complete, verified basket yet.');
   const basket = storeKey ? parts.find(part => part.storeKey === storeKey) : parts.length === 1 ? parts[0] : undefined;
   if (!basket) throw new ValidationError(storeKey ? 'That store is not part of the basket.' : 'Choose which store order to send.');
   if (!isStoreRetailer(basket.retailer)) throw new ValidationError(`${basket.retailer} is not supported.`);
   const merged = new Map<string, TransferLine>();
+  const uncoded = new Map<string, ProductLink>();
+  const searchUrl = basket.retailer === 'shufersal' ? shufersalSearchUrl : ramiLevySearchUrl;
   for (const item of basket.items) {
     for (const product of item.products) {
-      if (!product.productCode || product.packageCount <= 0) continue;
+      if (product.packageCount <= 0) continue;
+      if (!product.productCode) {
+        const key = product.productId || product.productName;
+        const existing = uncoded.get(key);
+        if (existing) existing.packageCount += product.packageCount;
+        else uncoded.set(key, { productCode: null, name: product.productName, packageCount: product.packageCount,
+          onlineCode: null, availableOnline: false, url: searchUrl(product.productName) });
+        continue;
+      }
       const existing = merged.get(product.productCode);
       if (existing) existing.packageCount += product.packageCount;
       else merged.set(product.productCode, { productCode: product.productCode, name: product.productName, packageCount: product.packageCount });
     }
   }
-  if (!merged.size) throw new ValidationError('The basket has no products with store codes.');
-  return { retailer: basket.retailer, storeKey: basket.storeKey, lines: [...merged.values()] };
+  return { retailer: basket.retailer, storeKey: basket.storeKey, lines: [...merged.values()], uncoded: [...uncoded.values()] };
 }
 
 /** Links to every basket product on the store's website. Needs no login and no browser. */
 export async function basketLinks(cart: Cart, partKey?: string | null): Promise<{ retailer: StoreRetailer; storeKey: string; links: ProductLink[]; cartUrl: string }> {
-  const { retailer, storeKey, lines } = basketTransferLines(cart, partKey);
+  const { retailer, storeKey, lines, uncoded } = basketTransferLines(cart, partKey);
   const links = await guard(retailer, 'links', () => resolveProductLinks(retailer, lines, { ramiLevyStore: getCheckoutConfig().ramiLevyDefaultStoreId }));
-  return { retailer, storeKey, links, cartUrl: STORE_CART_URLS[retailer] };
+  return { retailer, storeKey, links: [...links, ...uncoded], cartUrl: STORE_CART_URLS[retailer] };
 }
 
 /** Fill the customer's own store cart on the server. They then open the cart on any device. */
-export async function transferBasket(db: Db, sessionId: string, cart: Cart, partKey?: string | null): Promise<TransferResult> {
+export async function transferBasket(db: Db, sessionId: string, cart: Cart, partKey?: string | null, checkoutOwnerId = sessionId): Promise<TransferResult> {
   const key = requireCheckout();
-  const { retailer, storeKey, lines } = basketTransferLines(cart, partKey);
-  const saved = await loadState(db, key, sessionId, retailer);
+  const { retailer, storeKey, lines, uncoded } = basketTransferLines(cart, partKey);
+  const notImportable = uncoded.map(({ productCode, name, packageCount, url }): TransferLineResult => ({
+    productCode, name, packageCount, url, status: 'FAILED', detail: 'No supplier code is available. Search the store by product name.'
+  }));
+  const cartUrl = STORE_CART_URLS[retailer];
+  if (!lines.length) return { retailer, storeKey, lines: notImportable, added: 0, unconfirmed: 0, failed: notImportable.length, cartUrl };
+  const saved = await loadState(db, key, checkoutOwnerId, retailer);
   if (!saved) throw new StoreError(`Link your ${RETAILER_NAMES[retailer]} account first.`, 'STORE_NOT_LOGGED_IN');
-  const storeSession = storeSessionId(sessionId, retailer);
+  const storeSession = storeSessionId(checkoutOwnerId, retailer);
 
   const config = getCheckoutConfig();
   const products = retailer === 'shufersal'
@@ -171,11 +186,13 @@ export async function transferBasket(db: Db, sessionId: string, cart: Cart, part
 
   let outcome: { result: TransferLineResult[]; state: StoreState };
   try {
-    outcome = await guard(retailer, 'transfer', () => withStoreContext(storeSession, saved.state, page => products
-      ? transferToShufersal(page, products)
-      : transferToRamiLevy(page, lines, config.ramiLevyDefaultStoreId)));
+    outcome = await guard(retailer, 'transfer', () => withStoreContext(storeSession, saved.state, async page => {
+      const latest = await getOrCreateCart(db, sessionId);
+      if (latest.revision !== cart.revision) throw new ConflictError();
+      return products ? transferToShufersal(page, products) : transferToRamiLevy(page, lines, config.ramiLevyDefaultStoreId);
+    }));
   } catch (error) {
-    if (error instanceof StoreError && error.code === 'STORE_NOT_LOGGED_IN') await deleteStoreSession(db, sessionId, retailer, saved.encryptedState);
+    if (error instanceof StoreError && error.code === 'STORE_NOT_LOGGED_IN') await deleteStoreSession(db, checkoutOwnerId, retailer, saved.encryptedState);
     throw error;
   }
   // Save the refreshed cookies so the login lasts as long as the store allows.
@@ -183,5 +200,6 @@ export async function transferBasket(db: Db, sessionId: string, cart: Cart, part
 
   const added = outcome.result.filter(line => line.status === 'ADDED').length;
   const unconfirmed = outcome.result.filter(line => line.status === 'SENT_UNCONFIRMED').length;
-  return { retailer, storeKey, lines: outcome.result, added, unconfirmed, failed: outcome.result.length - added - unconfirmed, cartUrl: STORE_CART_URLS[retailer] };
+  const results = [...outcome.result, ...notImportable];
+  return { retailer, storeKey, lines: results, added, unconfirmed, failed: results.length - added - unconfirmed, cartUrl };
 }

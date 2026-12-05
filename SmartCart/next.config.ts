@@ -2,6 +2,11 @@ import type { NextConfig } from 'next';
 
 // The project root is explicit so unrelated lockfiles in parent folders are ignored.
 const projectRoot = process.cwd();
+const checkoutBrowserFiles = [
+  './node_modules/@sparticuz/chromium/bin/**/*',
+  // Playwright resolves this manifest at runtime, beyond Next.js file tracing.
+  './node_modules/playwright-core/browsers.json'
+];
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
@@ -16,8 +21,8 @@ const nextConfig: NextConfig = {
   // Server-only SDKs stay as Node.js modules instead of being bundled.
   serverExternalPackages: ['mongodb', '@google/genai', 'playwright', 'playwright-core', '@sparticuz/chromium'],
   outputFileTracingIncludes: {
-    '/api/checkout/login': ['./node_modules/@sparticuz/chromium/bin/**/*'],
-    '/api/checkout/transfer': ['./node_modules/@sparticuz/chromium/bin/**/*']
+    '/api/checkout/login': checkoutBrowserFiles,
+    '/api/checkout/transfer': checkoutBrowserFiles
   },
   async headers() {
     return [{

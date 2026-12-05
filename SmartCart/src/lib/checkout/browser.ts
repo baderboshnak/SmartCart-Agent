@@ -1,3 +1,4 @@
+import { platform } from 'node:os';
 import type { Browser, BrowserContext, Page } from 'playwright';
 import { getCheckoutConfig } from '@/lib/env';
 import type { StoreRetailer } from '@/lib/checkout/types';
@@ -45,7 +46,7 @@ const pendingLogins = (globalStore.__smartcartPendingLogins ??= new Map());
 
 async function launchBrowser(): Promise<Browser> {
   const { chromium } = await import('playwright');
-  if (process.env.VERCEL === '1' && process.platform === 'linux') {
+  if (process.env.VERCEL === '1' && platform() === 'linux') {
     const { default: packaged } = await import('@sparticuz/chromium');
     return chromium.launch({ headless: true, executablePath: await packaged.executablePath(), args: packaged.args });
   }

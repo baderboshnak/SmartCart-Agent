@@ -69,6 +69,8 @@ export interface ShoppingToolContext {
   userMessage: { id: string; text: string };
   hasPendingClarification?: boolean;
   clarifiedRequest?: { id: string; text: string; createdAt: Date; confirmed: boolean };
+  /** The customer request behind a still-open shopping menu, kept even when the reply does not name a button. */
+  menuRequest?: string;
   pipeline: CartPipeline;
   trace?: TerminalTrace;
   /** Pipeline progress is forwarded to the tool that is currently running. */
@@ -192,7 +194,7 @@ async function toCartOperation(input: CartOperationInput, cart: Cart, context: S
       if (previous && source === previous && cart.recipePlans.some(plan =>
         plan.requestText === input.requestText && plan.createdAt >= previous.createdAt
       )) throw new ValidationError('This shopping plan is already in the cart from this request. Add only the remaining plans.');
-      const { plan, ingredients } = validateRecipePlan({ requestText: input.requestText, ...input.recipe }, source.text, others);
+      const { plan, ingredients } = validateRecipePlan({ requestText: input.requestText, ...input.recipe }, source.text, others, previous?.text ?? context.menuRequest);
       return { op: 'add_recipe', plan, ingredients };
     }
     case 'resize_plan':

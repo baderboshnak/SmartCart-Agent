@@ -237,6 +237,12 @@ function clarifiedRequest(session: ShoppingSession, reply: string, choice: Shopp
   if (source) return { id: source.id, text: source.content, createdAt: source.createdAt, confirmed };
 }
 
+/** The text of the customer message that opened the pending shopping menu, if any. */
+function menuRequest(session: ShoppingSession): string | undefined {
+  const sourceId = session.pendingClarification?.shopping?.sourceMessageId;
+  return sourceId ? session.messages.find(message => message.role === 'user' && message.id === sourceId)?.content : undefined;
+}
+
 /**
  * One customer message -> one bounded agent run. The cart in MongoDB stays the source
  * of truth; the run ends with a verified, persisted cart or a clear error.
@@ -330,6 +336,7 @@ export async function runShoppingAgent(options: RunAgentOptions): Promise<RunAge
       userMessage: { id: userMessage.id, text },
       hasPendingClarification: Boolean(pendingClarification),
       clarifiedRequest: previousRequest,
+      menuRequest: menuRequest(session),
       pipeline,
       trace,
       setProgressTarget: target => { progressTarget = target; },

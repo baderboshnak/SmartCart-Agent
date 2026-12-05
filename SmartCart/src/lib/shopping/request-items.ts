@@ -301,7 +301,11 @@ export interface NewItemFields {
  * Validate a Gemini-generated ingredient plan. Quantities are estimates; constraints
  * must be grounded in the customer's wording; products and prices never come from the plan.
  */
-export function validateRecipePlan(args: RecipeArgs, userMessage: string, coveredQuotes: string[] = []): {
+/**
+ * `askedText` is the original request a choice answers ("pizza for 7" before "homemade from scratch"):
+ * a headcount stated there is still the customer's own number.
+ */
+export function validateRecipePlan(args: RecipeArgs, userMessage: string, coveredQuotes: string[] = [], askedText?: string): {
   plan: { dish: string; servings: number; servingsSource: 'EXPLICIT' | 'ASSUMED'; requestText: string; notes?: string };
   ingredients: Array<NewItemFields & { name: string; optional: boolean; note?: string }>;
 } {
@@ -312,7 +316,8 @@ export function validateRecipePlan(args: RecipeArgs, userMessage: string, covere
   if (!Number.isInteger(args.servings) || args.servings < 1 || args.servings > 100) {
     throw new ValidationError('servings must be a whole number between 1 and 100.');
   }
-  if (args.servingsSource === 'EXPLICIT' && !mentionsNumber(requestText, args.servings)) {
+  if (args.servingsSource === 'EXPLICIT' && !mentionsNumber(requestText, args.servings) &&
+      !(askedText && mentionsNumber(askedText, args.servings))) {
     throw new ValidationError(`servingsSource is EXPLICIT but ${args.servings} servings is not stated in requestText. Use ASSUMED and tell the customer.`);
   }
   const required = args.ingredients.filter(ingredient => !ingredient.optional);

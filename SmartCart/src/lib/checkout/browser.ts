@@ -7,9 +7,8 @@ import { createLimiter, type Limiter } from '@/lib/shopping/limiter';
 // The server fills customers' store carts with one hidden Chromium. Every customer gets a fresh,
 // isolated browser context loaded with their own saved store login, so customers never share
 // cookies. Customers use any device: they only open the store's cart link afterwards.
-// The registries live on globalThis to survive dev hot reloads. They are per server process, so
-// a Rami Levy SMS login must finish on the instance that started it (run one instance, or use
-// sticky sessions).
+// The registries live on globalThis to survive dev hot reloads. Serverless SMS verification
+// signals the original browser through a short-lived MongoDB challenge.
 
 /** The browser's saved cookies and storage (Playwright storageState). */
 export type StoreState = Awaited<ReturnType<BrowserContext['storageState']>>;
@@ -25,11 +24,11 @@ const PENDING_LOGIN_TTL_MS = 5 * 60 * 1000;
 /** Longest a login or cart fill may take; afterwards its context is closed so nothing waits forever. */
 const STORE_TASK_TIMEOUT_MS = 120_000;
 
-function withDeadline<T>(task: Promise<T>): Promise<T> {
+function withDeadline<T>(task: Promise<T>, timeoutMs = STORE_TASK_TIMEOUT_MS): Promise<T> {
   task.catch(() => {}); // A task stopped by the deadline rejects later; that rejection is expected.
   let timer: NodeJS.Timeout | undefined;
   const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new StoreError('The store took too long to answer. Try again in a minute.', 'STORE_TRANSFER_FAILED')), STORE_TASK_TIMEOUT_MS);
+    timer = setTimeout(() => reject(new StoreError('The store took too long to answer. Try again in a minute.', 'STORE_TRANSFER_FAILED')), timeoutMs);
   });
   return Promise.race([task, deadline]).finally(() => clearTimeout(timer));
 }
@@ -44,10 +43,19 @@ const globalStore = globalThis as typeof globalThis & {
 const locks = (globalStore.__smartcartStoreLocks ??= new Map());
 const pendingLogins = (globalStore.__smartcartPendingLogins ??= new Map());
 
+async function launchBrowser(): Promise<Browser> {
+  const { chromium } = await import('playwright');
+  if (process.env.VERCEL === '1' && process.platform === 'linux') {
+    const { default: packaged } = await import('@sparticuz/chromium');
+    return chromium.launch({ headless: true, executablePath: await packaged.executablePath(), args: packaged.args });
+  }
+  return chromium.launch({ headless: true });
+}
+
 async function getBrowser(): Promise<Browser> {
   let pending = globalStore.__smartcartStoreBrowser;
   if (!pending) {
-    pending = import('playwright').then(({ chromium }) => chromium.launch({ headless: true }));
+    pending = launchBrowser();
     globalStore.__smartcartStoreBrowser = pending;
     pending.then(
       browser => browser.on('disconnected', () => { globalStore.__smartcartStoreBrowser = undefined; }),
@@ -106,13 +114,14 @@ export async function captureState(context: BrowserContext): Promise<StoreState>
 export function withStoreContext<T>(
   key: string,
   state: StoreState | undefined,
-  task: (page: Page, context: BrowserContext) => Promise<T>
+  task: (page: Page, context: BrowserContext) => Promise<T>,
+  timeoutMs?: number
 ): Promise<{ result: T; state: StoreState }> {
   const run = async () => {
     const context = await newStoreContext(state);
     try {
       const page = await context.newPage();
-      const result = await withDeadline(task(page, context));
+      const result = await withDeadline(task(page, context), timeoutMs);
       return { result, state: await captureState(context) };
     } finally {
       // Closing the context also stops a task that ran past its deadline.

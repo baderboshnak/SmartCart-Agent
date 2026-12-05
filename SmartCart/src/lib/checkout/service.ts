@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import type { Db } from 'mongodb';
-import { finishPendingLogin, hasPendingLogin, holdPendingLogin, withStoreContext, type StoreState } from '@/lib/checkout/browser';
+import { captureState, finishPendingLogin, hasPendingLogin, holdPendingLogin, withStoreContext, type StoreState } from '@/lib/checkout/browser';
 import { decryptJson, encryptJson, parseSessionKey } from '@/lib/checkout/crypto';
 import { ramiLevySearchUrl, resolveProductLinks, shufersalSearchUrl } from '@/lib/checkout/links';
 import { completeRamiLevyLogin, startRamiLevyLogin, transferToRamiLevy } from '@/lib/checkout/rami-levy';
 import { loginShufersal, transferToShufersal } from '@/lib/checkout/shufersal';
+import { cancelStoreSmsChallenge, serveSmsChallenge, submitStoreSmsCode } from '@/lib/checkout/sms-challenge';
 import {
   isStoreRetailer, STORE_CART_URLS, STORE_RETAILERS, StoreError,
   type CheckoutStatus, type ExistingCartChoice, type LoginResult, type ManagedItems, type ProductLink, type StoreRetailer, type StoreTransferOutcome, type TransferLine, type TransferLineResult, type TransferResult
@@ -69,9 +71,10 @@ async function guard<T>(retailer: StoreRetailer, action: string, task: () => Pro
   }
 }
 
-async function saveState(db: Db, key: Buffer, sessionId: string, retailer: StoreRetailer, state: StoreState, account: string): Promise<void> {
+async function saveState(db: Db, key: Buffer, sessionId: string, retailer: StoreRetailer, state: StoreState, account: string): Promise<string> {
   const encryptedState = encryptJson(state, key, storeSessionId(sessionId, retailer));
   await saveStoreSession(db, { sessionId, retailer, account, encryptedState });
+  return encryptedState;
 }
 
 async function loadState(db: Db, key: Buffer, sessionId: string, retailer: StoreRetailer): Promise<{ state: StoreState; encryptedState: string; managedItems: ManagedItems; keptExisting: string[] } | null> {
@@ -108,7 +111,8 @@ export type LoginInput =
   | { retailer: 'rami_levy'; code: string };
 
 /** Log in to the customer's own store account on the server. Only the resulting session is kept, encrypted. */
-export async function loginToStore(db: Db, sessionId: string, input: LoginInput): Promise<LoginResult> {
+export async function loginToStore(db: Db, sessionId: string, input: LoginInput,
+  options: { defer?: (work: Promise<unknown>) => void; signal?: AbortSignal } = {}): Promise<LoginResult> {
   const key = requireCheckout();
   const { retailer } = input;
   const storeKey = storeSessionId(sessionId, retailer);
@@ -121,6 +125,10 @@ export async function loginToStore(db: Db, sessionId: string, input: LoginInput)
   }
 
   if ('code' in input) {
+    if (process.env.VERCEL === '1' && options.defer) {
+      await submitStoreSmsCode(db, sessionId, key, input.code, options.signal);
+      return { retailer, status: 'LOGGED_IN', message: 'Your Rami Levy account is linked.' };
+    }
     if (!hasPendingLogin(storeKey)) throw new StoreError('The code request expired. Ask for a new code.', 'STORE_LOGIN_FAILED');
     const { state, account } = await guard(retailer, 'verify code', () => finishPendingLogin(storeKey, page => completeRamiLevyLogin(page, input.code)));
     await saveState(db, key, sessionId, retailer, state, account);
@@ -128,12 +136,35 @@ export async function loginToStore(db: Db, sessionId: string, input: LoginInput)
   }
 
   countLoginAttempt(sessionId);
+  const defer = options.defer;
+  if (process.env.VERCEL === '1' && defer) {
+    return new Promise<LoginResult>((resolve, reject) => {
+      const browserKey = `${storeKey}:sms:${randomUUID()}`;
+      const work = guard(retailer, 'send code', () => withStoreContext(browserKey, undefined, (page, browser) =>
+        serveSmsChallenge(db, sessionId, key, {
+          async send() {
+            if (!await startRamiLevyLogin(page, input.username)) {
+              throw new StoreError('Rami Levy did not ask for a code. Try again.', 'STORE_LOGIN_FAILED');
+            }
+          },
+          ready: () => resolve({ retailer, status: 'CODE_SENT', message: 'Rami Levy sent you a code by SMS. Type it here.' }),
+          verify: code => completeRamiLevyLogin(page, code),
+          save: async () => {
+            const encrypted = await saveState(db, key, sessionId, retailer, await captureState(browser), input.username);
+            return () => deleteStoreSession(db, sessionId, retailer, encrypted);
+          }
+        }), 250_000)
+      );
+      defer(work.catch(reject));
+    });
+  }
   const codeSent = await guard(retailer, 'send code', () => holdPendingLogin(storeKey, input.username, page => startRamiLevyLogin(page, input.username)));
   if (!codeSent) throw new StoreError('Rami Levy did not ask for a code. Try again.', 'STORE_LOGIN_FAILED');
   return { retailer, status: 'CODE_SENT', message: 'Rami Levy sent you a code by SMS. Type it here.' };
 }
 
 export async function disconnectStore(db: Db, sessionId: string, retailer: StoreRetailer): Promise<void> {
+  if (retailer === 'rami_levy' && process.env.VERCEL === '1') await cancelStoreSmsChallenge(db, sessionId);
   await deleteStoreSession(db, sessionId, retailer);
 }
 

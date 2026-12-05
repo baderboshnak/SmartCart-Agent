@@ -104,16 +104,16 @@ describe('SmartCart over HTTP', { skip }, () => {
     assert.equal(icon.readUInt16LE(4), 3);
   });
 
-  test('the Vercel checkout status disables linking before reading a login request', async () => {
+  test('Vercel advertises in-app linking when checkout is configured and validates credentials before contacting a store', async () => {
     const created = await call('/api/sessions', { method: 'POST' });
     const cookie = created.headers.get('set-cookie')!.split(';')[0]!;
     const checkout = await call('/api/checkout', { cookie });
     assert.equal(checkout.status, 200);
-    assert.equal((await checkout.json()).enabled, false);
+    assert.equal((await checkout.json()).enabled, true);
 
     const login = await call('/api/checkout/login', { method: 'POST', cookie, body: '{' });
-    assert.equal(login.status, 403);
-    assert.equal((await login.json()).error.code, 'CHECKOUT_DISABLED');
+    assert.equal(login.status, 400);
+    assert.equal((await login.json()).error.code, 'VALIDATION_ERROR');
   });
 
   test('a missing supplier photo is a successful empty response and a known photo redirects', async () => {

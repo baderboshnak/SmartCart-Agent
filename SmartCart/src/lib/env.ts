@@ -75,8 +75,7 @@ export function getCheckoutConfig(): CheckoutConfig {
   const maxBrowsers = Number(value('SMARTCART_STORE_BROWSERS') ?? '3');
   if (!Number.isInteger(maxBrowsers) || maxBrowsers < 1 || maxBrowsers > 20) throw new ConfigurationError('SMARTCART_STORE_BROWSERS must be a whole number from 1 to 20.');
   return {
-    // Checkout retains a browser process and pending SMS contexts across requests.
-    enabled: value('VERCEL') !== '1' && value('SMARTCART_CHECKOUT_ENABLED') === 'true',
+    enabled: value('SMARTCART_CHECKOUT_ENABLED') === 'true',
     sessionKey: value('SMARTCART_STORE_SESSION_KEY'),
     maxBrowsers,
     ramiLevyDefaultStoreId: storeId

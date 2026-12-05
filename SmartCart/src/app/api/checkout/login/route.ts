@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { after } from 'next/server';
 import { disconnectStore, loginToStore, requireCheckout } from '@/lib/checkout/service';
 import { STORE_RETAILERS } from '@/lib/checkout/types';
 import { getDb } from '@/lib/db/mongodb';
@@ -7,7 +8,7 @@ import { requireSession } from '@/lib/server/session-cookie';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-export const maxDuration = 120;
+export const maxDuration = 300;
 
 // Both stores log in with the account's email (Rami Levy then texts the code to the account's phone).
 const account = z.string().trim().email('Enter the email address of your store account.').max(200);
@@ -27,7 +28,7 @@ export async function POST(request: Request): Promise<Response> {
     const session = await requireSession(db, request);
     requireCheckout();
     const input = LoginSchema.parse(await readJson(request));
-    return json(await loginToStore(db, session.checkoutOwnerId ?? session._id, input));
+    return json(await loginToStore(db, session.checkoutOwnerId ?? session._id, input, { defer: work => after(() => work), signal: request.signal }));
   } catch (error) {
     return errorResponse(error);
   }

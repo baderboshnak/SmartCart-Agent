@@ -28,6 +28,7 @@ export function localizedError(t: Messages, error: unknown, fallback = t.generic
     case 'STORE_NOT_LOGGED_IN': return t.retailerExpired;
     case 'STORE_LOGIN_FAILED': return t.lang === 'en' ? value.message || t.retailerLoginError : t.retailerLoginError;
     case 'STORE_LOGIN_UNAVAILABLE': return t.retailerLoginUnavailable;
+    case 'STORE_ACCESS_DENIED': return t.retailerAccessDenied;
     case 'STORE_TRANSFER_FAILED': return t.retailerTransferError;
     case 'STORE_BUSY':
     case 'RATE_LIMITED': return t.retailerBusy;

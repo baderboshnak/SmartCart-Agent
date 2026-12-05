@@ -25,6 +25,7 @@ export const he = {
   "genericError": "משהו השתבש. נסו שוב.",
   "retailerLoginError": "הספק לא הצליח לאמת את פרטי ההתחברות. נסו שוב.",
   "retailerLoginUnavailable": "SmartCart לא הצליח להשלים את שלב ההתחברות מול החנות. נסו שוב בעוד כמה דקות.",
+  "retailerAccessDenied": "החנות חסמה את החיבור מ־SmartCart, ולכן הבקשה לקוד אימות לא נשלחה.",
   "retailerExpired": "החיבור אצל הספק הסתיים. חברו מחדש את החשבון.",
   "retailerBusy": "הספק עמוס. נסו שוב בעוד רגע.",
   "retailerTransferError": "הספק לא אישר את עדכון העגלה. נסו שוב.",

@@ -31,6 +31,7 @@ const defaults = {
     genericError: 'Something went wrong. Try again.',
     retailerLoginError: 'The store could not verify your login details. Try again.',
     retailerLoginUnavailable: 'SmartCart could not complete sign-in with the store. Please try again in a few minutes.',
+    retailerAccessDenied: 'The store refused the connection from SmartCart. No verification code was requested.',
     retailerExpired: 'The store ended your session. Link your account again.',
     retailerBusy: 'The store is busy. Try again in a moment.',
     retailerTransferError: 'The store did not confirm the cart update. Try again.',

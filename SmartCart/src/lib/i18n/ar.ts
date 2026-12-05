@@ -25,6 +25,7 @@ export const ar = {
   "genericError": "حدث خطأ. حاول مجددًا.",
   "retailerLoginError": "تعذّر على المتجر التحقق من بيانات الدخول. حاول مجددًا.",
   "retailerLoginUnavailable": "تعذّر على SmartCart إكمال تسجيل الدخول لدى المتجر. حاول مجددًا بعد بضع دقائق.",
+  "retailerAccessDenied": "رفض المتجر الاتصال من SmartCart، لذلك لم يُطلب رمز تحقق.",
   "retailerExpired": "انتهت جلسة المتجر. أعد ربط الحساب.",
   "retailerBusy": "المتجر مشغول. حاول مجددًا بعد قليل.",
   "retailerTransferError": "لم يؤكّد المتجر تحديث السلة. حاول مجددًا.",

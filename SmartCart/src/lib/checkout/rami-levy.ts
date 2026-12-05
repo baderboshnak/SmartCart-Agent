@@ -76,6 +76,9 @@ export async function startRamiLevyLogin(page: Page, email: string): Promise<boo
   let step = 'loading the sign-in page';
   try {
     const response = await page.goto(HOME, { waitUntil: 'commit' });
+    if (response?.status() === 403) {
+      throw new StoreError('Rami Levy refused access to the sign-in page from the SmartCart server.', 'STORE_ACCESS_DENIED');
+    }
     if (response && !response.ok()) {
       throw new StoreError(`Rami Levy returned HTTP ${response.status()} while loading sign-in.`, 'STORE_LOGIN_UNAVAILABLE');
     }

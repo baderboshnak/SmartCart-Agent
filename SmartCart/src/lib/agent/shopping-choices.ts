@@ -84,8 +84,11 @@ export async function shoppingChoiceQuestion(db: Db, args: z.infer<typeof Shoppi
           (option.productId && option.productId === previous.choice.productId))) {
       throw new ValidationError('Show different choices from the product or preparation the customer used last time.');
     }
+    // An exact product that is not a current catalog offer proving the request's qualifiers
+    // is kept as a product type: the basket matching then chooses among the catalog's versions.
     if (option.productId && (args.kind !== 'product' || !fits(option.productId))) {
-      throw new ValidationError('An exact product choice must use a current catalog offer that proves the requested qualifiers. Offer product types if the catalog has too few exact offers.');
+      const { productId: _unproven, ...productType } = option;
+      return { ...productType, button: option.title };
     }
     const product = option.productId ? products.get(option.productId) : undefined;
     const description = product && !`${option.title} ${option.description}`.includes(product.name)

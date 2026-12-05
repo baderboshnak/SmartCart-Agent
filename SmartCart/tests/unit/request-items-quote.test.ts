@@ -19,3 +19,19 @@ test('a headcount from the request a choice answers ("pizza for 7" → "homemade
   assert.equal(validateRecipePlan(plan, 'פיצה ביתית מאפס', [], 'רוצה פיצה ל 7').plan.servings, 7);
   assert.throws(() => validateRecipePlan({ ...plan, servings: 8 }, 'פיצה ביתית מאפס', [], 'רוצה פיצה ל 7'), /ASSUMED/u);
 });
+
+test('one package for a request with no amount ("רוצה שוקולד") is the default, not an invented quantity', async () => {
+  const { validateDirectItems } = await import('@/lib/shopping/request-items');
+  const item = (quantity: { amount: number; unit: string }) => ({
+    requestText: 'רוצה שוקולד',
+    items: [{ sourceText: 'שוקולד', product: 'שוקולד', coreSearchTerm: 'שוקולד', searchTerms: [], constraintEvidence: [], quantity }]
+  });
+  for (const unit of ['units', 'pack', 'bag']) {
+    assert.equal(validateDirectItems(item({ amount: 1, unit }), 'רוצה שוקולד')[0].quantity.amount, 0);
+  }
+  assert.throws(() => validateDirectItems(item({ amount: 3, unit: 'units' }), 'רוצה שוקולד'), /quantity that wasn't specified/u);
+  const two = item({ amount: 2, unit: 'units' });
+  two.requestText = 'רוצה 2 שוקולד';
+  two.items[0].sourceText = '2 שוקולד';
+  assert.equal(validateDirectItems(two, 'רוצה 2 שוקולד')[0].quantity.amount, 2);
+});

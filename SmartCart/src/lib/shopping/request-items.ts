@@ -1,7 +1,7 @@
 import { validateShoppingPlan, type ValidatedPlanItem } from '@engine/smartcart-request-plan.mjs';
 import { REQUEST_UNITS, shoppingDetailsIn } from '@engine/smartcart-request-coverage.mjs';
 import { isCatalogSearchTerm } from '@engine/smartcart-search.mjs';
-import { CONTAINER_UNITS, normalizeRequestedQuantity } from '@engine/smartcart-package.mjs';
+import { CONTAINER_UNITS, containerType, normalizeRequestedQuantity } from '@engine/smartcart-package.mjs';
 import { isKnownBrand } from '@engine/smartcart-requirement-evidence.mjs';
 import { errorMessage, ValidationError } from '@/lib/shared/errors';
 import type { CartItem, ConstraintEvidence, Quantity } from '@/lib/shared/types';
@@ -144,6 +144,9 @@ export function asksWhichVersion(question: string, message: string): boolean {
   return VERSION_QUESTION.test(question) && !isVagueProductRequest(message) && !CATEGORY_REQUEST.test(message);
 }
 
+const UNSTATED_QUANTITY = /has a quantity that wasn't specified in the request/u;
+const isDefaultOne = (unit: string) => unit === 'units' || containerType(unit) !== undefined;
+
 export function validateDirectItems(
   args: { requestText: string; items: ExtractedItemArgs[] },
   userMessage: string,
@@ -163,22 +166,30 @@ export function validateDirectItems(
       );
     }
   });
+  const validate = (oneIsDefault: boolean) => validateShoppingPlan({
+    items: args.items.map(item => ({
+      sourceText: item.sourceText,
+      product: item.product,
+      coreSearchTerm: item.coreSearchTerm,
+      searchTerms: item.searchTerms ?? [],
+      constraintEvidence: item.constraintEvidence ?? [],
+      // Gemini sometimes represents the default one package as 1 unspecified, or as 1 unit or pack.
+      quantity: item.quantity.amount === 1 && item.quantity.maxAmount === undefined &&
+        (item.quantity.unit === 'unspecified' || (oneIsDefault && isDefaultOne(item.quantity.unit)))
+        ? { amount: 0, unit: 'unspecified' } : item.quantity
+    }))
+  }, requestText);
   let plan;
   try {
-    plan = validateShoppingPlan({
-      items: args.items.map(item => ({
-        sourceText: item.sourceText,
-        product: item.product,
-        coreSearchTerm: item.coreSearchTerm,
-        searchTerms: item.searchTerms ?? [],
-        constraintEvidence: item.constraintEvidence ?? [],
-        // Gemini sometimes represents the default one package as 1 unspecified.
-        quantity: item.quantity.unit === 'unspecified' && item.quantity.amount === 1 && item.quantity.maxAmount === undefined
-          ? { amount: 0, unit: 'unspecified' } : item.quantity
-      }))
-    }, requestText);
+    plan = validate(false);
   } catch (error) {
-    throw new ValidationError(`The extracted items do not match the request wording: ${errorMessage(error)}`);
+    // "I want chocolate" with quantity 1 package: one package is what an unstated amount buys anyway.
+    if (!UNSTATED_QUANTITY.test(errorMessage(error))) throw new ValidationError(`The extracted items do not match the request wording: ${errorMessage(error)}`);
+    try {
+      plan = validate(true);
+    } catch (retry) {
+      throw new ValidationError(`The extracted items do not match the request wording: ${errorMessage(retry)}`);
+    }
   }
   assertNoUnassignedDetails(userMessage, requestText, coveredQuotes);
   return plan.items;

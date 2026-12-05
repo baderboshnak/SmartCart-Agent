@@ -267,7 +267,9 @@ export function StoreCheckout({ storeKey, revision, disabled, ramiLevyBasketUrl,
               <ExternalLink />{fill(notOnline.length ? t.checkoutOpenAnyway : t.checkoutOpenCart, { store })}
             </RetailerCartLink>
           </Button>}
-        <p className="text-xs text-muted-foreground">{retailer === 'rami_levy' ? t.checkoutRamiLevyOpenHint : fill(t.checkoutOpenHint, { store })}</p>
+        {status?.enabled && connection?.connected && (
+          <p className="text-xs text-muted-foreground">{retailer === 'rami_levy' ? t.checkoutRamiLevyOpenHint : fill(t.checkoutOpenHint, { store })}</p>
+        )}
       </div>
 
       {current?.state === 'choice' && (
@@ -326,7 +328,7 @@ export function StoreCheckout({ storeKey, revision, disabled, ramiLevyBasketUrl,
         </div>
       )}
 
-      <details className="group rounded-xl border border-border/70 p-3" open={status ? !status.enabled : false}>
+      <details className="group rounded-xl border border-border/70 p-3" open={status?.enabled === false || Boolean(statusError)}>
         <summary className="cursor-pointer text-sm font-semibold select-none">{splitLines ? fill(t.checkoutManual, { store }) : t.linksTitle}</summary>
         {retailer === 'rami_levy' && ramiLevyBasketUrl && (
           <div className="my-2 space-y-1.5">

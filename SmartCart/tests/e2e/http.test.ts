@@ -12,11 +12,12 @@ import { after, before, describe, test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { saveStoreSession } from '@/lib/db/store-sessions.repository';
 import { getOrCreateCart, mutableFields, saveCart } from '@/lib/db/carts.repository';
+import { collections } from '@/lib/db/mongodb';
 import { createToppingPoll } from '@/lib/db/topping-polls.repository';
 import { listShoppingMemory, previousCart } from '@/lib/db/shopping-memory.repository';
 import { applyUiCartEdit } from '@/lib/shopping/cart-service';
 import { toCartView } from '@/lib/shopping/cart-view';
-import { catalogFixture, referenceItems } from '../helpers/fixtures';
+import { catalogFixture, referenceItems, STORES } from '../helpers/fixtures';
 import { createFakeMatcher } from '../helpers/fake-models';
 import { createTestDatabase, databaseSkipReason, type TestDatabase } from '../helpers/test-db';
 
@@ -49,7 +50,10 @@ describe('SmartCart over HTTP', { skip }, () => {
     const port = await freePort();
     base = `http://127.0.0.1:${port}`;
     server = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '-p', String(port), '-H', '127.0.0.1'], {
-      env: { ...process.env, MONGODB_DB_NAME: testDb.name },
+      env: {
+        ...process.env, MONGODB_DB_NAME: testDb.name,
+        VERCEL: '1', SMARTCART_CHECKOUT_ENABLED: 'true', SMARTCART_STORE_SESSION_KEY: Buffer.alloc(32, 3).toString('base64')
+      },
       stdio: ['ignore', 'pipe', 'pipe']
     });
     server.stdout?.on('data', chunk => { output += chunk; });
@@ -76,7 +80,9 @@ describe('SmartCart over HTTP', { skip }, () => {
   test('serves the app shell and health without secrets', async () => {
     const page = await call('/');
     assert.equal(page.status, 200);
-    assert.match(await page.text(), /SmartCart/u);
+    const html = await page.text();
+    assert.match(html, /SmartCart/u);
+    assert.match(html, /<link\s+rel="icon"[^>]+href="\/favicon\.ico(?:\?[^"]*)?"/u);
     assert.equal(page.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(page.headers.get('x-powered-by'), null);
 
@@ -86,6 +92,49 @@ describe('SmartCart over HTTP', { skip }, () => {
     assert.equal(health.products, catalogFixture.length);
     assert.equal(health.stores.length, 2);
     assert.doesNotMatch(JSON.stringify(health), /mongodb\+srv|AIza/u);
+  });
+
+  test('serves the SmartCart favicon at the browser default URL', async () => {
+    const response = await call('/favicon.ico');
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type') ?? '', /^image\//u);
+    const icon = Buffer.from(await response.arrayBuffer());
+    assert.equal(icon.readUInt16LE(0), 0);
+    assert.equal(icon.readUInt16LE(2), 1);
+    assert.equal(icon.readUInt16LE(4), 3);
+  });
+
+  test('the Vercel checkout status disables linking before reading a login request', async () => {
+    const created = await call('/api/sessions', { method: 'POST' });
+    const cookie = created.headers.get('set-cookie')!.split(';')[0]!;
+    const checkout = await call('/api/checkout', { cookie });
+    assert.equal(checkout.status, 200);
+    assert.equal((await checkout.json()).enabled, false);
+
+    const login = await call('/api/checkout/login', { method: 'POST', cookie, body: '{' });
+    assert.equal(login.status, 403);
+    assert.equal((await login.json()).error.code, 'CHECKOUT_DISABLED');
+  });
+
+  test('a missing supplier photo is a successful empty response and a known photo redirects', async () => {
+    const created = await call('/api/sessions', { method: 'POST' });
+    const cookie = created.headers.get('set-cookie')!.split(';')[0]!;
+    const missing = '7290001201572';
+    const available = '7290000042015';
+    const photo = 'https://res.cloudinary.com/shufersal/image/upload/product-photo.png';
+    await collections.supplierProducts(testDb.db).insertMany([missing, available].map(productCode => ({
+      _id: `offer-v1:shufersal:web:${productCode}`, retailer: 'shufersal', productCode, name: null, url: null,
+      imageUrl: productCode === available ? photo : null, online: true, fetchedAt: new Date(), expiresAt: new Date(Date.now() + 60_000)
+    })));
+    const getPhoto = (code: string) => call(`/api/catalog/product-image?${new URLSearchParams({ id: `${STORES.shufersal}:${code}` })}`, {
+      cookie, redirect: 'manual'
+    });
+    const empty = await getPhoto(missing);
+    assert.equal(empty.status, 204);
+    assert.equal(await empty.text(), '');
+    const image = await getPhoto(available);
+    assert.equal(image.status, 302);
+    assert.equal(image.headers.get('location'), photo);
   });
 
   test('a group link accepts guest votes and reserves building the cart for the host', async () => {

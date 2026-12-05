@@ -179,7 +179,7 @@ How filling works:
 
 #### Deploying
 
-Filling carts needs a long-running Node.js server that can start Chromium. Serverless hosts such as Vercel cannot; there, leave `SMARTCART_CHECKOUT_ENABLED` unset and customers get the product links.
+Filling carts needs a long-running Node.js server that can start Chromium and retain browser sessions across requests. On Vercel, leave `SMARTCART_CHECKOUT_ENABLED` unset and use the official retailer product links. When Vercel exposes its `VERCEL=1` variable, SmartCart disables account linking and cart synchronization even if checkout was enabled in the environment.
 
 The `Dockerfile` builds on Playwright's image, which includes Chromium and its system libraries (keep its tag equal to the `playwright` version in `package.json`). It runs on any container host (Render, Railway, Fly.io, a VPS):
 

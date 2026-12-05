@@ -6,7 +6,7 @@ import { requireSession } from '@/lib/server/session-cookie';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-/** Redirect to the product's photo on the store's own website. */
+/** Redirect to a supplier photo, or let the client render its missing-photo state. */
 export async function GET(request: Request): Promise<Response> {
   try {
     const productId = new URL(request.url).searchParams.get('id');
@@ -14,7 +14,7 @@ export async function GET(request: Request): Promise<Response> {
     const db = await getDb();
     await requireSession(db, request);
     const photo = (await supplierProducts(db, [productId]))[productId]?.imageUrl;
-    if (!photo) return new Response(null, { status: 404, headers: { 'Cache-Control': 'private, max-age=300' } });
+    if (!photo) return new Response(null, { status: 204, headers: { 'Cache-Control': 'private, max-age=60' } });
     return new Response(null, {
       status: 302,
       headers: { Location: photo, 'Cache-Control': 'private, max-age=3600', 'Referrer-Policy': 'no-referrer' }

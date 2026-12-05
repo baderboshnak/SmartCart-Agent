@@ -191,7 +191,7 @@ export function CartItemRow({ item, line, basketComplete, isSplit, revision, bus
             return (
             <div key={product.productId} className="flex items-start justify-between gap-3">
               <div className="flex min-w-0 items-center gap-2.5">
-                <ProductPhoto productId={product.productId} name={name} src={info?.imageUrl} className="size-14" />
+                <ProductPhoto productId={product.productId} name={name} src={info?.imageUrl ?? null} className="size-14" />
                 <div className="min-w-0">
                   <p dir="auto" className="line-clamp-2 text-start text-[0.95rem] font-medium" title={name}>
                     {info?.url ? (

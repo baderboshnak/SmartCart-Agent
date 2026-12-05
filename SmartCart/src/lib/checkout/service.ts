@@ -18,24 +18,27 @@ import { shownBaskets } from '@/lib/shopping/optimizer';
 const RETAILER_NAMES: Record<StoreRetailer, string> = { shufersal: 'Shufersal', rami_levy: 'Rami Levy' };
 const LOGIN_LIMIT = { attempts: 10, windowMs: 10 * 60 * 1000 };
 
-/** True when this server can fill store carts (a hidden browser and an encryption key). */
-export function checkoutEnabled(): boolean {
+function checkoutKey(): Buffer | null {
   const config = getCheckoutConfig();
-  if (!config.enabled) return false;
+  if (!config.enabled) return null;
   try {
-    parseSessionKey(config.sessionKey);
-    return true;
+    return parseSessionKey(config.sessionKey);
   } catch {
-    return false;
+    return null;
   }
 }
 
-function requireCheckout(): Buffer {
-  const config = getCheckoutConfig();
-  if (!config.enabled) {
+/** True when this server can fill store carts (a hidden browser and an encryption key). */
+export function checkoutEnabled(): boolean {
+  return checkoutKey() !== null;
+}
+
+export function requireCheckout(): Buffer {
+  const key = checkoutKey();
+  if (!key) {
     throw new AppError('This SmartCart server cannot fill store carts. Use the product links instead.', { status: 403, code: 'CHECKOUT_DISABLED' });
   }
-  return parseSessionKey(config.sessionKey);
+  return key;
 }
 
 // Login attempts per shopping session, kept in server memory.
@@ -58,9 +61,11 @@ async function guard<T>(retailer: StoreRetailer, action: string, task: () => Pro
     if (error instanceof AppError) throw error;
     // Browser errors can include form values from the Playwright call log.
     // So only the first line is logged, and nothing for the login steps.
-    const reason = error instanceof Error && !/login|code/u.test(action) ? error.message.split('\n')[0]!.slice(0, 200) : '';
+    const signingIn = /login|code/u.test(action);
+    const reason = error instanceof Error && !signingIn ? error.message.split('\n')[0]!.slice(0, 200) : '';
     console.error(`[smartcart] ${retailer} ${action} failed`, error instanceof Error ? error.name : 'Unknown error', reason);
-    throw new StoreError(`${RETAILER_NAMES[retailer]} did not respond as expected. Try again in a minute.`, 'STORE_TRANSFER_FAILED', { cause: error });
+    throw new StoreError(`${RETAILER_NAMES[retailer]} did not respond as expected. Try again in a minute.`,
+      signingIn ? 'STORE_LOGIN_FAILED' : 'STORE_TRANSFER_FAILED', { cause: error });
   }
 }
 

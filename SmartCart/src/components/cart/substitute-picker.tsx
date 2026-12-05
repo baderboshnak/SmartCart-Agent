@@ -251,7 +251,7 @@ export function SubstitutePicker({ target, revision, busy, onEdit, onSaved, onAs
                 )}>
                   <input type="radio" name={radioName} className="sr-only" checked={selected === option.id}
                     disabled={working || option.current || unavailable} onChange={() => setSelected(option.id)} />
-                  <ProductPhoto productId={option.id} name={name} src={info?.imageUrl} className="size-16" />
+                  <ProductPhoto productId={option.id} name={name} src={info?.imageUrl ?? null} className="size-16" />
                   <span className="min-w-0 flex-1">
                     <bdi className="line-clamp-2 text-sm font-semibold"><MixedText text={name} /></bdi>
                     <span className="mt-1 block text-xs text-muted-foreground">{count(option.packageCount, 'package', 'packages')} × {option.packageLabel}</span>

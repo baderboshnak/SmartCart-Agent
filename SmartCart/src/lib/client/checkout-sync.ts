@@ -7,6 +7,8 @@ import { api, ApiError, type CartView, type CheckoutStatus, type TransferResult 
 type SyncResult =
   | { state: 'syncing' }
   | { state: 'saved'; transfer: TransferResult }
+  /** The store cart already holds `count` products the basket does not have: keep or replace them? */
+  | { state: 'choice'; count: number }
   | { state: 'failed'; message: string; code?: string };
 
 type SyncEntry = SyncResult & { revision: number };
@@ -21,6 +23,8 @@ export function useCheckoutSync(cart: CartView | null, busy: boolean) {
   const active = useRef(new Set<StoreRetailer>());
   const generation = useRef(0);
   const statusRequest = useRef(0);
+  /** The customer's answer about products already in a store cart, sent with the next sync. */
+  const choices = useRef<Record<string, 'keep' | 'replace'>>({});
   const eligible = cart?.status === 'COMPLETE' && Boolean(cart.basket?.parts.length);
 
   const refresh = useCallback(async () => {
@@ -58,9 +62,11 @@ export function useCheckoutSync(cart: CartView | null, busy: boolean) {
         active.current.delete(retailer);
         setOrders(previous => ({ ...previous, [storeKey]: { ...result, revision } }));
       };
-      void api.sendToStore(revision, storeKey).then(({ transfer }) => {
+      const existing = choices.current[storeKey];
+      delete choices.current[storeKey];
+      void api.sendToStore(revision, storeKey, existing).then(({ transfer }) => {
         if (transfer.storeKey !== storeKey || transfer.retailer !== retailer) throw new Error('This store order changed. Review your cart and try again.');
-        finish({ state: 'saved', transfer });
+        finish(transfer.existingInStoreCart ? { state: 'choice', count: transfer.existingInStoreCart } : { state: 'saved', transfer });
       }).catch(error => {
         finish({ state: 'failed', message: error instanceof Error ? error.message : String(error),
           ...(error instanceof ApiError ? { code: error.code } : {}) });
@@ -78,14 +84,21 @@ export function useCheckoutSync(cart: CartView | null, busy: boolean) {
     return rest;
   });
 
+  /** Answer the question about products already in the store cart, and sync again. */
+  const choose = (storeKey: string, existing: 'keep' | 'replace') => {
+    choices.current[storeKey] = existing;
+    retry(storeKey);
+  };
+
   function reset() {
     generation.current++;
     statusRequest.current++;
     active.current.clear();
+    choices.current = {};
     setOrders({});
     setStatus(null);
     setStatusError(null);
   }
 
-  return { status, statusError, orders, refresh, retry, reset };
+  return { status, statusError, orders, refresh, retry, choose, reset };
 }

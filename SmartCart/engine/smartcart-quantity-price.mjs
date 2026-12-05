@@ -13,7 +13,8 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { countsPackages, interpretPackage, normalizeRequestedQuantity, parseUnit } from './smartcart-package.mjs';
+import { containerType, countsPackages, interpretPackage, normalizeRequestedQuantity, parseUnit } from './smartcart-package.mjs';
+import { typicalUnitGrams } from './smartcart-produce-weights.mjs';
 import { assertItemContext, exactStoreKey, hasConfirmedRequirements, offerId } from './smartcart-pipeline-context.mjs';
 import { corroborateRequirement, corroborateSizeRequirement, isKnownBrand } from './smartcart-requirement-evidence.mjs';
 
@@ -70,10 +71,19 @@ function evaluateMatch(match, item, requested, hasSpecifiedQuantity, bound) {
     packagesWanted ? plain : interpretPackage(p, item, requested);
   const packageAudit = { originalPackage, packageInterpretation };
   if (!pkgAmount) return skip(packageInterpretation.reason, packageAudit);
-  const wanted = packagesWanted ? {
+  let wanted = packagesWanted ? {
     ...pkgAmount, amountBase: requested.amountBase * pkgAmount.amountBase,
     maxAmountBase: requested.maxAmountBase === null ? null : requested.maxAmountBase * pkgAmount.amountBase
   } : requested;
+  // "2 onions" of produce sold by the kilogram: price the typical weight of two pieces.
+  const estimatedFromUnits = hasSpecifiedQuantity && pkg.isWeighted && wanted.family === 'count' &&
+    pkgAmount.family === 'mass' && !containerType(item.quantity?.unit) ? typicalUnitGrams(item) : null;
+  if (estimatedFromUnits) {
+    wanted = {
+      family: 'mass', base: 'g', amountBase: wanted.amountBase * estimatedFromUnits,
+      maxAmountBase: wanted.maxAmountBase === null ? null : wanted.maxAmountBase * estimatedFromUnits
+    };
+  }
   if (hasSpecifiedQuantity && pkgAmount.family !== wanted.family) {
     return skip('Requested quantity and package units are incompatible', packageAudit);
   }
@@ -128,7 +138,9 @@ function evaluateMatch(match, item, requested, hasSpecifiedQuantity, bound) {
     : 'No quantity specified: assumed one whole package.';
   if (isWeighted) {
     status = 'ESTIMATE_REQUIRES_QUANTITY_CONFIRMATION';
-    note = maxTicks === null
+    note = estimatedFromUnits
+      ? `Estimated at about ${estimatedFromUnits} g per piece; the store weighs the real pieces.`
+      : maxTicks === null
       ? 'Price assumes the store sells exactly the requested quantity; availability, increments and weighing are unverified.'
       : 'Estimated at the lower bound of the requested quantity range. Availability, increments and weighing are unverified.';
   } else if (mixedOnly) {
@@ -155,6 +167,7 @@ function evaluateMatch(match, item, requested, hasSpecifiedQuantity, bound) {
     identityStatus: match.identityStatus,
     requirementChecks: match.requirementChecks,
     preferencesMet: Array.isArray(match.preferencesMet) ? match.preferencesMet : [],
+    ...(estimatedFromUnits ? { estimatedFromUnits: { units: requested.amountBase, gramsPerUnit: estimatedFromUnits } } : {}),
     note
   };
   return { option };

@@ -8,6 +8,8 @@ import { Button } from '@/components/ui/button';
 import { Money } from '@/components/ui/money';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { CartItemRow } from '@/components/cart/cart-item-row';
+import { newestFirst } from '@/lib/client/cart-order';
+import { RemovedItems, UndoButton } from '@/components/cart/cart-history';
 import { RetailerCartLink } from '@/components/cart/retailer-cart-link';
 import { StoreCheckout } from '@/components/cart/store-checkout';
 import { SplitDeliveryNote } from '@/components/cart/split-delivery-note';
@@ -62,7 +64,7 @@ function Notice({ tone, icon: Icon, title, children }: {
 function Stat({ label, value }: { label: string; value: string }) {
   return (
     <div>
-      <dt className="text-xs font-medium opacity-75">{label}</dt>
+      <dt className="text-xs font-medium text-muted-foreground">{label}</dt>
       <dd className="mt-0.5 text-lg font-semibold tabular-nums">{value}</dd>
     </div>
   );
@@ -82,21 +84,22 @@ function BasketSummary({ cart, basket }: { cart: CartView; basket: Basket }) {
     : null;
 
   return (
-    <section className="relative overflow-hidden rounded-[1.75rem] bg-linear-to-br from-hero-1 to-hero-2 p-6 text-hero-foreground shadow-glow animate-in fade-in zoom-in-95 duration-300">
-      <span aria-hidden className="pointer-events-none absolute -end-12 -top-14 size-44 rounded-full bg-white/10" />
-      <span aria-hidden className="pointer-events-none absolute -start-10 -bottom-20 size-40 rounded-full bg-white/5" />
+    // The recommendation summary card (book 6.6): violet frame, amber total.
+    <section className="relative isolate overflow-hidden rounded-[1.75rem] border border-violet/45 bg-linear-to-br from-violet-soft via-card to-card p-6 shadow-glow-violet animate-in fade-in zoom-in-95 duration-300">
+      <span aria-hidden className="pointer-events-none absolute -end-16 -top-20 -z-10 size-52 rounded-full bg-violet/20 blur-2xl" />
+      <span aria-hidden className="pointer-events-none absolute -start-14 -bottom-24 -z-10 size-48 rounded-full bg-primary/15 blur-2xl" />
       <div className="relative">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5 text-xs font-semibold tracking-[0.16em] uppercase opacity-85">
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold tracking-[0.16em] text-violet uppercase">
             {basket.isSplit ? <><Split className="size-3.5" />{t.splitBasket}</> : <><Sparkles className="size-3.5" />{basket.isRecommended ? t.bestBasket : t.chosenStore}</>}
           </span>
           {cart.verification?.passed && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 text-xs font-semibold">
+            <span className="inline-flex items-center gap-1 rounded-full border border-success/40 bg-success/12 px-2.5 py-1 text-xs font-semibold text-success">
               <BadgeCheck className="size-3.5" />{t.catalogPrice}
             </span>
           )}
         </div>
-        <p className="mt-3 font-display text-[3rem] leading-none font-semibold"><Money value={basket.totalPriceIls} /></p>
+        <p className="mt-3 font-display text-[3rem] leading-none font-bold tracking-tight text-gold"><Money value={basket.totalPriceIls} /></p>
         <p className="mt-2 flex items-center gap-1.5 text-sm font-semibold"><Store className="size-4 opacity-85" />{localizedStore(t, basket.storeName)}</p>
         {basket.isSplit && (
           <ul className="mt-2 space-y-0.5 text-xs opacity-90">
@@ -106,16 +109,16 @@ function BasketSummary({ cart, basket }: { cart: CartView; basket: Basket }) {
           </ul>
         )}
         {comparison && !basket.isSplit && (
-          <p className={cn('mt-3 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold', difference! > 0 ? 'bg-gold text-hero-2' : 'bg-white/15')}>
+          <p className={cn('mt-3 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold', difference! > 0 ? 'border border-gold/45 bg-gold/15 text-gold' : 'border border-border bg-secondary/70')}>
             {difference! > 0 ? <TrendingDown className="size-3.5" /> : <Scale className="size-3.5" />}{comparison}
           </p>
         )}
-        <dl className="mt-4 grid grid-cols-3 gap-2 border-t border-white/15 pt-3.5">
+        <dl className="mt-4 grid grid-cols-3 gap-2 border-t border-violet/25 pt-3.5">
           <Stat label={t.statItems} value={String(basket.lines.length)} />
           <Stat label={t.statPreferences} value={basket.preferencesPossible ? `${basket.preferencesSatisfied}/${basket.preferencesPossible}` : '—'} />
           <Stat label={t.statPackages} value={String(basket.packageCount)} />
         </dl>
-        {cart.selectedStoreUnavailable && <p className="mt-3 rounded-xl bg-white/12 px-3 py-2 text-xs">{t.selectedStoreUnavailable}</p>}
+        {cart.selectedStoreUnavailable && <p className="mt-3 rounded-xl bg-secondary/70 px-3 py-2 text-xs">{t.selectedStoreUnavailable}</p>}
       </div>
     </section>
   );
@@ -230,7 +233,16 @@ export function CartPanel({ cart, busy, onEdit, onAsk }: { cart: CartView | null
   if (!cart) {
     return <div className="flex items-center gap-2 py-10 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />{t.loadingCart}</div>;
   }
-  if (cart.status === 'EMPTY') return <div className="space-y-6"><EmptyCart /><RetailerCartLinks /></div>;
+  if (cart.status === 'EMPTY') {
+    return (
+      <div className="space-y-6">
+        {cart.canUndo && <div className="flex justify-end"><UndoButton cart={cart} busy={busy} onEdit={onEdit} /></div>}
+        <EmptyCart />
+        <RemovedItems cart={cart} busy={busy} onEdit={onEdit} />
+        <RetailerCartLinks />
+      </div>
+    );
+  }
 
   const basket = cart.basket;
   const checkoutParts = cart.status === 'COMPLETE' ? basket?.parts ?? [] : [];
@@ -242,6 +254,7 @@ export function CartPanel({ cart, busy, onEdit, onAsk }: { cart: CartView | null
 
   return (
     <div className="space-y-6">
+      {cart.canUndo && <div className="flex justify-end"><UndoButton cart={cart} busy={busy} onEdit={onEdit} /></div>}
       {basket && <BasketSummary cart={cart} basket={basket} />}
 
       {cart.status === 'NEEDS_CALCULATION' && (
@@ -297,6 +310,8 @@ export function CartPanel({ cart, busy, onEdit, onAsk }: { cart: CartView | null
         ? checkoutParts.map(part => (
           <StoreCheckout key={part.storeKey} storeKey={part.storeKey} revision={cart.revision} disabled={busy}
             ramiLevyBasketUrl={part.ramiLevyBasketUrl}
+            lines={basket?.lines.filter(line => line.storeKey === part.storeKey) ?? []}
+            cartItems={cart.items} onEdit={onEdit} onAsk={onAsk}
             products={basket?.lines.filter(line => line.storeKey === part.storeKey).flatMap(line => line.products) ?? []}
             splitLines={basket?.isSplit ? basket.lines.filter(line => line.storeKey === part.storeKey) : undefined} />
         ))
@@ -319,12 +334,14 @@ export function CartPanel({ cart, busy, onEdit, onAsk }: { cart: CartView | null
           )}
         </div>
         <ul className="space-y-3">
-          {cart.items.map(item => (
+          {newestFirst(cart.items).map(item => (
             <CartItemRow key={item.id} item={item} line={lines.get(item.id)} basketComplete={Boolean(basket)} isSplit={Boolean(basket?.isSplit)}
               revision={cart.revision} busy={busy} onEdit={onEdit} onAsk={onAsk} />
           ))}
         </ul>
       </section>
+
+      <RemovedItems cart={cart} busy={busy} onEdit={onEdit} />
 
       {cart.missingItems.length > 0 && (
         <Notice tone="warning" icon={AlertTriangle} title={t.missingEverywhereTitle}>

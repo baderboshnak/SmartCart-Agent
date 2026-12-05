@@ -30,6 +30,8 @@ export interface ProductLink extends Omit<TransferLine, 'productCode'> {
   /** The store's own product code, when known (Shufersal "P_…", Rami Levy item id). */
   onlineCode: string | null;
   lookupFailed?: boolean;
+  /** Produce sold by weight: the estimated grams. The customer adds it on the store's site. */
+  weighedGrams?: number;
 }
 
 export type TransferLineStatus = 'ADDED' | 'SENT_UNCONFIRMED' | 'NOT_FOUND_ONLINE' | 'FAILED';
@@ -42,11 +44,59 @@ export interface TransferLineResult extends Omit<TransferLine, 'productCode'> {
   url: string;
 }
 
+/** By online product code: what SmartCart set in the customer's store cart, and the product's barcode. */
+export type ManagedItems = Record<string, { quantity: number; productCode: string }>;
+
+/** What to do with products already in the store cart that the basket does not have. */
+export type ExistingCartChoice = 'keep' | 'replace';
+
+export interface StoreTransferOptions {
+  managed?: ManagedItems;
+  /** Barcodes another order of the same basket sends to this retailer. */
+  keep?: string[];
+  /** Online codes of products the customer chose to keep in the store cart. */
+  keptExisting?: string[];
+  /** The customer's answer, when the store cart holds products the basket does not have. */
+  existing?: ExistingCartChoice;
+}
+
+/** What one store transfer did: its lines, what SmartCart now manages there, and what it took out. */
+export interface StoreTransferOutcome {
+  lines: TransferLineResult[];
+  managed: ManagedItems;
+  /** Products an earlier transfer added that the basket no longer has, now removed. */
+  removed: number;
+  keptExisting: string[];
+  /**
+   * Set when nothing was written: the store cart already holds these products (online codes) that
+   * are not in the basket, and the customer has not said whether to keep them.
+   */
+  existing: string[] | null;
+}
+
+/** Which products are the customer's own, and which of them go (`replace`) or stay (`keep`). */
+export function existingProducts(cartCodes: Iterable<string>, ownedBySmartCart: Set<string>, options: StoreTransferOptions): {
+  ask: string[] | null; remove: string[]; keptExisting: string[];
+} {
+  const own = [...cartCodes].filter(code => !ownedBySmartCart.has(code));
+  if (options.existing === 'replace') return { ask: null, remove: own, keptExisting: [] };
+  const known = new Set(options.keptExisting ?? []);
+  if (options.existing !== 'keep' && own.some(code => !known.has(code))) return { ask: own, remove: [], keptExisting: [...known] };
+  return { ask: null, remove: [], keptExisting: own };
+}
+
 export interface TransferResult {
   retailer: StoreRetailer;
   storeKey: string;
   lines: TransferLineResult[];
   added: number;
+  /** Products from an earlier SmartCart basket taken out of the store cart. */
+  removed: number;
+  /**
+   * Nothing was sent yet: the store cart already holds this many products the basket does not have.
+   * Send again with `existing` set to keep them or replace them.
+   */
+  existingInStoreCart: number | null;
   unconfirmed: number;
   failed: number;
   /** Open this on any device, signed in to the same store account, to see the filled cart. */

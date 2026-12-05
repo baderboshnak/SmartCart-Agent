@@ -9,6 +9,9 @@ const SUGGESTION_STYLES = [
   { icon: Languages, tile: 'bg-tint-sky/12 text-tint-sky' }
 ];
 const STEP_ICONS = [MessageSquareText, ScanSearch, BadgeCheck];
+// The three signal colors of the book's home screen: talk (blue), compare (green), approve (violet).
+const STEP_EDGES = ['var(--primary)', 'var(--success)', 'var(--violet)'];
+const STEP_TEXT = ['text-primary', 'text-success', 'text-violet'];
 // A playful row of groceries at the top of the hero. Purely decorative.
 const TILES = [
   { emoji: '🥛', tilt: '-rotate-6', delay: '0s' },
@@ -24,35 +27,36 @@ export function Welcome({ onPick, onVoice, disabled }: { onPick: (text: string) 
   const t = useMessages();
   return (
     <div className="flex flex-col gap-10 pb-4">
-      <section className="relative overflow-hidden rounded-[2rem] bg-linear-to-br from-hero-1 to-hero-2 px-5 py-8 text-center text-hero-foreground shadow-glow sm:px-12 sm:py-14 animate-in fade-in slide-in-from-bottom-2 duration-500">
-        <span aria-hidden className="pointer-events-none absolute -end-24 -top-28 size-80 rounded-full bg-white/10" />
-        <span aria-hidden className="pointer-events-none absolute -start-20 -bottom-36 size-80 rounded-full bg-white/6" />
+      <section className="relative isolate overflow-hidden rounded-[2rem] border border-primary/25 bg-card/55 px-5 py-9 text-center shadow-lift sm:px-12 sm:py-14 animate-in fade-in slide-in-from-bottom-2 duration-500">
+        <span aria-hidden className="aurora pointer-events-none absolute -top-40 start-1/2 -z-10 size-[30rem] -translate-x-1/2 rounded-full bg-primary/25 blur-3xl rtl:translate-x-1/2" />
+        <span aria-hidden className="aurora pointer-events-none absolute -end-28 -bottom-40 -z-10 size-96 rounded-full bg-violet/20 blur-3xl [animation-delay:-7s]" />
+        <span aria-hidden className="pointer-events-none absolute inset-x-10 top-0 h-px hairline-glow" />
         <div className="relative mx-auto flex max-w-2xl flex-col items-center gap-4 sm:gap-5">
           <div aria-hidden className="flex items-center gap-2 sm:gap-3.5">
             {TILES.map(tile => (
-              <span key={tile.emoji} className={cn('float-soft flex size-11 items-center justify-center rounded-2xl bg-card text-[1.4rem] shadow-lift sm:size-14 sm:text-[1.75rem]', tile.tilt)} style={{ animationDelay: tile.delay }}>
+              <span key={tile.emoji} className={cn('float-soft flex size-11 items-center justify-center rounded-2xl border border-white/10 bg-secondary/80 text-[1.4rem] shadow-lift backdrop-blur sm:size-14 sm:text-[1.75rem]', tile.tilt)} style={{ animationDelay: tile.delay }}>
                 {tile.emoji}
               </span>
             ))}
           </div>
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3.5 py-1.5 text-sm font-semibold">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-primary/35 bg-primary/10 px-3.5 py-1.5 text-sm font-semibold text-accent-foreground">
             <Sparkles className="size-4 text-gold" />{t.welcomeEyebrow}
           </span>
-          <h1 className="font-display text-[1.95rem] leading-[1.06] font-semibold tracking-tight text-balance sm:text-[3.2rem]">{t.welcomeTitle}</h1>
-          <p className="max-w-xl text-[0.95rem] leading-relaxed text-pretty text-hero-foreground/85 sm:text-lg">{t.welcomeBody}</p>
+          <h1 className="text-gradient font-display text-[2rem] leading-[1.08] font-bold tracking-tight text-balance sm:text-[3.3rem]">{t.welcomeTitle}</h1>
+          <p className="max-w-xl text-[0.95rem] leading-relaxed text-pretty text-muted-foreground sm:text-lg">{t.welcomeBody}</p>
           <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-3 pt-1">
             {onVoice && (
               <button
                 type="button"
                 onClick={onVoice}
                 disabled={disabled}
-                className="inline-flex items-center gap-2.5 rounded-full bg-card py-2 ps-2 pe-5 text-base font-semibold text-foreground shadow-lift transition hover:-translate-y-0.5 focus-visible:ring-4 focus-visible:ring-white/40 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-60"
+                className="inline-flex items-center gap-2.5 rounded-full border border-success/50 bg-success/12 py-2 ps-2 pe-5 text-base font-semibold text-foreground shadow-glow-success transition hover:-translate-y-0.5 hover:bg-success/18 focus-visible:ring-4 focus-visible:ring-success/30 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-60"
               >
-                <span className="flex size-9 items-center justify-center rounded-full bg-linear-to-br from-hero-1 to-hero-2 text-hero-foreground"><Mic className="size-[1.1rem]" /></span>
+                <span className="flex size-9 items-center justify-center rounded-full bg-success text-background"><Mic className="size-[1.1rem]" /></span>
                 {t.voiceStart}
               </button>
             )}
-            <span className="inline-flex items-center gap-2 text-sm font-medium text-hero-foreground/80"><Keyboard className="size-4" />{t.orType}</span>
+            <span className="inline-flex items-center gap-2 text-sm font-medium text-muted-foreground"><Keyboard className="size-4" />{t.orType}</span>
           </div>
         </div>
       </section>
@@ -69,7 +73,7 @@ export function Welcome({ onPick, onVoice, disabled }: { onPick: (text: string) 
                 type="button"
                 disabled={disabled}
                 onClick={() => onPick(suggestion.text)}
-                className="group flex items-start gap-4 rounded-3xl border border-border/70 bg-card p-5 text-start shadow-soft transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-lift focus-visible:ring-4 focus-visible:ring-ring/30 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-60"
+                className="group flex items-start gap-4 rounded-3xl border border-border/70 bg-card/75 p-5 text-start shadow-soft backdrop-blur transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-glow-primary focus-visible:ring-4 focus-visible:ring-ring/30 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-60"
               >
                 <span className={cn('flex size-12 shrink-0 items-center justify-center rounded-2xl', style.tile)}>
                   <Icon className="size-6" />
@@ -91,10 +95,10 @@ export function Welcome({ onPick, onVoice, disabled }: { onPick: (text: string) 
           {t.howSteps.map((step, index) => {
             const Icon = STEP_ICONS[index] ?? BadgeCheck;
             return (
-              <li key={step.title} className="rounded-3xl border border-border/70 bg-card/80 p-5 shadow-soft">
+              <li key={step.title} className="edge-card rounded-3xl bg-card/75 p-5 shadow-soft backdrop-blur transition-all duration-200" style={{ ['--edge' as string]: STEP_EDGES[index] }}>
                 <div className="flex items-center justify-between">
-                  <span className="flex size-9 items-center justify-center rounded-full bg-linear-to-br from-hero-1 to-hero-2 text-sm font-bold text-hero-foreground">{index + 1}</span>
-                  <Icon className="size-5 text-primary" />
+                  <span className={cn('flex size-9 items-center justify-center rounded-full border border-current/40 bg-current/10 font-display text-sm font-bold', STEP_TEXT[index])}>{index + 1}</span>
+                  <Icon className={cn('size-5', STEP_TEXT[index])} />
                 </div>
                 <p className="mt-4 text-[1.05rem] font-semibold">{step.title}</p>
                 <p className="mt-1.5 text-[0.95rem] leading-relaxed text-muted-foreground">{step.body}</p>

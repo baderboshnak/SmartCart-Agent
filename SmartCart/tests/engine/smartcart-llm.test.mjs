@@ -382,3 +382,38 @@ test('saved legacy plans catch the original omission and new plans reject stripp
   current.items[0].requirements = [];
   assert.throws(() => assertShoppingPlanCoverage(current), /inconsistent requirements/);
 });
+
+test('a greeting, "and I want" between items, and a "ran out" reason are not shopping wording', () => {
+  const saved = value => ({ ...value, requirements: [], preferences: [] });
+  const snickers = saved(item('סניקרז 5 יח', 'סניקרז', 'סניקרז', 5, 'units'));
+  const detergent = saved(item('חומר לכביסה', 'חומר לכביסה', 'חומר כביסה', 0, 'unspecified'));
+  const userRequest = `היי אני רוצה ${snickers.sourceText} ורוצה ${detergent.sourceText} נגמר לי`;
+  assert.doesNotThrow(() => assertShoppingPlanCoverage({ userRequest, items: [snickers, detergent] }));
+  const withReason = saved(item('חומר לכביסה נגמר לי', 'חומר לכביסה', 'חומר כביסה', 0, 'unspecified'));
+  assert.doesNotThrow(() => assertShoppingPlanCoverage({ userRequest, items: [snickers, withReason] }));
+  const loaf = saved(bread);
+  const dozen = saved(eggs);
+  assert.doesNotThrow(() => assertShoppingPlanCoverage({
+    userRequest: `${loaf.sourceText} and I also need ${dozen.sourceText}, we ran out`, items: [loaf, dozen]
+  }));
+  assert.throws(() => assertShoppingPlanCoverage({
+    userRequest: `${loaf.sourceText} and fresh ${dozen.sourceText}`, items: [loaf, dozen]
+  }), /coverage leaves "fresh" unassigned/);
+});
+
+test('"start a new cart with" is not shopping wording', () => {
+  const tomatoes = { ...item('עגבניות', 'עגבניות', 'עגבניות', 0, 'unspecified'), requirements: [], preferences: [] };
+  assert.doesNotThrow(() => assertShoppingPlanCoverage({ userRequest: 'תתחיל סל חדש עם עגבניות', items: [tomatoes] }));
+  const eggs = { ...item('eggs', 'eggs', 'ביצים', 0, 'unspecified'), requirements: [], preferences: [] };
+  assert.doesNotThrow(() => assertShoppingPlanCoverage({ userRequest: 'start a new cart with eggs', items: [eggs] }));
+});
+
+test('"one" after the noun ("פלפל אדום אחד") is a count of one', () => {
+  const pepper = { ...item('פלפל אדום אחד', 'פלפל אדום', 'פלפל אדום', 1, 'units'), requirements: [], preferences: [] };
+  const onions = { ...item('2 בצלים', 'בצלים', 'בצל', 2, 'units'), requirements: [], preferences: [] };
+  assert.doesNotThrow(() => assertShoppingPlanCoverage({ userRequest: '2 בצלים, פלפל אדום אחד', items: [onions, pepper] }));
+  const unspecified = { ...pepper, quantity: { amount: 0, unit: 'unspecified' } };
+  assert.throws(() => assertShoppingPlanCoverage({ userRequest: 'פלפל אדום אחד', items: [unspecified] }), /quantity/u);
+  const three = { ...pepper, quantity: { amount: 3, unit: 'units' } };
+  assert.throws(() => assertShoppingPlanCoverage({ userRequest: 'פלפל אדום אחד', items: [three] }), /quantity/u);
+});

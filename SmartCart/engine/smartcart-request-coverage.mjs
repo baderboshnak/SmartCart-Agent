@@ -5,11 +5,19 @@ import { CONTAINER_UNITS, containerType, normalizeAmount, parseUnit } from './sm
 const LEAD_IN = /^(?:i|d|want|need|would|like|please|add|buy|get|me|find|can|could|you|to|some|my|a|shopping|list|for|here|is|s|אני|צריך|צריכה|רוצה|בבקשה|לקנות|תוסיף|תוסיפי|אשמח|קנה|קני|לי|לקבל|רשימת|קניות|بدي|أريد|اريد|أحتاج|احتاج|أشتري|اشتري|أريدك|شراء|لي|رجاء|من|فضلك|я|хочу|хотел|хотела|бы|мне|нужно|надо|пожалуйста|добавь|добавьте|купи|купить|найди)$/iu;
 const SHOPPING_INTRO = /^\s*(?:i\s+(?:could|can)\s+use|i(?:['’]m|\s+am)\s+looking\s+for)\b/iu;
 const SHOPPING_LIST_INTRO = /^\s*(?:i\s+(?:want|would\s+like)\s+to\s+)?(?:make|prepare)\s+(?:me\s+)?(?:a\s+)?(?:shopping|grocery)\s+list(?:\s+(?:of|with))?\b/iu;
+// "תתחיל סל חדש עם עגבניות", "start a new cart with tomatoes": the new cart itself is not a product.
+const NEW_CART_INTRO = /^\s*(?:(?:תתחיל|תתחילי|נתחיל|להתחיל|התחל|תפתח|לפתוח)\s+)?(?:סל|עגלה)\s+(?:קניות\s+)?חדש(?:ה)?(?:\s+(?:עם|של|ב))?(?=\s|$)|^\s*(?:(?:start|begin|open)\s+)?(?:a\s+)?new\s+(?:cart|basket)(?:\s+(?:with|of))?(?=\s|$)/iu;
 const ENGLISH_COOKING_GOAL = /^(?:(?:i\s+(?:want|need|plan|would\s+like)|i(?:['’]m|\s+am)\s+(?:going|planning))\s+to\s+)?(?:make|cook|bake|prepare)\s+[\p{L}\p{N}][^,;.!?\n]*[.!?]?$/iu;
 const HEBREW_COOKING_GOAL = /^(?:(?:אני\s+)?(?:רוצה|צריך|צריכה|מתכנן|מתכננת|בא לי)\s+)?(?:להכין|לבשל|לאפות)\s+[\p{L}\p{N}][^,;.!?\n]*[.!?]?$/u;
 const RUSSIAN_COOKING_GOAL = /^(?:(?:я\s+)?(?:хочу|собираюсь|планирую)\s+)?(?:приготовить|испечь|сделать|сварить)\s+[^,;.!?\n]+[.!?]?$/iu;
 const ADDED_SHOPPING_CLAUSE = /\b(?:and|then)\s+(?:(?:i|we)\s+)?(?:want|need|buy|get|pick up)\b/iu;
 const UNSPECIFIED_MEAL = /^(?:i\s+(?:want|need|would\s+like)\s+)?(?:something|anything)\s+for\s+(?:breakfast|lunch|dinner|a meal)[.!?]?$/iu;
+// Greetings before the list: "היי, אני רוצה...", "hi, I need...".
+const GREETING = /^(?:hi|hey|hello|היי|הי|שלום|مرحبا|اهلا|أهلا|привет|здравствуйте)$/iu;
+// "and I also want" between items, with the joined Hebrew or Arabic "and" ("ורוצה", "وبدي").
+const CLAUSE_INTRO = /^(?:ו|و)?(?:i|we|want|need|would|like|to|buy|get|add|me|us|אני|אנחנו|רוצה|רוצים|צריך|צריכה|צריכים|לקנות|לי|לנו|בנוסף|תוסיף|תוסיפי|بدي|أريد|اريد|أحتاج|احتاج|لي|я|мы|мне|нам|хочу|хотим|нужно|надо|купить|добавь)$/iu;
+// Why the customer needs it, which says nothing about the product: "נגמר לי", "we ran out".
+const RAN_OUT = /(?<![\p{L}\p{M}])(?:(?:כי|ש)\s*)?(?:נגמר|נגמרה|נגמרו|אזל|אזלה|אזלו)(?:\s+(?:לי|לנו))?(?:\s+(?:בבית))?(?![\p{L}\p{M}])|(?<!\p{L})(?:(?:because|since|as)\s+)?(?:(?:i|we)(?:['’]ve|\s+have)?\s+(?:just\s+|already\s+)?)?(?:ran|run)\s+out(?:\s+of\s+(?:it|them))?(?!\p{L})|(?<!\p{L})(?:у\s+(?:меня|нас)\s+)?закончил(?:ся|ась|ось|ись)(?:\s+у\s+(?:меня|нас))?(?!\p{L})|(?<!\p{L})(?:خلص|خلصت|نفد|نفدت)(?:\s+(?:عندي|عندنا))?(?!\p{L})/giu;
 const SEPARATOR = /^(?:and|plus|also|as|well|then|please|thanks|thank|you|ו|וגם|גם|וכן|בבקשה|תודה|و|وأيضا|أيضا|ثم|شكرا|и|или|а|также|ещё|еще|спасибо|пожалуйста)$/iu;
 const CHOICE_WORD = /(?<![\p{L}\p{N}])(?:or|או|أو|او|или)(?![\p{L}\p{N}])/giu;
 const CHOICE_GAP = /^\s*[,،]?\s*(?:or|او|أو|או|или)\s*$/iu;
@@ -78,6 +86,7 @@ const WORD_AMOUNTS = new Map([
   ['ثماني', 8], ['ثمانية', 8], ['تماني', 8], ['تمانية', 8], ['تسع', 9], ['تسعة', 9],
   ['عشر', 10], ['عشرة', 10], ['دزينة', 12]
 ]);
+const POSTFIX_ONE = /(?<![\p{L}\p{N}])(?:אחד|אחת|one|واحد|واحدة|один|одна|одну|одно)\s*[.!?,]?\s*$/iu;
 // "ליטר וחצי", "2 kilos and a half", "كيلو ونص": the half after a unit adds 0.5.
 // The joined "and" may already be blanked by withoutJoinedAnd.
 const HALF_SUFFIX = /^\s*(?:ו?\s*חצי|and\s+a\s+half|و?\s*نصف?)(?![\p{L}\p{M}])/iu;
@@ -154,8 +163,10 @@ function bareUnit(source, item, identity) {
 }
 
 function assertGap(text, position, leading) {
-  const gap = leading ? text.replace(SHOPPING_INTRO, '').replace(SHOPPING_LIST_INTRO, '') : text;
-  const unexpected = words(gap).find(word => !SEPARATOR.test(word) && !(leading && LEAD_IN.test(word)));
+  const reasonless = text.replace(RAN_OUT, ' ');
+  const gap = leading ? reasonless.replace(NEW_CART_INTRO, '').replace(SHOPPING_INTRO, '').replace(SHOPPING_LIST_INTRO, '') : reasonless;
+  const unexpected = words(gap).find(word => !SEPARATOR.test(word) && !CLAUSE_INTRO.test(word) &&
+    !(leading && (LEAD_IN.test(word) || GREETING.test(word))));
   if (unexpected) throw new Error(`Shopping item coverage leaves ${JSON.stringify(unexpected)} unassigned near character ${position + 1}.`);
   if (/[%٪]/u.test(text)) throw new Error(`Shopping item coverage leaves a percentage sign unassigned near character ${position + 1}.`);
 }
@@ -271,7 +282,7 @@ export function assertProductPhrase(item, index) {
       const right = Math.min(end, span.end) - start;
       if (left < right) detail = detail.slice(0, left) + ' '.repeat(right - left) + detail.slice(right);
     }
-    const remainder = words(detail.replace(/^\s*either\b/iu, '')
+    const remainder = words(detail.replace(/^\s*either\b/iu, '').replace(RAN_OUT, ' ')
       .replace(/(?<!\p{L})(?:ו|و)[-־ـ]?(?=\p{N})/gu, '')
       .replace(OPTIONAL_CUE, ' ').replace(MANDATORY_CUE, ' '));
     if (remainder.some(word => /\p{L}/u.test(word) && !DETAIL_WORD.test(word) && !SEPARATOR.test(word) &&
@@ -377,6 +388,13 @@ export function assertRequestedQuantity(item, index) {
     const bare = bareUnit(source, item, identity);
     if (bare) {
       assertBareUnit(item, source, bare, { actual, unspecified }, index);
+      return;
+    }
+    // Hebrew, Arabic and Russian put "one" after the noun: "פלפל אדום אחד" is a count of one.
+    if (POSTFIX_ONE.test(source)) {
+      const one = (actual?.family === 'count' && actual.amountBase === 1) ||
+        (containerType(item.quantity?.unit) && item.quantity?.amount === 1);
+      if (!one) throw new Error(`Item ${index + 1} changes the explicit quantity "one" in the request.`);
       return;
     }
     if (!unspecified) {

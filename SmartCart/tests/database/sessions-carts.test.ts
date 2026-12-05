@@ -3,7 +3,7 @@ import { after, before, describe, test } from 'node:test';
 import type { CatalogRecord, EngineItem } from '@engine/engine-types.mjs';
 import type { MatchDecision } from '@engine/smartcart-matcher.mjs';
 import { countRecentRuns, createAgentRun, finishAgentRun, getAgentRun } from '@/lib/db/agent-runs.repository';
-import { getCart, getOrCreateCart, mutableFields, saveCart } from '@/lib/db/carts.repository';
+import { getCart, getOrCreateCart, mutableFields, restoreRemovedItem, saveCart, undoCart } from '@/lib/db/carts.repository';
 import { invalidateProducts, saveCachedDecisions } from '@/lib/db/match-cache.repository';
 import { collections } from '@/lib/db/mongodb';
 import {
@@ -26,6 +26,42 @@ describe('sessions, carts and runs in MongoDB', { skip: databaseSkipReason }, ()
   let testDb: TestDatabase;
   before(async () => { testDb = await createTestDatabase(); });
   after(async () => { await testDb?.cleanup(); });
+
+  test('removed products can be put back, and undo takes back a whole request', async () => {
+    const { session } = await createSession(testDb.db);
+    const add = (product: string) => ({ op: 'add_items' as const, items: [{
+      product, searchTerms: [product], sourceText: product, requirements: [], preferences: [], constraintEvidence: [], quantity: { amount: 0, unit: 'unspecified' as const }
+    }] });
+    let cart = await getOrCreateCart(testDb.db, session._id);
+    cart = await saveCart(testDb.db, session._id, cart.revision, mutableFields(applyCartOperations(cart, [add('לחם')]).cart));
+    cart = await saveCart(testDb.db, session._id, cart.revision, mutableFields(applyCartOperations(cart, [add('חלב')]).cart));
+    const bread = cart.items[0]!;
+
+    // Removing a product lists it; prices-only saves add no undo step.
+    cart = await saveCart(testDb.db, session._id, cart.revision, mutableFields(applyCartOperations(cart, [{ op: 'remove_items', itemIds: [bread.id] }]).cart));
+    assert.deepEqual(cart.removedItems?.map(entry => entry.item.product), ['לחם']);
+    const steps = cart.history?.length;
+    cart = await saveCart(testDb.db, session._id, cart.revision, { ...mutableFields(cart) });
+    assert.equal(cart.history?.length, steps);
+
+    cart = await restoreRemovedItem(testDb.db, session._id, cart.revision, bread.id);
+    assert.deepEqual(cart.items.map(item => item.product), ['חלב', 'לחם']);
+    assert.deepEqual(cart.removedItems, []);
+
+    // One chat request saves twice; undo takes both saves back.
+    cart = await saveCart(testDb.db, session._id, cart.revision, mutableFields(applyCartOperations(cart, [add('ביצים')]).cart), { group: 'msg_1' });
+    cart = await saveCart(testDb.db, session._id, cart.revision, mutableFields(applyCartOperations(cart, [add('גבינה')]).cart), { group: 'msg_1' });
+    const versionBefore = cart.itemsVersion;
+    cart = await undoCart(testDb.db, session._id, cart.revision);
+    assert.deepEqual(cart.items.map(item => item.product), ['חלב', 'לחם']);
+    assert.equal(cart.calculation, null);
+    assert.ok(cart.itemsVersion > versionBefore, 'no earlier calculation looks current');
+
+    // Undo again: before bread was put back.
+    cart = await undoCart(testDb.db, session._id, cart.revision);
+    assert.deepEqual(cart.items.map(item => item.product), ['חלב']);
+    assert.deepEqual(cart.removedItems?.map(entry => entry.item.product), []);
+  });
 
   test('25. the cart is persisted in MongoDB and survives reloads', async () => {
     const { session } = await createSession(testDb.db);

@@ -8,10 +8,12 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: 'bg-linear-to-b from-primary to-primary-strong text-primary-foreground shadow-glow hover:brightness-110',
+        default: 'bg-linear-to-b from-primary to-primary-strong text-primary-foreground shadow-glow hover:-translate-y-px hover:brightness-110',
+        // Approval actions (book 6.6: the green "Approve Cart").
+        success: 'border border-success/55 bg-success/15 text-success shadow-glow-success hover:-translate-y-px hover:bg-success/22',
         secondary: 'bg-secondary text-secondary-foreground hover:bg-secondary/80',
         soft: 'bg-accent text-accent-foreground hover:bg-accent/70',
-        outline: 'border border-border bg-card text-foreground shadow-soft hover:border-primary/30 hover:bg-accent/50',
+        outline: 'border border-border bg-card/70 text-foreground shadow-soft hover:border-primary/45 hover:bg-accent/50',
         ghost: 'text-foreground/80 hover:bg-accent/70 hover:text-foreground',
         destructive: 'bg-destructive text-destructive-foreground hover:bg-destructive/90',
         link: 'text-primary underline-offset-4 hover:underline'

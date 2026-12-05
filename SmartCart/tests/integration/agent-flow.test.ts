@@ -245,6 +245,26 @@ describe('agent end to end with MongoDB and a scripted Gemini', { skip: database
     assert.equal(selectBasket(result.cart).basket?.items[2]?.products[0]?.productCode, carton);
   });
 
+  test('a travel drink whose container no catalog product documents is rejected before the plan is saved', async () => {
+    const { session } = await createSession(testDb.db);
+    const carton = '7299000000996';
+    await addMealOffers([{ code: carton, name: 'מיץ תפוחים קרטון 200 מ״ל', amount: 200, unit: 'ml', price: 3 }]);
+    const request = 'תרכיב לי סל לארוחת בוקר לדרך';
+    const plan = (drink: Record<string, unknown>) => ({ name: 'addTravelBreakfast', args: {
+      requestText: request, dish: 'כריך לדרך', servings: 1, servingsSource: 'ASSUMED', eveningPrep: 'להכין בערב ולעטוף.',
+      ingredients: [{ name: 'bread', coreSearchTerm: 'לחם', quantity: { amount: 100, unit: 'g' } }], drink
+    } });
+    const result = await send(session._id, request, scriptedModel([
+      functionCallTurn([plan({ name: 'מיץ תפוחים', coreSearchTerm: 'מיץ תפוחים', quantity: { amount: 1, unit: 'bottle' } })]),
+      functionCallTurn([plan({ name: 'מיץ תפוחים', coreSearchTerm: 'מיץ תפוחים', quantity: { amount: 1, unit: 'carton' } })]),
+      textTurn('done')
+    ]));
+    const travel = result.events.filter(event => event.type === 'tool.completed' && event.tool === 'addTravelBreakfast');
+    assert.deepEqual(travel.map(event => event.type === 'tool.completed' && event.status), ['error', 'ok']);
+    assert.deepEqual(result.cart.items.at(-1)?.quantity, { amount: 1, unit: 'carton' });
+    assert.equal(result.cart.recipePlans.length, 1);
+  });
+
   test('a produce waste preview verifies each basket total and leftover grams without editing the cart', async () => {
     const { session } = await createSession(testDb.db);
     const small = '7299000000118';
@@ -766,30 +786,34 @@ describe('agent end to end with MongoDB and a scripted Gemini', { skip: database
     assert.deepEqual(await listShoppingMemory(testDb.db, personal._id), []);
   });
 
-  test('a new shopping request keeps the current cart until append, replace, or keep is selected', async () => {
+  test('a new product type joins the cart, and a repeated one waits until append, replace, or keep is selected', async () => {
     const { session } = await createSession(testDb.db);
     const optimize = functionCallTurn([{ name: 'optimizeBasket', args: {} }]);
     const add = (product: string, coreSearchTerm: string, requestText = product) => functionCallTurn([{ name: 'addItems', args: {
       requestText, items: [{ product, sourceText: product, coreSearchTerm, quantity: { amount: 0, unit: 'unspecified' } }]
     } }]);
     await send(session._id, 'לחם', scriptedModel([add('לחם', 'לחם'), optimize, textTurn('הלחם בסל.')]));
-    const first = await send(session._id, 'אני רוצה ביצים', scriptedModel([add('ביצים', 'ביצים')]));
+    const eggs = await send(session._id, 'אני רוצה ביצים', scriptedModel([add('ביצים', 'ביצים'), optimize, textTurn('הוספתי ביצים לסל.')]));
+    assert.notEqual(eggs.result.status, 'clarification', 'a product the cart does not have is added without asking');
+    assert.deepEqual(eggs.cart.items.map(item => item.product), ['לחם', 'ביצים']);
+
+    const first = await send(session._id, 'אני רוצה לחם מלא', scriptedModel([add('לחם מלא', 'לחם מלא')]));
     assert.equal(first.result.status, 'clarification', JSON.stringify(first.events.filter(event => event.type === 'tool.completed')));
     assert.deepEqual(first.result.message.options, ['להוסיף לסל הקיים', 'להחליף בסל חדש', 'להשאיר את הסל כפי שהוא']);
-    assert.deepEqual(first.cart.items.map(item => item.product), ['לחם']);
+    assert.deepEqual(first.cart.items.map(item => item.product), ['לחם', 'ביצים']);
     const keep = await send(session._id, 'להשאיר את הסל כפי שהוא', scriptedModel([]));
     assert.equal(keep.result.message.content, 'השארתי את הסל כפי שהוא.');
     assert.equal(keep.cart.revision, first.cart.revision);
 
-    await send(session._id, 'אני רוצה ביצים', scriptedModel([add('ביצים', 'ביצים')]));
-    const appended = await send(session._id, 'להוסיף לסל הקיים', scriptedModel([add('ביצים', 'ביצים'), optimize, textTurn('הוספתי ביצים לסל.')]));
-    assert.deepEqual(appended.cart.items.map(item => item.product), ['לחם', 'ביצים']);
+    await send(session._id, 'אני רוצה לחם מלא', scriptedModel([add('לחם מלא', 'לחם מלא')]));
+    const appended = await send(session._id, 'להוסיף לסל הקיים', scriptedModel([add('לחם מלא', 'לחם מלא'), optimize, textTurn('הוספתי לחם מלא לסל.')]));
+    assert.deepEqual(appended.cart.items.map(item => item.product), ['לחם', 'ביצים', 'לחם מלא']);
 
-    await send(session._id, 'אני רוצה מוצרלה', scriptedModel([add('מוצרלה', 'מוצרלה')]));
+    await send(session._id, 'אני רוצה לחם אחיד', scriptedModel([add('לחם אחיד', 'לחם אחיד')]));
     const invalid = await send(session._id, 'להחליף בסל חדש', scriptedModel([add('ביצים', 'ביצים'), textTurn('הבקשה לא הצליחה.')]));
     assert.equal(invalid.cart.revision, appended.cart.revision, 'validation did not clear the previous cart');
-    const replaced = await send(session._id, 'להחליף בסל חדש', scriptedModel([add('מוצרלה', 'מוצרלה'), optimize, textTurn('התחלתי סל חדש עם מוצרלה.')]));
-    assert.deepEqual(replaced.cart.items.map(item => item.product), ['מוצרלה']);
+    const replaced = await send(session._id, 'להחליף בסל חדש', scriptedModel([add('לחם אחיד', 'לחם אחיד'), optimize, textTurn('התחלתי סל חדש עם לחם אחיד.')]));
+    assert.deepEqual(replaced.cart.items.map(item => item.product), ['לחם אחיד']);
   });
 
   test('a cheaper basket preview shows comparable prices, then applies the approved exact substitutions', async () => {

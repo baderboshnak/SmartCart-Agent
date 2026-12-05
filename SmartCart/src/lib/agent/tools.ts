@@ -1,6 +1,7 @@
 import type { Db } from 'mongodb';
 import { getOrCreateCart, mutableFields, saveCart } from '@/lib/db/carts.repository';
-import { findProductsByIds } from '@/lib/db/products.repository';
+import { findProducts, findProductsByIds } from '@/lib/db/products.repository';
+import { interpretPackage, normalizeRequestedQuantity } from '@engine/smartcart-package.mjs';
 import { archiveCart, memoryKey, previousCart, saveShoppingMemory, type PantryMemory, type ShoppingMemory } from '@/lib/db/shopping-memory.repository';
 import { corroborateRequirement } from '@engine/smartcart-requirement-evidence.mjs';
 import type { Language } from '@/lib/i18n/language';
@@ -31,7 +32,7 @@ import {
 } from '@/lib/agent/schemas';
 import { requiredQualifiersIn } from '@engine/smartcart-request-coverage.mjs';
 import { needsRecipeChoice, needsSweetType, shoppingChoiceQuestion, type ShoppingChoiceReply } from '@/lib/agent/shopping-choices';
-import { cartQuestion, explicitlyAddsToCart, pantryQuestion } from '@/lib/agent/shopping-continuation';
+import { cartQuestion, explicitlyAddsToCart, pantryQuestion, repeatsCartProduct, type NamedLine } from '@/lib/agent/shopping-continuation';
 import { savingsCopy, savingsMessage } from '@/lib/agent/savings-message';
 import { compareCheaperBasket, fitsBudget, sameBasketOffer } from '@/lib/shopping/cheaper-basket';
 import { isSnack, KEEP_SNACKS, REMOVE_SNACKS, RESTORE_CART } from '@/lib/shopping/cart-history';
@@ -101,7 +102,8 @@ const PURCHASED = /(?<!\p{L})(?:bought|purchased|קניתי|רכשתי|اشتر�
 const AT_HOME = /(?<!\p{L})(?:i (?:already )?have|we (?:already )?have|at home i have|יש לי|יש לנו|عندي|لدينا|لدي|موجود عندي|у меня есть|у нас есть)(?!\p{L})/iu;
 const USED_UP = /(?<!\p{L})(?:ran out of|no longer have|don['’]t have|haven['’]t bought|didn['’]t buy|out of|אין לי|נגמר לי|אין לנו|לא קניתי|לא רכשתי|خلص عندي|ما عندي|ليس لدي|لم أشتر|у меня нет|не купил[аи]?|закончился|закончилась|закончились)(?!\p{L})/iu;
 const COOKING_IDEA = /(?<!\p{L})(?:what (?:can|could) (?:i|we) (?:make|cook|prepare)|מה (?:אפשר|אני יכול(?:ה)?) להכין|شو ممكن (?:أعمل|أطبخ)|ماذا يمكنني (?:أن )?(?:أطبخ|أحضر)|что (?:можно|мне) приготовить)(?!\p{L})/iu;
-const CLEAR_CART = /(?<!\p{L})(?:(?:empty|clear|reset) (?:my |the |this )?(?:cart|basket)|(?:remove|delete) (?:all items|everything)|(?:לרוקן|רוקן|רוקני|נקה|נקי|לנקות|למחוק|מחק|מחקי).{0,16}(?:הסל|העגלה|הכל|הכול)|(?:افرغ|أفرغ|امسح|احذف).{0,15}(?:السلة|الكل)|(?:очисти(?:ть|те)?|опустоши(?:ть)?).{0,15}корзину)(?!\p{L})/iu;
+// Starting a new cart also empties the current one (it stays restorable): "סל חדש", "start over".
+const CLEAR_CART = /(?<!\p{L})(?:(?:empty|clear|reset) (?:my |the |this )?(?:cart|basket)|(?:remove|delete) (?:all items|everything)|(?:start (?:over|fresh)|(?:a |my )?new (?:cart|basket))|(?:סל|עגלה|קנייה|קניה) חדש(?:ה)?|(?:להתחיל|תתחיל|תתחילי|נתחיל|מתחיל|מתחילה) (?:מחדש|מההתחלה|מאפס)|سلة جديدة|(?:нов(?:ая|ую) корзин(?:а|у)|начать заново)|(?:לרוקן|רוקן|רוקני|נקה|נקי|לנקות|למחוק|מחק|מחקי).{0,16}(?:הסל|העגלה|הכל|הכול)|(?:افرغ|أفرغ|امسح|احذف).{0,15}(?:السلة|الكل)|(?:очисти(?:ть|те)?|опустоши(?:ть)?).{0,15}корзину)(?!\p{L})/iu;
 
 function pantryMatch(item: NewItemFields, memory: ShoppingMemory[]): PantryMemory | undefined {
   if (item.requirements.length) return;
@@ -285,7 +287,7 @@ export async function calculateAndSave(context: ShoppingToolContext): Promise<Ca
   if (!cart.items.length) return cart;
   const calculation = await context.pipeline.calculate(cart);
   context.trace?.('cart.calculation.saving', { revision: cart.revision, status: calculation.status, calculationMs: calculation.durationMs });
-  const saved = await saveCart(context.db, context.sessionId, cart.revision, { ...mutableFields(cart), calculation });
+  const saved = await saveCart(context.db, context.sessionId, cart.revision, { ...mutableFields(cart), calculation }, { group: context.userMessage.id });
   context.onCartSaved(saved);
   return saved;
 }
@@ -311,6 +313,19 @@ function siblingQuotes(context: ShoppingToolContext, siblings: ToolExecutionCont
 
 export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
   const loadCart = () => getOrCreateCart(context.db, context.sessionId);
+  /**
+   * A drink for the road must come in its own bottle, can or carton. Before the plan is saved, check
+   * that some catalog product of that drink documents the container, so the basket can be completed.
+   */
+  async function assertPortableDrink(drink: { name: string; coreSearchTerm: string; searchTerms?: string[]; quantity: { unit: string } }) {
+    const quantity = { amount: 1, unit: drink.quantity.unit };
+    const requested = normalizeRequestedQuantity(quantity);
+    const { products } = await findProducts(context.db, { terms: [drink.coreSearchTerm, ...(drink.searchTerms ?? [])], limit: 400 });
+    const item = { product: drink.name, searchTerms: [drink.coreSearchTerm], requirements: [], preferences: [], quantity };
+    if (products.some(record => interpretPackage(record, item, requested).packageAmount)) return;
+    throw new ValidationError(`No catalog product for "${drink.coreSearchTerm}" states a ${drink.quantity.unit}, so it cannot be priced. ` +
+      'Choose a drink whose catalog name says בקבוק, פחית or קרטון (check with searchProducts), and use that container.');
+  }
   const overlaps = (left: string, right: string) => left.includes(right) || right.includes(left);
   let appliedAddition = false;
   let waitingFor: PendingClarification | undefined;
@@ -433,15 +448,18 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
     const addsGroceries = operations.some(operation => operation.op === 'add_recipe' || operation.op === 'add_items');
     if (checkDestination && addsGroceries && !appliedAddition && cart.items.length) {
       const fromSameRequest = cart.items.some(item => item.origin.type === 'DIRECT' && item.origin.messageId === source.id);
+      const newLines = operations.flatMap<NamedLine>(operation => operation.op === 'add_items' ? operation.items
+        : operation.op === 'add_recipe' ? operation.ingredients.filter(ingredient => !ingredient.optional) : []);
       const needsDestination = flow.destination ? flow.itemsVersion !== cart.itemsVersion
-        : !fromSameRequest && !explicitlyAddsToCart(source.text) && (!context.clarifiedRequest || Boolean(selected) || Boolean(context.continuation));
+        : !fromSameRequest && !explicitlyAddsToCart(source.text) && repeatsCartProduct(cart.items, newLines) &&
+          (!context.clarifiedRequest || Boolean(selected) || Boolean(context.continuation));
       if (needsDestination) return ask(cartQuestion(context.language ?? 'en', { ...flow, destination: undefined }, cart.itemsVersion));
       if (flow.destination === 'replace') operations.unshift({ op: 'clear' });
     }
     const { cart: next, changes, calculationAffected, addedItemIds } = applyCartOperations(cart, operations);
     context.trace?.('cart.edit.saving', { operations: operations.map(operation => operation.op).join(','), revision: cart.revision });
     if (operations.some(operation => operation.op === 'clear') && context.ownerId) await archiveCart(context.db, context.ownerId, cart);
-    const saved = await saveCart(context.db, context.sessionId, cart.revision, mutableFields(next));
+    const saved = await saveCart(context.db, context.sessionId, cart.revision, mutableFields(next), { group: context.userMessage.id });
     context.coveredQuotes.push(...quotes);
     context.onCartSaved(saved);
     if (addsGroceries) {
@@ -515,10 +533,11 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
       description: 'Build the cart for a breakfast prepared the night before, eaten with one hand on a trip, with a bottled, canned, or cartoned drink that needs no cup. Use this when the customer asks for groceries or delegates the plan. Keep their practical and dietary priorities.',
       argsSchema: TravelBreakfastArgsSchema,
       timeoutMs: 20_000,
-      execute({ requestText, ingredients, eveningPrep, drink, ...plan }, execution) {
+      async execute({ requestText, ingredients, eveningPrep, drink, ...plan }, execution) {
         if (ingredients.every(ingredient => ingredient.optional)) {
           throw new ValidationError('Include at least one required food ingredient for the travel breakfast.');
         }
+        await assertPortableDrink(drink);
         return applyOperations([{ op: 'add_recipe', requestText, recipe: {
           ...plan, ingredients: [...ingredients, drink], notes: eveningPrep
         } }], execution.siblings, true, { portableDrink: drink });
@@ -668,7 +687,7 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
         const snacks = shouldRemove ? restored.items.filter(isSnack) : [];
         if (snacks.length) restored = applyCartOperations(restored, [{ op: 'remove_items', itemIds: snacks.map(item => item.id) }]).cart;
         await archiveCart(context.db, context.ownerId, cart);
-        const next = await saveCart(context.db, context.sessionId, cart.revision, mutableFields(restored));
+        const next = await saveCart(context.db, context.sessionId, cart.revision, mutableFields(restored), { group: context.userMessage.id });
         context.onCartSaved(next);
         return { data: { restored: true, removed: snacks.map(item => item.product), cart: summarizeCartForAgent(next), next: 'Reprice with optimizeBasket.' }, summary: 'Restored the previous cart' };
       }
@@ -720,7 +739,7 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
           if (!result || !calculated.verification.passed || !sameBasketOffer(result, proposal.after)) {
             throw new ValidationError('The prices or products changed while checking the substitutions. Compare again before applying.');
           }
-          const saved = await saveCart(context.db, context.sessionId, cart.revision, { ...mutableFields(next), calculation: calculated });
+          const saved = await saveCart(context.db, context.sessionId, cart.revision, { ...mutableFields(next), calculation: calculated }, { group: context.userMessage.id });
           context.onCartSaved(saved);
           return renderAnswer(savingsMessage(proposal, language, true, false));
         }
@@ -1000,7 +1019,9 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
             preferencesMissed: line.preferencesMissed,
             products: line.products.map(product => ({
               name: product.productName,
-              packages: `${product.packageCount} × ${product.package.quantity} ${product.package.unit}`,
+              packages: product.package.isWeighted
+                ? `about ${product.package.quantity} ${product.package.unit}, sold by weight (estimated price; the store weighs it)`
+                : `${product.packageCount} × ${product.package.quantity} ${product.package.unit}`,
               unitPriceIls: product.listedUnitPriceIls,
               requirementEvidence: product.requirementChecks.map(check => `${check.requirement}: ${check.result} (${check.evidenceSource}: ${check.evidence || 'none'})`),
               packageEvidence: product.packageInterpretation.reason

@@ -4,11 +4,12 @@ import { AlertCircle, CheckCircle2, ExternalLink, KeyRound, Link2, Loader2, LogI
 import { useContext, useEffect, useId, useState } from 'react';
 import { RetailerCartLink } from '@/components/cart/retailer-cart-link';
 import { StoreWebsiteQuote } from '@/components/cart/store-website-quote';
+import { StoreSubstitutes } from '@/components/stores/store-substitutes';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { MixedText } from '@/components/ui/mixed-text';
 import { isStoreRetailer, STORE_CART_URLS } from '@/lib/checkout/types';
-import { api, type ProductLink } from '@/lib/client/api';
+import { api, type CartEditHandler, type CartView, type ProductLink } from '@/lib/client/api';
 import { CheckoutSyncContext } from '@/lib/client/checkout-sync';
 import { fill } from '@/lib/client/format';
 import { localizedError, useMessages } from '@/lib/i18n/locale';
@@ -42,11 +43,18 @@ function ProductLinkList({ links, store }: { links: Array<ProductLink & { detail
  * cart in the customer's linked store account, and the customer opens it on their phone, tablet or
  * computer. Product links are the fallback and need no account.
  */
-export function StoreCheckout({ storeKey, revision, disabled, ramiLevyBasketUrl, splitLines, products }: {
+const barcode = (code: string | null | undefined) => code?.replace(/^0+/u, '') ?? '';
+
+export function StoreCheckout({ storeKey, revision, disabled, ramiLevyBasketUrl, splitLines, products, lines, cartItems, onEdit, onAsk }: {
   storeKey: string;
   revision: number;
   disabled: boolean;
   ramiLevyBasketUrl: string | null;
+  /** The priced cart lines bought in this store. */
+  lines: CartLineView[];
+  cartItems: CartView['items'];
+  onEdit: CartEditHandler;
+  onAsk?: (text: string) => void;
   /** The priced lines assigned to this order when the basket is split. */
   splitLines?: CartLineView[];
   products: OnlineQuoteProduct[];
@@ -80,6 +88,11 @@ export function StoreCheckout({ storeKey, revision, disabled, ramiLevyBasketUrl,
   if (!retailer) return null;
   const connection = status?.connections.find(entry => entry.retailer === retailer);
   const busy = disabled || working !== null;
+  // The store cart is only worth opening once SmartCart has finished filling it (or failed to):
+  // while the linked-account check or the sync for this basket is still running, the link waits.
+  const statusLoading = !status && !statusError;
+  const syncPending = statusLoading || (Boolean(status?.enabled && connection?.connected) &&
+    (disabled || !current || current.state === 'syncing' || current.state === 'choice'));
 
   async function run(kind: Working, task: () => Promise<void>) {
     setWorking(kind);
@@ -124,6 +137,15 @@ export function StoreCheckout({ storeKey, revision, disabled, ramiLevyBasketUrl,
   });
 
   const notAdded = transfer?.lines.filter(line => line.status !== 'ADDED') ?? [];
+  // Lines whose product the store's website does not sell: the customer picks a replacement it sells
+  // (or drops the line) before opening the store cart. A failed lookup proves nothing, so it is ignored.
+  const notOnlineCodes = new Set([
+    ...(links ?? []).filter(link => link.productCode && !link.availableOnline && !link.lookupFailed).map(link => barcode(link.productCode)),
+    ...notAdded.filter(line => line.status === 'NOT_FOUND_ONLINE').map(line => barcode(line.productCode))
+  ].filter(Boolean));
+  const notOnline = lines
+    .filter(line => line.products.some(product => notOnlineCodes.has(barcode(product.productId.split(':').at(-1)))))
+    .map(line => ({ itemId: line.itemId, product: line.product, reason: t.itemUnavailable }));
   const ResultIcon = notAdded.length ? AlertCircle : CheckCircle2;
 
   return (
@@ -221,12 +243,45 @@ export function StoreCheckout({ storeKey, revision, disabled, ramiLevyBasketUrl,
         </form>
       )}
 
+      {notOnline.length > 0 && (
+        <div role="alert" className="space-y-2 rounded-xl border border-gold/50 bg-gold-soft/60 p-3 text-xs">
+          <p className="flex items-start gap-1.5 font-semibold text-gold-foreground">
+            <AlertCircle className="mt-0.5 size-3.5 shrink-0" />{fill(t.notOnlineTitle, { store })}
+          </p>
+          <ul className="list-inside list-disc space-y-0.5 ps-1">
+            {notOnline.map(line => <li key={line.itemId}><bdi><MixedText text={line.product} /></bdi></li>)}
+          </ul>
+          <p className="text-muted-foreground">{fill(t.notOnlineBody, { store })}</p>
+          <StoreSubstitutes key={revision} storeKey={storeKey} items={notOnline} cartItems={cartItems} revision={revision}
+            busy={disabled} onEdit={onEdit} onAsk={onAsk} onlineOnly />
+        </div>
+      )}
+
       <div className="space-y-1.5">
-        <Button asChild className="min-h-11 w-full">
-          <RetailerCartLink href={STORE_CART_URLS[retailer]}><ExternalLink />{fill(t.checkoutOpenCart, { store })}</RetailerCartLink>
-        </Button>
+        {syncPending
+          ? <Button variant={notOnline.length ? 'outline' : 'success'} className="min-h-11 w-full" disabled aria-busy>
+            <Loader2 className="animate-spin" />{fill(t.checkoutWaitSync, { store })}
+          </Button>
+          : <Button asChild variant={notOnline.length ? 'outline' : 'success'} className="min-h-11 w-full">
+            <RetailerCartLink href={STORE_CART_URLS[retailer]}>
+              <ExternalLink />{fill(notOnline.length ? t.checkoutOpenAnyway : t.checkoutOpenCart, { store })}
+            </RetailerCartLink>
+          </Button>}
         <p className="text-xs text-muted-foreground">{retailer === 'rami_levy' ? t.checkoutRamiLevyOpenHint : fill(t.checkoutOpenHint, { store })}</p>
       </div>
+
+      {current?.state === 'choice' && (
+        <div role="alert" className="space-y-2.5 rounded-xl border border-gold/50 bg-gold-soft/60 p-3 text-xs">
+          <p className="flex items-start gap-1.5 font-semibold text-gold-foreground">
+            <AlertCircle className="mt-0.5 size-3.5 shrink-0" />{fill(t.existingCartQuestion, { store, count: current.count })}
+          </p>
+          <p className="text-muted-foreground">{t.existingCartHelp}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" disabled={busy} onClick={() => checkout.choose(storeKey, 'keep')}>{t.existingCartKeep}</Button>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => checkout.choose(storeKey, 'replace')}>{t.existingCartReplace}</Button>
+          </div>
+        </div>
+      )}
 
       {current?.state === 'syncing' && (
         <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -257,6 +312,7 @@ export function StoreCheckout({ storeKey, revision, disabled, ramiLevyBasketUrl,
             {fill(t.checkoutResult, { added: transfer.added, total: transfer.lines.length, store })}
           </p>
           {transfer.added > 0 && <p className="text-muted-foreground">{t.checkoutRefreshSupplier}</p>}
+          {transfer.removed > 0 && <p className="text-muted-foreground">{fill(t.checkoutRemoved, { count: transfer.removed })}</p>}
           {notAdded.length > 0 && (
             <div role="alert">
               <p className="font-semibold text-gold-foreground">{fill(t.checkoutNotAdded, { store })}</p>

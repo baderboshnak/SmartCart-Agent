@@ -29,8 +29,12 @@ function findRecipeConstraint(text: string, value: string): string | null {
 /** A quote must appear in the user's latest message (case and spacing are ignored). */
 export function assertUserQuote(userMessage: string, quote: string | undefined, purpose: string): string {
   const value = quote?.trim() ?? '';
-  if (!value || !fold(userMessage).includes(fold(value))) {
-    throw new ValidationError(`${purpose} needs userQuote: the exact words from the user's latest message that ask for it.`);
+  if (!value) {
+    throw new ValidationError(`${purpose} needs userQuote: the exact words from the user's latest message that ask for it. ` +
+      'If the latest message does not ask for this change, do not make it: the items already added keep their constraints.');
+  }
+  if (!fold(userMessage).includes(fold(value))) {
+    throw new ValidationError(`${purpose}: userQuote "${value.slice(0, 80)}" is not in the user's latest message. Copy the words exactly, or do not make this change.`);
   }
   return value;
 }

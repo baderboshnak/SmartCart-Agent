@@ -47,6 +47,12 @@ test('corrects the Shufersal 12-egg carton without mutating the unit placeholder
   assert.deepEqual(product, original);
 });
 
+test('a requested carton of eggs buys one counted egg pack', () => {
+  const option = fixed(offer('ביצים ארוזות L 12 יח', 1, 'unit'), 1, 'carton', 'eggs', ['ביצים']);
+  assert.equal(option.packageCount, 1);
+  assert.equal(option.totalPriceIls, 15.81);
+});
+
 test('handles Hebrew retail counts across categories and preserves corroborated counts', () => {
   const bags = fixed(offer('שקיות זיפר M 25 יחידות', 1, 'unit', 10), 26, 'units');
   assert.equal(bags.packageCount, 2);

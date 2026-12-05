@@ -18,6 +18,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { countsPackages, normalizeAmount, normalizeRequestedQuantity } from './smartcart-package.mjs';
+import { isLooseProduce } from './smartcart-produce-weights.mjs';
 import { assertItemContext, createItemContext, exactStoreKey, hasConfirmedRequirements } from './smartcart-pipeline-context.mjs';
 
 const DEFAULT_PREMIUM_PERCENT = 15;
@@ -110,6 +111,54 @@ function makePackagedProducts(file, store, target, preferences) {
   return [...unique.values()].sort((a,b) => a.costCents-b.costCents || a.productId.localeCompare(b.productId));
 }
 
+/**
+ * Produce sold by the kilogram: one weighed line at the estimated weight for the requested amount.
+ * The line is an estimate (the store weighs the real pieces) and is marked as one.
+ */
+function weighedVariants(file, store, target, preferences) {
+  if (!target || !isLooseProduce(file.item)) return [];
+  const variants = [];
+  for (const o of store.options ?? []) {
+    if (!o || o.type !== 'WEIGHTED' || o.status !== 'ESTIMATE_REQUIRES_QUANTITY_CONFIRMATION') continue;
+    if ((file.context || file.item.requirements?.length) && !hasConfirmedRequirements(o, file.item)) continue;
+    if (typeof o.productId !== 'string' || !o.productId.trim()) continue;
+    if (!Number.isFinite(o.listedPriceIls) || o.listedPriceIls <= 0) continue;
+    const bought = o.quantityToPurchase;
+    const costCents = Number.isFinite(o.totalPriceIls) ? toCents(o.totalPriceIls) : NaN;
+    if (!Number.isSafeInteger(costCents) || costCents <= 0 || !bought || !(bought.normalizedAmount > 0)) continue;
+    const mask = preferenceMask(o, preferences);
+    const satisfied = satisfiedByMask(preferences, mask);
+    variants.push({
+      costCents,
+      totalPriceIls: money(costCents),
+      preferencesSatisfiedCount: satisfied.length,
+      preferencesSatisfied: satisfied,
+      preferencesMissed: preferences.filter(x => !satisfied.includes(x)),
+      packageCount: 1,
+      purchasedQuantity: { amount: bought.normalizedAmount, unit: bought.normalizedUnit },
+      overbuy: { amount: 0, unit: bought.normalizedUnit },
+      estimatedWeight: true,
+      products: [{
+        productId: o.productId, productName: o.productName, productCode: o.productCode,
+        packageCount: 1,
+        package: { quantity: bought.normalizedAmount, unit: bought.normalizedUnit, isWeighted: true },
+        priceReference: o.package,
+        ...(o.estimatedFromUnits ? { estimatedFromUnits: o.estimatedFromUnits } : {}),
+        originalPackage: o.originalPackage,
+        packageInterpretation: o.packageInterpretation,
+        identityStatus: o.identityStatus,
+        requirementChecks: o.requirementChecks,
+        priceUpdatedAt: o.priceUpdatedAt,
+        snapshotDate: o.snapshotDate,
+        linePriceIls: money(costCents),
+        listedUnitPriceIls: o.listedPriceIls,
+        preferencesMet: o.preferencesMet ?? []
+      }]
+    });
+  }
+  return variants;
+}
+
 function optionFromPurchases(products, counts, totalTicks, costCents, mask, requested, preferences) {
   const lines = counts.map((count, index) => ({ p:products[index], count })).filter(r => r.count);
   const packages = lines.map(({p,count}) => ({
@@ -155,7 +204,6 @@ function optimizeItemStore(file, store) {
   const target = unspecified ? null : requestedTicks(q);
   if (!unspecified && !target) throw new Error(`Unsupported requested quantity for ${item.product}: ${JSON.stringify(q)}`);
   const products = makePackagedProducts(file,store,target,preferences);
-  if (!products.length) return { variants:[],reason:'No qualifying fixed-price packages in this store' };
   const bestByScore = new Map();
 
   function offer(a) {
@@ -166,6 +214,15 @@ function optimizeItemStore(file, store) {
           a.packageCount < old.packageCount)) {
       bestByScore.set(a.preferencesSatisfiedCount, a);
     }
+  }
+  // Loose fruit and vegetables can be bought weighed or packed: both compete on price, so
+  // "1 kg potatoes" is not forced into a pricier bag and "3 tomatoes" is not three packs.
+  // Other weighed goods never enter a basket (weighedVariants returns nothing for them).
+  for (const option of weighedVariants(file,store,target,preferences)) offer(option);
+  if (!products.length) {
+    return bestByScore.size
+      ? { variants:[...bestByScore.values()].sort((a,b)=>a.costCents-b.costCents),reason:null }
+      : { variants:[],reason:'No qualifying fixed-price packages in this store' };
   }
   if (!target) {
     for (let i=0;i<products.length;i++) {
@@ -433,14 +490,15 @@ export function optimizeBaskets(itemFiles, {mode='balanced',maxPremiumPct=DEFAUL
   const balanced = [...withinBudget].sort(byPreferences)[0]??null;
   const preferencesFirst = [...completeVariants].sort(byPreferences)[0]??null;
   const chosen = {balanced,cheapest,'preferences-first':preferencesFirst}[mode];
-  const weightedEstimatesExcluded = itemFiles.flatMap((f,i) => f.stores.flatMap(s => s.options
+  // Loose produce is priced as an estimated weighed line; other weighed goods stay out of baskets.
+  const weightedEstimatesExcluded = itemFiles.flatMap((f,i) => isLooseProduce(f.item) ? [] : f.stores.flatMap(s => s.options
     .filter(o => o.type === 'WEIGHTED')
     .map(o => ({itemIndex:i,product:f.item.product,storeKey:s.storeKey,
       productName:o.productName,estimatedPriceIls:o.totalPriceIls,
       status:'ESTIMATE_REQUIRES_QUANTITY_CONFIRMATION'}))));
   return {
     settings:{mode,maxPremiumPct,balancedUsesGlobalBasketPremium:true,
-      pricingField:'pricing.listedPriceIls',weightedAutomaticallyPurchasable:false,
+      pricingField:'pricing.listedPriceIls',weightedAutomaticallyPurchasable:false,looseProducePricing:'estimated weight',
       ...(budgetIls === undefined ? {} : { budgetIls, budgetExclusive: budgetExclusive === true }),
       note:'All complete baskets are restricted to one exact store. Prices are catalog snapshots, not live availability, promotions, delivery fees or checkout.'},
     requestedItems:itemFiles.map((f,i)=>({itemIndex:i,product:f.item.product,

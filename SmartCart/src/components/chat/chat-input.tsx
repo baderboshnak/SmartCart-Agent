@@ -55,7 +55,7 @@ export function ChatInput({ onSend, onStop, running, disabled, voiceActive, onVo
       )}
       {photoError && <p role="alert" className="text-xs text-destructive">{t.photoInvalid}</p>}
     <form
-      className="flex items-end gap-2 rounded-[2rem] border border-border bg-card p-2 ps-5 shadow-lift transition focus-within:border-primary/40 focus-within:ring-4 focus-within:ring-ring/15"
+      className="glass flex items-end gap-2 rounded-[2rem] border border-primary/40 p-2 ps-5 shadow-lift transition focus-within:border-primary/70 focus-within:shadow-glow-primary"
       onSubmit={event => {
         event.preventDefault();
         submit();
@@ -105,8 +105,8 @@ export function ChatInput({ onSend, onStop, running, disabled, voiceActive, onVo
         <Button
           type="button"
           size="icon"
-          variant={voiceActive ? 'default' : 'soft'}
-          className={cn('size-12 rounded-full', voiceActive && 'animate-pulse')}
+          variant="success"
+          className={cn('size-12 rounded-full', voiceActive && 'animate-pulse bg-success text-background')}
           disabled={disabled}
           onClick={onVoice}
           aria-pressed={voiceActive}

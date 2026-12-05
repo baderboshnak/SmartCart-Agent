@@ -124,7 +124,7 @@ export interface SubstituteTarget {
  * Pick another product for one cart line: suggestions from the chosen store, or products that
  * match the customer's own words (typed or spoken). The assistant can also do it from the chat.
  */
-export function SubstitutePicker({ target, revision, busy, onEdit, onSaved, onAsk, storeKey: initialStoreKey, lockStore = false, allowSkip = false }: {
+export function SubstitutePicker({ target, revision, busy, onEdit, onSaved, onAsk, storeKey: initialStoreKey, lockStore = false, allowSkip = false, onlineOnly = false }: {
   target: SubstituteTarget;
   revision: number;
   busy: boolean;
@@ -136,6 +136,8 @@ export function SubstitutePicker({ target, revision, busy, onEdit, onSaved, onAs
   lockStore?: boolean;
   /** Offer "continue without this item". */
   allowSkip?: boolean;
+  /** Only products the retailer's online store sells. */
+  onlineOnly?: boolean;
 }) {
   const t = useMessages();
   const radioName = useId();
@@ -154,7 +156,7 @@ export function SubstitutePicker({ target, revision, busy, onEdit, onSaved, onAs
     let active = true;
     setLoading(true);
     setLoadFailed(false);
-    api.storeSubstitutes(target.itemId, revision, { storeKey: storeChoice, q: query || undefined }).then(next => {
+    api.storeSubstitutes(target.itemId, revision, { storeKey: storeChoice, q: query || undefined, onlineOnly }).then(next => {
       if (!active) return;
       setResult(next);
       setSelected(current => next.substitutes.some(option => option.id === current && !option.current) ? current : null);
@@ -164,7 +166,7 @@ export function SubstitutePicker({ target, revision, busy, onEdit, onSaved, onAs
       if (active) setLoading(false);
     });
     return () => { active = false; };
-  }, [target.itemId, revision, storeChoice, query]);
+  }, [target.itemId, revision, storeChoice, query, onlineOnly]);
 
   const options = result?.substitutes ?? [];
   const supplier = useSupplierProducts(options.map(option => option.id));
@@ -228,7 +230,9 @@ export function SubstitutePicker({ target, revision, busy, onEdit, onSaved, onAs
           <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />{t.substitutesLoading}</p>
         )}
         {!loading && !loadFailed && options.length === 0 && (
-          <p className="text-sm text-muted-foreground">{query ? fill(t.substituteNothingFound, { query: draft || query }) : t.noSubstitutes}</p>
+          <p className="text-sm text-muted-foreground">{query ? fill(t.substituteNothingFound, { query: draft || query })
+            : onlineOnly && result ? fill(t.noOnlineSubstitutes, { store: localizedStore(t, result.stores.find(store => store.storeKey === result.storeKey)?.storeName ?? '') })
+              : t.noSubstitutes}</p>
         )}
         {!loading && options.length > 0 && (
           <fieldset className="grid gap-2 sm:grid-cols-2">

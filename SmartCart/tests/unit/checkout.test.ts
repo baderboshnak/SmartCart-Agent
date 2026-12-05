@@ -60,10 +60,80 @@ test('Shufersal verifies each exact saved quantity even when one update fails', 
     }
   } as unknown as Page;
 
-  const result = await transferToShufersal(page, products);
+  const { lines: result, managed } = await transferToShufersal(page, products);
   assert.deepEqual(updates, [{ code: 'P_1', quantity: 2, entryNumber: '0' }, { code: 'P_2', quantity: 2, entryNumber: null }]);
   assert.deepEqual(result.map(line => line.status), ['FAILED', 'ADDED']);
   assert.match(result[0]!.detail!, /shows 3 of 2/u);
+  assert.deepEqual(managed, { P_2: { quantity: 2, productCode: '2' } });
+});
+
+test('Shufersal removes what an earlier basket added, but not products the customer changed or another order keeps', async () => {
+  const products: ProductLink[] = [{
+    productCode: '1', onlineCode: 'P_1', name: 'Product 1', packageCount: 1, availableOnline: true, url: 'https://www.shufersal.co.il/online/he/p/P_1'
+  }];
+  const cart = {
+    P_1: { entryNumber: '0', quantity: 1 },
+    P_7: { entryNumber: '1', quantity: 1 },
+    P_8: { entryNumber: '2', quantity: 3 },
+    P_9: { entryNumber: '3', quantity: 2 },
+    P_6: { entryNumber: '4', quantity: 1 }
+  };
+  const { P_7: _removed7, P_9: _removed9, ...left } = cart;
+  const reads: unknown[] = [true, cart, cart, left];
+  const updates: unknown[] = [];
+  const page = {
+    goto: async () => {},
+    evaluate: async (_fn: unknown, update?: { code: string }) => { if (!update) return reads.shift(); updates.push(update); }
+  } as unknown as Page;
+  const outcome = await transferToShufersal(page, products, {
+    managed: {
+      P_7: { quantity: 1, productCode: '7' }, P_8: { quantity: 2, productCode: '8' },
+      P_9: { quantity: 2, productCode: '9' }, P_6: { quantity: 1, productCode: '6' }
+    },
+    keep: ['6'],
+    // P_8: the customer changed its quantity, so it is theirs now; they chose to keep it earlier.
+    keptExisting: ['P_8']
+  });
+  // Highest entry first, so removing one line does not renumber the next.
+  assert.deepEqual(updates, [{ code: 'P_9', quantity: 0, entryNumber: '3' }, { code: 'P_7', quantity: 0, entryNumber: '1' }]);
+  assert.equal(outcome.removed, 2);
+  assert.deepEqual(outcome.managed, { P_6: { quantity: 1, productCode: '6' }, P_1: { quantity: 1, productCode: '1' } });
+});
+
+test('products already in the store cart wait for the customer: keep them, or replace them with the basket', async () => {
+  const products: ProductLink[] = [{
+    productCode: '1', onlineCode: 'P_1', name: 'Product 1', packageCount: 1, availableOnline: true, url: 'https://www.shufersal.co.il/online/he/p/P_1'
+  }];
+  const own = { P_5: { entryNumber: '0', quantity: 2 }, P_6: { entryNumber: '1', quantity: 1 } };
+  const fakePage = (reads: unknown[], updates: unknown[]) => ({
+    goto: async () => {},
+    evaluate: async (_fn: unknown, update?: { code: string }) => { if (!update) return reads.shift(); updates.push(update); }
+  } as unknown as Page);
+
+  const askUpdates: unknown[] = [];
+  const asked = await transferToShufersal(fakePage([true, own], askUpdates), products);
+  assert.deepEqual(asked.existing, ['P_5', 'P_6']);
+  assert.deepEqual(askUpdates, [], 'nothing is written before the customer answers');
+
+  const keepUpdates: unknown[] = [];
+  const withNew = { ...own, P_1: { entryNumber: '2', quantity: 1 } };
+  const keptOutcome = await transferToShufersal(fakePage([true, own, withNew], keepUpdates), products, { existing: 'keep' });
+  assert.equal(keptOutcome.existing, null);
+  assert.deepEqual(keepUpdates, [{ code: 'P_1', quantity: 1, entryNumber: null }]);
+  assert.deepEqual(keptOutcome.keptExisting, ['P_5', 'P_6']);
+  // Asked once: the same products do not ask again.
+  const again = await transferToShufersal(fakePage([true, withNew, withNew], []), products, { keptExisting: keptOutcome.keptExisting });
+  assert.equal(again.existing, null);
+
+  const replaceUpdates: unknown[] = [];
+  const replaced = await transferToShufersal(fakePage([true, own, withNew, { P_1: withNew.P_1 }], replaceUpdates), products, { existing: 'replace' });
+  assert.deepEqual(replaceUpdates, [
+    { code: 'P_1', quantity: 1, entryNumber: null },
+    { code: 'P_6', quantity: 0, entryNumber: '1' },
+    { code: 'P_5', quantity: 0, entryNumber: '0' }
+  ]);
+  assert.equal(replaced.removed, 2);
+  assert.deepEqual(replaced.keptExisting, []);
 });
 
 test('Rami Levy basket import sends normalized barcodes and exact package quantities', () => {
@@ -146,4 +216,14 @@ test('store sessions are encrypted and bound to their owner', () => {
   assert.deepEqual(decryptJson(sealed, key, 'session-a:shufersal'), state);
   assert.throws(() => decryptJson(sealed, key, 'session-b:shufersal'));
   assert.throws(() => parseSessionKey('too-short'), /SMARTCART_STORE_SESSION_KEY/u);
+});
+
+test('produce sold by weight is not sent as a package count: the customer adds the weight on the site', () => {
+  const weighed = { productCode: '7290000000123', productId: 'onion', productName: 'בצל יבש', packageCount: 1,
+    package: { quantity: 300, unit: 'g', isWeighted: true } };
+  const cart = cartWithBasket('shufersal', [{ products: [product('7290004131074', 2)] }, { products: [weighed as never] }]);
+  const { lines, uncoded } = basketTransferLines(cart);
+  assert.deepEqual(lines.map(line => line.productCode), ['7290004131074']);
+  assert.deepEqual(uncoded.map(line => [line.name, line.weighedGrams, line.productCode]), [['בצל יבש', 300, null]]);
+  assert.match(uncoded[0]!.url, /shufersal/u);
 });

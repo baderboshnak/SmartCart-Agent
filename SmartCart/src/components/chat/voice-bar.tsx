@@ -11,7 +11,7 @@ function VoiceOrb({ state }: { state: VoiceState }) {
     <span
       data-state={state}
       aria-hidden
-      className="voice-orb flex size-12 shrink-0 items-center justify-center rounded-full bg-linear-to-br from-hero-1 to-hero-2 text-hero-foreground shadow-glow"
+      className="voice-orb flex size-12 shrink-0 items-center justify-center rounded-full bg-success text-background shadow-glow-success"
     >
       {state === 'speaking' ? (
         <span className="flex h-5 items-center gap-[3px]">

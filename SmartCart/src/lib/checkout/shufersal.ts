@@ -1,5 +1,5 @@
 import type { Page } from 'playwright';
-import { StoreError, type ProductLink, type TransferLineResult } from '@/lib/checkout/types';
+import { existingProducts, StoreError, type ManagedItems, type ProductLink, type StoreTransferOptions, type StoreTransferOutcome } from '@/lib/checkout/types';
 
 const BASE = 'https://www.shufersal.co.il/online/he';
 
@@ -8,7 +8,8 @@ const BASE = 'https://www.shufersal.co.il/online/he';
 //   proves nothing. The cart is read back instead.
 // - /cart/load returns the mini-cart; every line is
 //   <article data-product-code="P_…" data-entry-number="…" data-entry-qty="…">.
-// - /cart/update?entryNumber=…&qty=… sets the quantity of an existing line.
+// - /cart/update?entryNumber=…&qty=… sets the quantity of an existing line; qty=0 removes it, and
+//   the lines after it are renumbered, so removals run last, from the highest entry number down.
 // - The cart belongs to the Shufersal account, so the customer sees it on any device once signed in.
 // Online codes are resolved beforehand (links.ts). Functions passed to page.evaluate run in the
 // browser and cannot call helpers from this file.
@@ -83,10 +84,15 @@ async function setQuantity(page: Page, code: string, quantity: number, existing:
 }
 
 /**
- * Give every basket product exactly the basket's quantity in the customer's Shufersal cart (other
- * products in the cart stay), and confirm each line by reading the cart back.
+ * Give every basket product exactly the basket's quantity in the customer's Shufersal cart, and
+ * confirm each line by reading the cart back. Products an earlier transfer set (`managed`) that the
+ * basket no longer has are removed, unless the customer changed their quantity; other products stay,
+ * and so do barcodes in `keep` (another order of the same basket sends them to Shufersal).
  */
-export async function transferToShufersal(page: Page, products: ProductLink[]): Promise<TransferLineResult[]> {
+export async function transferToShufersal(
+  page: Page, products: ProductLink[], options: StoreTransferOptions = {}
+): Promise<StoreTransferOutcome> {
+  const { managed = {}, keep = [] } = options;
   // Any Shufersal page carries the session cookies and the CSRF meta tags the endpoints need.
   await page.goto(BASE, { waitUntil: 'domcontentloaded' });
   const signedIn = await page.evaluate(() => /\/logout/u.test(document.body.innerHTML)).catch(() => false) ||
@@ -94,6 +100,18 @@ export async function transferToShufersal(page: Page, products: ProductLink[]): 
   if (!signedIn) throw new StoreError('Your Shufersal login has expired. Log in again.', 'STORE_NOT_LOGGED_IN');
 
   const before = await readCart(page);
+  const kept = new Set(products.map(product => product.onlineCode).filter((code): code is string => Boolean(code)));
+  const keptCodes = new Set(keep);
+  const staleCodes = Object.entries(managed)
+    .filter(([code, entry]) => !kept.has(code) && !keptCodes.has(entry.productCode) && before[code]?.quantity === entry.quantity)
+    .map(([code]) => code);
+  // The rest of the cart is the customer's own: ask once whether to keep it or replace it with the basket.
+  const ownedBySmartCart = new Set([...kept, ...staleCodes, ...Object.entries(managed)
+    .filter(([, entry]) => keptCodes.has(entry.productCode)).map(([code]) => code)]);
+  const existing = existingProducts(Object.keys(before), ownedBySmartCart, options);
+  if (existing.ask) return { lines: [], managed, removed: 0, keptExisting: existing.keptExisting, existing: existing.ask };
+  staleCodes.push(...existing.remove);
+
   const failedWrites = new Set<string>();
   for (const product of products) {
     const code = product.onlineCode;
@@ -105,15 +123,30 @@ export async function transferToShufersal(page: Page, products: ProductLink[]): 
     }
   }
 
-  const after = await readCart(page);
-  return products.map(({ onlineCode, availableOnline: _available, lookupFailed, ...line }) => {
-    if (lookupFailed) return { ...line, status: 'FAILED', detail: 'Could not check this product on Shufersal Online.' };
-    if (!onlineCode) return { ...line, status: 'NOT_FOUND_ONLINE', detail: 'Not sold on Shufersal Online' };
+  // Adding lines can renumber entries, so removals use a fresh read.
+  const current = await readCart(page);
+  const stale = staleCodes.filter(code => current[code])
+    .map(code => ({ code, entry: current[code]! }))
+    .sort((a, b) => Number(b.entry.entryNumber) - Number(a.entry.entryNumber));
+  for (const { code, entry } of stale) await setQuantity(page, code, 0, entry).catch(() => {});
+
+  const after = stale.length ? await readCart(page) : current;
+  const removed = stale.filter(({ code }) => !after[code]).map(({ code }) => code);
+  // Still remember what could not be removed (the next transfer tries again) and what another order keeps.
+  const nextManaged: ManagedItems = Object.fromEntries(Object.entries(managed).filter(([code, entry]) =>
+    stale.some(line => line.code === code && after[code]) || (!kept.has(code) && keptCodes.has(entry.productCode))));
+  for (const { onlineCode, packageCount, productCode } of products) {
+    if (onlineCode && productCode && after[onlineCode]?.quantity === packageCount) nextManaged[onlineCode] = { quantity: packageCount, productCode };
+  }
+  const lines = products.map(({ onlineCode, availableOnline: _available, lookupFailed, ...line }) => {
+    if (lookupFailed) return { ...line, status: 'FAILED' as const, detail: 'Could not check this product on Shufersal Online.' };
+    if (!onlineCode) return { ...line, status: 'NOT_FOUND_ONLINE' as const, detail: 'Not sold on Shufersal Online' };
     const quantity = after[onlineCode]?.quantity ?? 0;
-    if (quantity === line.packageCount) return { ...line, status: 'ADDED', detail: null };
+    if (quantity === line.packageCount) return { ...line, status: 'ADDED' as const, detail: null };
     const detail = failedWrites.has(onlineCode)
       ? `Shufersal did not confirm the update. Its cart shows ${quantity} of ${line.packageCount} requested packages.`
       : `Shufersal saved ${quantity} of ${line.packageCount} requested packages.`;
-    return { ...line, status: 'FAILED', detail, savedQuantity: quantity };
+    return { ...line, status: 'FAILED' as const, detail, savedQuantity: quantity };
   });
+  return { lines, managed: nextManaged, removed: removed.length, keptExisting: existing.keptExisting, existing: null };
 }

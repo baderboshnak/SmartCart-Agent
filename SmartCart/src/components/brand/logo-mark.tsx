@@ -1,7 +1,7 @@
 import { ShoppingBasket } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
-/** The SmartCart mark: a basket on deep emerald with a small gold spark. */
+/** The SmartCart mark: a basket on a blue-to-violet tile with a green "ready" spark. */
 export function LogoMark({ className, iconClassName }: { className?: string; iconClassName?: string }) {
   return (
     <span
@@ -12,7 +12,7 @@ export function LogoMark({ className, iconClassName }: { className?: string; ico
       )}
     >
       <ShoppingBasket className={cn('size-[55%]', iconClassName)} strokeWidth={2.1} />
-      <span className="absolute -end-0.5 -top-0.5 size-[30%] rounded-full border-2 border-background bg-gold" />
+      <span className="absolute -end-0.5 -top-0.5 size-[30%] rounded-full border-2 border-background bg-success shadow-glow-success" />
     </span>
   );
 }

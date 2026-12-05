@@ -1,14 +1,15 @@
 import type { Metadata, Viewport } from 'next';
-import { Fraunces, Noto_Sans_Arabic, Noto_Sans_Hebrew, Plus_Jakarta_Sans } from 'next/font/google';
+import { Noto_Sans_Arabic, Plus_Jakarta_Sans, Rubik, Sora } from 'next/font/google';
 import { messages } from '@/lib/i18n/messages';
 import { THEME_STORAGE_KEY } from '@/lib/client/theme';
 import './globals.css';
 
 const jakarta = Plus_Jakarta_Sans({ subsets: ['latin'], variable: '--font-jakarta', display: 'swap' });
-const fraunces = Fraunces({ subsets: ['latin'], variable: '--font-fraunces', display: 'swap', axes: ['opsz', 'SOFT'] });
-// Catalog product names are Hebrew; customers also chat in Arabic. Browsers only
+// Sora sets the headlines; Rubik carries Hebrew and Russian in the same geometric voice.
+const sora = Sora({ subsets: ['latin'], variable: '--font-sora', display: 'swap' });
+// Catalog product names are Hebrew; customers also chat in Arabic and Russian. Browsers only
 // download these files when the page shows those scripts.
-const hebrew = Noto_Sans_Hebrew({ subsets: ['hebrew'], variable: '--font-hebrew', display: 'swap' });
+const rubik = Rubik({ subsets: ['hebrew', 'cyrillic'], variable: '--font-rubik', display: 'swap' });
 const arabic = Noto_Sans_Arabic({ subsets: ['arabic'], variable: '--font-arabic', display: 'swap' });
 
 export const metadata: Metadata = {
@@ -20,8 +21,8 @@ export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
   themeColor: [
-    { media: '(prefers-color-scheme: light)', color: '#fbfaf5' },
-    { media: '(prefers-color-scheme: dark)', color: '#0f1714' }
+    { media: '(prefers-color-scheme: light)', color: '#0b1020' },
+    { media: '(prefers-color-scheme: dark)', color: '#0b1020' }
   ]
 };
 
@@ -34,7 +35,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
     <html
       lang={locale.lang}
       dir={locale.dir}
-      className={`${jakarta.variable} ${fraunces.variable} ${hebrew.variable} ${arabic.variable}`}
+      className={`${jakarta.variable} ${sora.variable} ${rubik.variable} ${arabic.variable}`}
       suppressHydrationWarning
     >
       <head>

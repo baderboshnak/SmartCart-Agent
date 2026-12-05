@@ -17,6 +17,10 @@ export interface BasketProductLine {
   linePriceIls: number;
   listedUnitPriceIls: number;
   preferencesMet: string[];
+  /** Weighed produce: the catalog quantity that listedUnitPriceIls is for (for example 1 kg). */
+  priceReference?: SellablePackage;
+  /** Weighed produce asked for in pieces: the pieces and the typical weight of one. */
+  estimatedFromUnits?: { units: number; gramsPerUnit: number };
 }
 
 export interface BasketItemLine {
@@ -32,6 +36,8 @@ export interface BasketItemLine {
   packageCount: number;
   purchasedQuantity: { amount: number; unit: string };
   overbuy: { amount: number; unit: string } | null;
+  /** The price depends on the weight the store measures. */
+  estimatedWeight?: boolean;
   products: BasketProductLine[];
 }
 

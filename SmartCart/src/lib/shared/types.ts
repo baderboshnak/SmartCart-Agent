@@ -125,9 +125,31 @@ export interface Cart {
   recipePlans: RecipePlan[];
   selectedStoreKey: string | null;
   calculation: CartCalculation | null;
+  /** The cart before each recent change, newest last, for undo (prices are recalculated on undo). */
+  history?: CartSnapshot[];
+  /** Products recently taken out of the cart, newest last, so the customer can put them back. */
+  removedItems?: RemovedCartItem[];
   createdAt: Date;
   updatedAt: Date;
   expiresAt: Date;
+}
+
+export interface CartSnapshot {
+  items: CartItem[];
+  itemsVersion: number;
+  mode: ShoppingMode;
+  maxPremiumPct: number;
+  budget: Budget | null;
+  recipePlans: RecipePlan[];
+  selectedStoreKey: string | null;
+  at: Date;
+  /** The request or edit that changed the cart after this snapshot; one snapshot per request. */
+  group?: string;
+}
+
+export interface RemovedCartItem {
+  item: CartItem;
+  removedAt: Date;
 }
 
 export interface ChatMessage {

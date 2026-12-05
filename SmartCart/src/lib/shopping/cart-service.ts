@@ -2,7 +2,7 @@ import type { Db } from 'mongodb';
 import { z } from 'zod';
 import type { CallModel } from '@engine/smartcart-matcher.mjs';
 import { isKnownBrand } from '@engine/smartcart-requirement-evidence.mjs';
-import { getOrCreateCart, mutableFields, saveCart } from '@/lib/db/carts.repository';
+import { getOrCreateCart, mutableFields, restoreRemovedItem, saveCart, undoCart } from '@/lib/db/carts.repository';
 import { archiveCart } from '@/lib/db/shopping-memory.repository';
 import { ConflictError, errorMessage, toPublicError, ValidationError } from '@/lib/shared/errors';
 import { SHOPPING_MODES, type Cart, type ConstraintEvidence } from '@/lib/shared/types';
@@ -27,7 +27,11 @@ export const UiCartOperationSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('remove_constraint'), itemId, value: z.string().trim().min(1).max(60) }),
   z.object({ op: z.literal('toggle_constraint'), itemId, value: z.string().trim().min(1).max(60) }),
   z.object({ op: z.literal('recalculate') }),
-  z.object({ op: z.literal('clear') })
+  z.object({ op: z.literal('clear') }),
+  /** Put the cart back as it was before its last change. */
+  z.object({ op: z.literal('undo') }),
+  /** Put a removed product back. */
+  z.object({ op: z.literal('restore_item'), itemId })
 ]);
 
 export const UiCartPatchSchema = z.object({
@@ -89,6 +93,8 @@ async function toOperations(db: Db, cart: Cart, operation: UiCartOperation): Pro
         });
       })];
     case 'recalculate':
+    case 'undo':
+    case 'restore_item':
       return [];
     case 'clear':
       return [{ op: 'clear' }];
@@ -112,7 +118,14 @@ export async function applyUiCartEdit(db: Db, sessionId: string, input: z.infer<
   const operations = await toOperations(db, cart, input.operation);
   let saved = cart;
   let needsCalculation = input.operation.op === 'recalculate';
-  if (operations.length) {
+  if (input.operation.op === 'undo' || input.operation.op === 'restore_item') {
+    trace?.('edit.saving');
+    saved = input.operation.op === 'undo'
+      ? await undoCart(db, sessionId, cart.revision)
+      : await restoreRemovedItem(db, sessionId, cart.revision, input.operation.itemId);
+    trace?.('edit.saved', { revision: saved.revision, itemCount: saved.items.length });
+    needsCalculation = true;
+  } else if (operations.length) {
     const { cart: next, calculationAffected } = applyCartOperations(cart, operations);
     if (input.operation.op === 'clear') await archiveCart(db, deps.ownerId ?? sessionId, cart);
     trace?.('edit.saving');

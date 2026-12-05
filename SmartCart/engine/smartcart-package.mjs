@@ -258,7 +258,11 @@ export function interpretPackage(product, item, requested) {
   const requestedContainer = containerType(item?.quantity?.unit);
   if (requestedContainer) {
     const documentedContainer = fact?.container ?? catalogContainer;
-    if (documentedContainer !== requestedContainer) {
+    // "A carton of eggs" is one sale package of counted items: egg packs never name the carton.
+    // Liquids stay strict, because a milk carton and a milk bottle are different products.
+    const countedCarton = requestedContainer === 'carton' && !documentedContainer && family === 'count' &&
+      (hasNamedCount || structured?.family === 'count');
+    if (documentedContainer !== requestedContainer && !countedCarton) {
       return finish('UNKNOWN', 'Requested countable form is not confirmed by the package data.');
     }
   }

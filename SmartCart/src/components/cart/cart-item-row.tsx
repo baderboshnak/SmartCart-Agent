@@ -201,9 +201,18 @@ export function CartItemRow({ item, line, basketComplete, isSplit, revision, bus
                   {offer?.stock === 'outOfStock'
                     ? <p className="mt-0.5 text-xs font-medium text-gold-foreground">{t.onlineOutOfStock}</p>
                     : offer?.priceIls != null && !product.isWeighted && <p className="mt-0.5 text-xs font-medium text-primary">{t.onlinePrice} · {formatIls(offer.priceIls, t.lang)} {t.each}</p>}
-                  <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
-                    {product.packageCount} × {localizedQuantity(t, product.packageLabel)} · {formatIls(product.unitPriceIls, t.lang)} {t.each}
-                  </p>
+                  {product.isWeighted ? (
+                    <>
+                      <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
+                        ≈ {localizedQuantity(t, product.packageLabel)} · {formatIls(product.unitPriceIls, t.lang)} / {localizedQuantity(t, product.priceReferenceLabel ?? '1 kg')}
+                      </p>
+                      <p className="mt-0.5 text-xs font-medium text-gold-foreground">{t.weighedEstimate}</p>
+                    </>
+                  ) : (
+                    <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
+                      {product.packageCount} × {localizedQuantity(t, product.packageLabel)} · {formatIls(product.unitPriceIls, t.lang)} {t.each}
+                    </p>
+                  )}
                 </div>
               </div>
               <span className="shrink-0 text-sm font-semibold text-foreground/80 tabular-nums">{formatIls(product.linePriceIls, t.lang)}</span>

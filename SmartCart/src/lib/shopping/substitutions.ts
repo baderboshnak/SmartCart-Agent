@@ -6,6 +6,9 @@ import { containerType, normalizeAmount, normalizeRequestedQuantity } from '@eng
 import { corroborateRequirement, corroborateSizeRequirement, isKnownBrand } from '@engine/smartcart-requirement-evidence.mjs';
 import { tokenize } from '@engine/smartcart-search.mjs';
 import { storeDisplayName, storeKeyOf } from '@/lib/catalog/normalize';
+import { resolveProductLinks } from '@/lib/checkout/links';
+import { isStoreRetailer } from '@/lib/checkout/types';
+import { getCheckoutConfig } from '@/lib/env';
 import { siteGroup, supplierRanking } from '@/lib/catalog/supplier-search';
 import { findProducts, findProductsByIds } from '@/lib/db/products.repository';
 import { findStores } from '@/lib/db/stores.repository';
@@ -38,10 +41,34 @@ export interface SubstituteList {
   storeKey: string;
   stores: Array<{ storeKey: string; storeName: string }>;
   query: string | null;
+  /** Only products the retailer's online store sells (checked on its website). */
+  onlineOnly: boolean;
   substitutes: StoreSubstitute[];
 }
 
+// Checking a product on the store's website: Rami Levy answers for many barcodes at once,
+// Shufersal needs one request per product.
+const ONLINE_CHECKS = { rami_levy: 60, shufersal: 16 } as const;
+
+/** The substitutes the retailer's online store sells, in the same order. */
+async function soldOnline<T extends { id: string; name: string; packageCount: number; current: boolean }>(
+  storeKey: string, substitutes: T[], records: Map<string, CatalogRecord>
+): Promise<T[]> {
+  const retailer = storeKey.split(':')[0]!;
+  if (!isStoreRetailer(retailer)) return substitutes;
+  const pool = substitutes.filter(entry => !entry.current && records.get(entry.id)?.productCode).slice(0, ONLINE_CHECKS[retailer]);
+  if (!pool.length) return [];
+  const links = await resolveProductLinks(retailer,
+    pool.map(entry => ({ productCode: records.get(entry.id)!.productCode, name: entry.name, packageCount: entry.packageCount })),
+    { ramiLevyStore: getCheckoutConfig().ramiLevyDefaultStoreId });
+  if (links.every(link => link.lookupFailed)) throw new ValidationError('The store website did not answer, so SmartCart cannot tell which products it sells online. Try again in a minute.');
+  return pool.filter((_, index) => links[index]!.availableOnline);
+}
+
 const MILK = /(?<!\p{L})(?:חלב|(?:משקה|משקאות)\s+(?:סויה|שיבולת שועל|שקדים|אורז)|milk|حليب|لبن|молок\p{L}*)(?!\p{L})/iu;
+// Plant drinks have no dairy fat percentage, so a "3%" asked of cow's milk does not apply to them.
+const PLANT_DRINK = /(?<!\p{L})(?:(?:משקה|משקאות)\s+(?:סויה|שיבולת שועל|שקדים|אורז|קוקוס)|סויה|שיבולת שועל|soy|oat|almond|rice drink|coconut drink|حليب (?:الصويا|الشوفان|اللوز)|соев\p{L}*|овсян\p{L}*|миндальн\p{L}*)(?!\p{L})/iu;
+const FAT_PERCENT = /^\s*\d+(?:[.,]\d+)?\s*[%٪]\s*$/u;
 const NOT_DRINKING_MILK = /(?:אבקת חלב|חלב מרוכז|שוקולד חלב|milk powder|powdered milk|condensed milk|milk chocolate|حليب مكثف|حليب مجفف|сгущ[её]н|сухое молоко)/iu;
 
 export function isMilkLine(item: CartItem): boolean {
@@ -54,7 +81,11 @@ function milkReplacementQuantity(cart: Cart, item: CartItem): Quantity {
   const index = cart.calculation?.itemIds.indexOf(item.id) ?? -1;
   const products = shownBaskets(cart).parts.flatMap(basket => basket.items.filter(line => line.itemIndex === index).flatMap(line => line.products));
   const total = products.reduce<number | null>((amount, product) => {
-    const pack = normalizeAmount(product.package.quantity, product.package.unit);
+    // A line bought in cartons counts each carton as one unit; the catalog size (1 l) stays in originalPackage.
+    const original = product.originalPackage as { quantity?: unknown; unit?: unknown } | null;
+    const pack = normalizeAmount(original?.quantity, original?.unit as string)?.family === 'volume'
+      ? normalizeAmount(original?.quantity, original?.unit as string)
+      : normalizeAmount(product.package.quantity, product.package.unit);
     return amount !== null && pack?.family === 'volume' ? amount + pack.amountBase * product.packageCount : null;
   }, 0);
   if (!total) throw new ValidationError('The current milk volume is unknown. Price the current line first or ask how many litres to keep.');
@@ -202,7 +233,7 @@ async function candidates(db: Db, item: CartItem, storeKey: string, query: strin
 }
 
 /** Substitutes for one cart line in one store, optionally matching the customer's own words. */
-export async function itemSubstitutes(db: Db, cart: Cart, input: { itemId: string; storeKey?: string | null; query?: string | null }): Promise<SubstituteList> {
+export async function itemSubstitutes(db: Db, cart: Cart, input: { itemId: string; storeKey?: string | null; query?: string | null; onlineOnly?: boolean }): Promise<SubstituteList> {
   const item = cart.items.find(entry => entry.id === input.itemId);
   if (!item) throw new ValidationError('That item is no longer in the cart.');
   const stores = await substituteStores(db, cart);
@@ -261,12 +292,15 @@ export async function itemSubstitutes(db: Db, cart: Cart, input: { itemId: strin
     b.preferencesMet.length - a.preferencesMet.length ||
     a.totalPriceIls - b.totalPriceIls);
 
+  const onlineOnly = Boolean(input.onlineOnly);
+  const offered = onlineOnly ? await soldOnline(storeKey, substitutes, byId) : substitutes;
   return {
     itemId: item.id,
     storeKey,
     stores: stores.map(key => ({ storeKey: key, storeName: storeName(key) })),
     query,
-    substitutes: substitutes.slice(0, MAX_SUBSTITUTES).map(({ score: _score, ...entry }) => entry)
+    onlineOnly,
+    substitutes: offered.slice(0, MAX_SUBSTITUTES).map(({ score: _score, ...entry }) => entry)
   };
 }
 
@@ -301,7 +335,8 @@ export async function substituteChoice(db: Db, cart: Cart, itemId: string, produ
       return purchased?.normalizedUnit === 'ml' && purchased.normalizedAmount >= target.amountBase &&
         purchased.normalizedAmount <= (target.maxAmountBase ?? target.amountBase);
     })) throw new ValidationError('Choose a milk or milk-style drink whose packages keep the same total volume.');
-    if (dropped.length) throw new ValidationError(`The milk substitute must keep these requirements: ${dropped.join(', ')}.`);
+    const kept = PLANT_DRINK.test(product.name) ? dropped.filter(value => !FAT_PERCENT.test(value)) : dropped;
+    if (kept.length) throw new ValidationError(`The milk substitute must keep these requirements: ${kept.join(', ')}.`);
   }
   return {
     product,

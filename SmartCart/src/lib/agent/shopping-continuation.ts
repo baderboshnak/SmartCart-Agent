@@ -1,3 +1,4 @@
+import { tokenize } from '@engine/smartcart-search.mjs';
 import type { Language } from '@/lib/i18n/language';
 import type { PendingClarification, ShoppingContinuation } from '@/lib/shared/types';
 
@@ -54,6 +55,31 @@ export function readConfirmation(pending: PendingClarification | null, answer: s
   if (pending.pantryTopic && (index >= 0 || yes || no)) {
     return { ...flow, pantryAnswers: { ...flow.pantryAnswers, [pending.pantryTopic]: index === 0 || yes } };
   }
+}
+
+/** The names a cart line or a new line is known by: its product, search terms and core search term. */
+export interface NamedLine {
+  product?: string;
+  name?: string;
+  coreSearchTerm?: string;
+  searchTerms?: readonly string[];
+  original?: { product: string } | null;
+}
+
+/** The product type of each name: its first word ("שניצל חזה" -> "שניצל"). */
+function productTypes(line: NamedLine): string[] {
+  const names = [line.product, line.name, line.coreSearchTerm, line.original?.product, ...(line.searchTerms ?? [])];
+  return names.flatMap(name => tokenize(name ?? '').filter(word => /\p{L}/u.test(word) && word.length > 1).slice(0, 1));
+}
+
+/**
+ * Whether a new line names a product type the cart already has ("שניצל" in the cart, "שניצל חזה"
+ * now). Only then is it unclear whether the customer adds to the cart or starts a new one; a new
+ * product type simply joins the cart.
+ */
+export function repeatsCartProduct(cartItems: readonly NamedLine[], newLines: readonly NamedLine[]): boolean {
+  const inCart = new Set(cartItems.flatMap(productTypes));
+  return newLines.some(line => productTypes(line).some(type => inCart.has(type)));
 }
 
 export function explicitlyAddsToCart(text: string): boolean {

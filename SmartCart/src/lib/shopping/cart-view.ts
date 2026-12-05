@@ -25,6 +25,8 @@ export interface CartLineView {
     packageCount: number;
     isWeighted?: boolean;
     packageLabel: string;
+    /** Weighed produce: what the listed unit price is for, for example "1 kg". */
+    priceReferenceLabel?: string;
     unitPriceIls: number;
     linePriceIls: number;
     preferencesMet: string[];
@@ -36,6 +38,10 @@ export type OnlineQuoteProduct = Pick<CartLineView['products'][number], 'product
 
 export interface CartView {
   revision: number;
+  /** An earlier cart exists to go back to. */
+  canUndo: boolean;
+  /** Recently removed products, newest first, that can be put back. */
+  removedItems: Array<{ itemId: string; product: string; quantityLabel: string; removedAt: string }>;
   selectedStoreKey: string | null;
   itemsVersion: number;
   mode: ShoppingMode;
@@ -58,6 +64,8 @@ export interface CartView {
     originalProduct: string | null;
     mealUses?: string[];
     servingGroup?: CartItem['servingGroup'];
+    /** When the line was added (ms since epoch), so the cart can show the newest first. */
+    addedAt: number;
   }>;
   basket: null | {
     /** A store key, or "split" when the list is bought in several stores. */
@@ -144,6 +152,7 @@ function lineView(basket: Basket, itemIds: string[]): CartLineView[] {
       packageCount: product.packageCount,
       isWeighted: product.package.isWeighted,
       packageLabel: `${product.package.quantity} ${product.package.unit}`,
+      ...(product.priceReference ? { priceReferenceLabel: `${product.priceReference.quantity} ${product.priceReference.unit}` } : {}),
       unitPriceIls: product.listedUnitPriceIls,
       linePriceIls: product.linePriceIls,
       preferencesMet: product.preferencesMet,
@@ -214,6 +223,10 @@ export function toCartView(cart: Cart): CartView {
 
   return {
     revision: cart.revision,
+    canUndo: Boolean(cart.history?.length),
+    removedItems: (cart.removedItems ?? []).slice().reverse().map(({ item, removedAt }) => ({
+      itemId: item.id, product: item.product, quantityLabel: formatQuantity(item.quantity), removedAt: new Date(removedAt).toISOString()
+    })),
     selectedStoreKey: cart.selectedStoreKey,
     itemsVersion: cart.itemsVersion,
     mode: cart.mode,
@@ -233,7 +246,8 @@ export function toCartView(cart: Cart): CartView {
       picked: Boolean(item.catalogProductCode),
       ...(item.mealUses?.length ? { mealUses: item.mealUses } : {}),
       ...(item.servingGroup ? { servingGroup: item.servingGroup } : {}),
-      originalProduct: item.catalogProductCode ? item.original?.product ?? null : null
+      originalProduct: item.catalogProductCode ? item.original?.product ?? null : null,
+      addedAt: new Date(item.addedAt).getTime() || 0
     })),
     basket: shown.parts.length ? {
       storeKey: shown.split ? SPLIT_STORE_KEY : shown.parts[0]!.storeKey,
@@ -250,7 +264,7 @@ export function toCartView(cart: Cart): CartView {
         retailer: part.retailer,
         totalPriceIls: part.totalPriceIls,
         itemCount: part.items.length,
-        ramiLevyBasketUrl: part.retailer === 'rami_levy' ? ramiLevyBasketUrl(part.items.flatMap(item => item.products)) : null
+        ramiLevyBasketUrl: part.retailer === 'rami_levy' ? ramiLevyBasketUrl(part.items.flatMap(item => item.products.filter(product => !product.package.isWeighted))) : null
       })),
       lines: shown.parts.flatMap(part => lineView(part, itemIds)).sort((a, b) => itemIds.indexOf(a.itemId) - itemIds.indexOf(b.itemId))
     } : null,

@@ -2,11 +2,11 @@ export type Theme = 'light' | 'dark';
 
 export const THEME_STORAGE_KEY = 'smartcart-theme';
 
-/** The theme on screen: the visitor's choice, or the OS setting. */
+/** The theme on screen: the visitor's choice, or the signature dark theme. */
 export function currentTheme(): Theme {
   const chosen = document.documentElement.dataset.theme;
   if (chosen === 'light' || chosen === 'dark') return chosen;
-  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  return 'dark';
 }
 
 /** Show and remember a theme. Storage can be unavailable (private mode); the choice still applies. */

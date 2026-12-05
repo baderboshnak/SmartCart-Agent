@@ -6,7 +6,7 @@ import { completeRamiLevyLogin, startRamiLevyLogin, transferToRamiLevy } from '@
 import { loginShufersal, transferToShufersal } from '@/lib/checkout/shufersal';
 import {
   isStoreRetailer, STORE_CART_URLS, STORE_RETAILERS, StoreError,
-  type CheckoutStatus, type LoginResult, type ProductLink, type StoreRetailer, type TransferLine, type TransferLineResult, type TransferResult
+  type CheckoutStatus, type ExistingCartChoice, type LoginResult, type ManagedItems, type ProductLink, type StoreRetailer, type StoreTransferOutcome, type TransferLine, type TransferLineResult, type TransferResult
 } from '@/lib/checkout/types';
 import { deleteStoreSession, getStoreSession, listStoreSessions, refreshStoreSession, saveStoreSession, storeSessionId } from '@/lib/db/store-sessions.repository';
 import { getOrCreateCart } from '@/lib/db/carts.repository';
@@ -57,7 +57,9 @@ async function guard<T>(retailer: StoreRetailer, action: string, task: () => Pro
   } catch (error) {
     if (error instanceof AppError) throw error;
     // Browser errors can include form values from the Playwright call log.
-    console.error(`[smartcart] ${retailer} ${action} failed`, error instanceof Error ? error.name : 'Unknown error');
+    // So only the first line is logged, and nothing for the login steps.
+    const reason = error instanceof Error && !/login|code/u.test(action) ? error.message.split('\n')[0]!.slice(0, 200) : '';
+    console.error(`[smartcart] ${retailer} ${action} failed`, error instanceof Error ? error.name : 'Unknown error', reason);
     throw new StoreError(`${RETAILER_NAMES[retailer]} did not respond as expected. Try again in a minute.`, 'STORE_TRANSFER_FAILED', { cause: error });
   }
 }
@@ -67,11 +69,11 @@ async function saveState(db: Db, key: Buffer, sessionId: string, retailer: Store
   await saveStoreSession(db, { sessionId, retailer, account, encryptedState });
 }
 
-async function loadState(db: Db, key: Buffer, sessionId: string, retailer: StoreRetailer): Promise<{ state: StoreState; encryptedState: string } | null> {
+async function loadState(db: Db, key: Buffer, sessionId: string, retailer: StoreRetailer): Promise<{ state: StoreState; encryptedState: string; managedItems: ManagedItems; keptExisting: string[] } | null> {
   const saved = await getStoreSession(db, sessionId, retailer);
   if (!saved) return null;
   try {
-    return { state: decryptJson<StoreState>(saved.encryptedState, key, saved._id), encryptedState: saved.encryptedState };
+    return { state: decryptJson<StoreState>(saved.encryptedState, key, saved._id), encryptedState: saved.encryptedState, managedItems: saved.managedItems ?? {}, keptExisting: saved.keptExisting ?? [] };
   } catch {
     // Unreadable (for example after the key changed): the customer logs in again.
     await deleteStoreSession(db, sessionId, retailer, saved.encryptedState);
@@ -143,6 +145,13 @@ export function basketTransferLines(cart: Cart, storeKey?: string | null): { ret
   for (const item of basket.items) {
     for (const product of item.products) {
       if (product.packageCount <= 0) continue;
+      // Produce sold by weight is not a package count: the customer adds the weight on the site.
+      if (product.package?.isWeighted) {
+        const grams = product.package.unit === 'g' ? product.package.quantity : null;
+        uncoded.set(`weighed:${product.productId}`, { productCode: null, name: product.productName, packageCount: 1,
+          onlineCode: null, availableOnline: false, url: searchUrl(product.productName), ...(grams ? { weighedGrams: grams } : {}) });
+        continue;
+      }
       if (!product.productCode) {
         const key = product.productId || product.productName;
         const existing = uncoded.get(key);
@@ -167,16 +176,32 @@ export async function basketLinks(cart: Cart, partKey?: string | null): Promise<
 }
 
 /** Fill the customer's own store cart on the server. They then open the cart on any device. */
-export async function transferBasket(db: Db, sessionId: string, cart: Cart, partKey?: string | null, checkoutOwnerId = sessionId): Promise<TransferResult> {
+/**
+ * Fill the customer's store cart with one order of the basket. When the store cart already holds
+ * other products, nothing is written until the customer says whether to keep them (`existing`).
+ */
+export async function transferBasket(
+  db: Db, sessionId: string, cart: Cart, partKey?: string | null, checkoutOwnerId = sessionId, existing?: ExistingCartChoice
+): Promise<TransferResult> {
   const key = requireCheckout();
   const { retailer, storeKey, lines, uncoded } = basketTransferLines(cart, partKey);
-  const notImportable = uncoded.map(({ productCode, name, packageCount, url }): TransferLineResult => ({
-    productCode, name, packageCount, url, status: 'FAILED', detail: 'No supplier code is available. Search the store by product name.'
+  const notImportable = uncoded.map(({ productCode, name, packageCount, url, weighedGrams }): TransferLineResult => ({
+    productCode, name, packageCount, url, status: 'FAILED',
+    detail: weighedGrams ? `Sold by weight: add about ${weighedGrams} g on the store's website.` : 'No supplier code is available. Search the store by product name.'
   }));
   const cartUrl = STORE_CART_URLS[retailer];
-  if (!lines.length) return { retailer, storeKey, lines: notImportable, added: 0, unconfirmed: 0, failed: notImportable.length, cartUrl };
   const saved = await loadState(db, key, checkoutOwnerId, retailer);
+  // Nothing to send and nothing from an earlier basket to take out.
+  if (!lines.length && !Object.keys(saved?.managedItems ?? {}).length) {
+    return { retailer, storeKey, lines: notImportable, added: 0, removed: 0, unconfirmed: 0, failed: notImportable.length, cartUrl, existingInStoreCart: null };
+  }
   if (!saved) throw new StoreError(`Link your ${RETAILER_NAMES[retailer]} account first.`, 'STORE_NOT_LOGGED_IN');
+  // Products other orders of a split basket send to the same retailer stay in its cart.
+  const keep = shownBaskets(cart).parts
+    .filter(part => part.retailer === retailer && part.storeKey !== storeKey)
+    .flatMap(part => part.items.flatMap(item => item.products.map(product => product.productCode)))
+    .filter((code): code is string => Boolean(code));
+  const transferOptions = { managed: saved.managedItems, keep, keptExisting: saved.keptExisting, existing };
   const storeSession = storeSessionId(checkoutOwnerId, retailer);
 
   const config = getCheckoutConfig();
@@ -184,22 +209,27 @@ export async function transferBasket(db: Db, sessionId: string, cart: Cart, part
     ? await guard(retailer, 'links', () => resolveProductLinks(retailer, lines, { ramiLevyStore: config.ramiLevyDefaultStoreId }))
     : null;
 
-  let outcome: { result: TransferLineResult[]; state: StoreState };
+  let outcome: { result: StoreTransferOutcome; state: StoreState };
   try {
     outcome = await guard(retailer, 'transfer', () => withStoreContext(storeSession, saved.state, async page => {
       const latest = await getOrCreateCart(db, sessionId);
       if (latest.revision !== cart.revision) throw new ConflictError();
-      return products ? transferToShufersal(page, products) : transferToRamiLevy(page, lines, config.ramiLevyDefaultStoreId);
+      return products ? transferToShufersal(page, products, transferOptions) : transferToRamiLevy(page, lines, config.ramiLevyDefaultStoreId, transferOptions);
     }));
   } catch (error) {
     if (error instanceof StoreError && error.code === 'STORE_NOT_LOGGED_IN') await deleteStoreSession(db, checkoutOwnerId, retailer, saved.encryptedState);
     throw error;
   }
   // Save the refreshed cookies so the login lasts as long as the store allows.
-  await refreshStoreSession(db, storeSession, saved.encryptedState, encryptJson(outcome.state, key, storeSession));
+  // and remember what SmartCart now has in that cart.
+  await refreshStoreSession(db, storeSession, saved.encryptedState, encryptJson(outcome.state, key, storeSession),
+    { managedItems: outcome.result.managed, keptExisting: outcome.result.keptExisting });
+  if (outcome.result.existing) {
+    return { retailer, storeKey, lines: [], added: 0, removed: 0, unconfirmed: 0, failed: 0, cartUrl, existingInStoreCart: outcome.result.existing.length };
+  }
 
-  const added = outcome.result.filter(line => line.status === 'ADDED').length;
-  const unconfirmed = outcome.result.filter(line => line.status === 'SENT_UNCONFIRMED').length;
-  const results = [...outcome.result, ...notImportable];
-  return { retailer, storeKey, lines: results, added, unconfirmed, failed: results.length - added - unconfirmed, cartUrl };
+  const added = outcome.result.lines.filter(line => line.status === 'ADDED').length;
+  const unconfirmed = outcome.result.lines.filter(line => line.status === 'SENT_UNCONFIRMED').length;
+  const results = [...outcome.result.lines, ...notImportable];
+  return { retailer, storeKey, lines: results, added, removed: outcome.result.removed, unconfirmed, failed: results.length - added - unconfirmed, cartUrl, existingInStoreCart: null };
 }

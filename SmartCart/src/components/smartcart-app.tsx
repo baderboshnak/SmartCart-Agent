@@ -253,20 +253,22 @@ export function SmartCartApp() {
   return (
     <LocaleContext.Provider value={language}><Direction.Provider dir={t.dir}>
       <div className="flex h-dvh flex-col">
-        <header className="z-30 flex h-[4.5rem] shrink-0 items-center justify-between gap-3 border-b border-border/60 bg-background/70 px-4 backdrop-blur-xl sm:px-8">
+        <header className="glass relative z-30 flex h-[4.5rem] shrink-0 items-center justify-between gap-3 px-4 sm:px-8">
+          <span aria-hidden className="hairline-glow absolute inset-x-0 bottom-0 h-px" />
           <div className="flex min-w-0 items-center gap-3">
             <LogoMark className="size-11" />
             <div className="min-w-0">
-              <p className="font-display text-[1.45rem] leading-none font-semibold tracking-tight">{t.appName}</p>
+              <p dir="ltr" className="flex max-[480px]:hidden items-baseline gap-1.5 font-display text-[1.4rem] leading-none font-bold tracking-tight rtl:justify-end">{t.appName}<span className="text-[0.62rem] font-semibold tracking-[0.2em] text-primary uppercase">Agent</span></p>
               <p className="mt-1 hidden truncate text-[0.8rem] text-muted-foreground sm:block">{t.tagline}</p>
             </div>
           </div>
           <div className="flex items-center gap-1.5">
-            <span className="me-1 hidden items-center gap-1.5 rounded-full border border-border/70 bg-card/70 px-3 py-1 text-xs font-medium text-muted-foreground md:inline-flex">
+            <span className="me-1 hidden items-center gap-2 rounded-full border border-success/30 bg-success/8 px-3 py-1 text-xs font-medium text-muted-foreground md:inline-flex">
+              <span aria-hidden className="relative flex size-2"><span className="absolute inset-0 animate-ping rounded-full bg-success/60" /><span className="relative size-2 rounded-full bg-success" /></span>
               <Store className="size-3.5" />{t.storesBadge}
             </span>
             <select aria-label={t.languageLabel} value={preference} onChange={event => changeLanguage(event.target.value)}
-              className="max-w-28 rounded-lg border border-border/70 bg-card px-1.5 py-2 text-xs sm:max-w-none sm:px-2">
+              className="max-w-28 rounded-xl border border-border/70 bg-card/70 px-1.5 py-2 text-xs transition hover:border-primary/45 sm:max-w-none sm:px-2">
               <option value="auto">{t.languageAuto}</option>
               {LANGUAGES.map(code => <option key={code} value={code} lang={code}>{NATIVE_LANGUAGE_NAMES[code]}</option>)}
             </select>
@@ -327,7 +329,7 @@ export function SmartCartApp() {
                           type="button"
                           // The button text is English UI copy; reply in the language the customer has been using.
                           onClick={() => void runAgent(text, undefined, language)}
-                          className="inline-flex shrink-0 items-center gap-2 rounded-full border border-border/80 bg-card px-4 py-2 text-sm font-semibold shadow-soft transition hover:-translate-y-px hover:border-primary/30 hover:text-primary"
+                          className="inline-flex shrink-0 items-center gap-2 rounded-full border border-border/80 bg-card/80 px-4 py-2 text-sm font-semibold shadow-soft transition hover:-translate-y-px hover:border-primary/50 hover:text-primary hover:shadow-glow-primary"
                         >
                           <Icon className="size-4 text-primary" />{text}
                         </button>
@@ -371,7 +373,7 @@ export function SmartCartApp() {
             </div>
           </main>
 
-          <aside className="hidden w-[27rem] shrink-0 flex-col border-s border-border/60 bg-card/55 backdrop-blur-xl lg:flex xl:w-[31rem]" aria-label={t.cartTitle}>
+          <aside className="glass hidden w-[27rem] shrink-0 flex-col border-s border-border/60 lg:flex xl:w-[31rem]" aria-label={t.cartTitle}>
             <CheckoutSyncContext.Provider value={checkout}>
               <CartTabs cart={cart} busy={busy} onEdit={editCart} onAsk={askFromCart} />
             </CheckoutSyncContext.Provider>

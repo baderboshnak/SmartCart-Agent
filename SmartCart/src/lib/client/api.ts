@@ -85,8 +85,8 @@ export const api = {
     request<LoginResult>('/api/checkout/login', { method: 'POST', body: JSON.stringify(body) }),
   storeLogout: (retailer: StoreRetailer) =>
     request<{ retailer: StoreRetailer; connected: false }>(`/api/checkout/login?retailer=${retailer}`, { method: 'DELETE' }),
-  sendToStore: (expectedRevision: number, storeKey?: string) => request<{ transfer: TransferResult }>('/api/checkout/transfer', {
-    method: 'POST', body: JSON.stringify({ expectedRevision, ...(storeKey ? { storeKey } : {}) })
+  sendToStore: (expectedRevision: number, storeKey?: string, existing?: 'keep' | 'replace') => request<{ transfer: TransferResult }>('/api/checkout/transfer', {
+    method: 'POST', body: JSON.stringify({ expectedRevision, ...(storeKey ? { storeKey } : {}), ...(existing ? { existing } : {}) })
   }),
   basketLinks: (storeKey?: string) => request<{ retailer: StoreRetailer; storeKey: string; links: ProductLink[]; cartUrl: string }>(
     `/api/checkout/links${storeKey ? `?${new URLSearchParams({ storeKey })}` : ''}`
@@ -94,11 +94,12 @@ export const api = {
   getSession: () => request<SessionPayload>('/api/sessions'),
   createSession: () => request<SessionPayload>('/api/sessions', { method: 'POST' }),
   getCart: () => request<{ cart: CartView }>('/api/cart'),
-  storeSubstitutes: (itemId: string, revision: number, options: { storeKey?: string; q?: string } = {}) =>
+  storeSubstitutes: (itemId: string, revision: number, options: { storeKey?: string; q?: string; onlineOnly?: boolean } = {}) =>
     request<SubstituteList>(`/api/cart/substitutes?${new URLSearchParams({
       itemId, revision: String(revision),
       ...(options.storeKey ? { storeKey: options.storeKey } : {}),
-      ...(options.q ? { q: options.q } : {})
+      ...(options.q ? { q: options.q } : {}),
+      ...(options.onlineOnly ? { online: '1' } : {})
     })}`),
   supplierProducts: (ids: string[]) =>
     request<{ products: Record<string, SupplierProduct> }>(`/api/catalog/products?${new URLSearchParams({ ids: ids.join(',') })}`),

@@ -174,7 +174,9 @@ export function fallbackSummary(cart: Cart, language: Language = 'en', cartChang
   }
   const describe = (basket: (typeof parts)[number]) => [
     text.basket(localizedStore(messages[language], storeName(basket.storeKey)), basket.totalPriceIls, basket.items.length, basket.preferencesSatisfied, basket.preferencesPossible),
-    ...basket.items.map(line => `• ${line.item}: ${line.products.map(product => `${product.packageCount} × ${product.productName}`).join(' + ')} — ₪${line.totalPriceIls}`)
+    ...basket.items.map(line => `• ${line.item}: ${line.products.map(product => product.package.isWeighted
+      ? `≈${product.package.quantity} ${product.package.unit} ${product.productName}`
+      : `${product.packageCount} × ${product.productName}`).join(' + ')} — ₪${line.totalPriceIls}`)
   ];
   return [
     ...(split ? [text.split(split.storeCount, split.totalPriceIls)] : []),

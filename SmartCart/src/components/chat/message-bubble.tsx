@@ -59,7 +59,7 @@ export function MessageBubble({ message, onOption, onRetry, disabled }: {
     return (
       <div className="flex justify-end animate-in fade-in slide-in-from-bottom-1 duration-300">
         <div className="flex max-w-[85%] flex-col items-end gap-1">
-          <div dir="auto" className="rounded-3xl rounded-se-md bg-linear-to-br from-hero-1 to-hero-2 px-5 py-3 text-base leading-relaxed whitespace-pre-wrap text-hero-foreground shadow-glow [unicode-bidi:plaintext]">
+          <div dir="auto" className="rounded-3xl rounded-se-md border border-primary/55 bg-linear-to-br from-primary/22 to-primary-strong/14 px-5 py-3 text-base leading-relaxed whitespace-pre-wrap text-foreground shadow-glow-primary [unicode-bidi:plaintext]">
             <MixedText text={message.content} />
           </div>
           {message.via === 'voice' && (
@@ -76,7 +76,7 @@ export function MessageBubble({ message, onOption, onRetry, disabled }: {
     <div className="flex gap-3 animate-in fade-in slide-in-from-bottom-1 duration-300">
       {isError
         ? <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-warning-soft text-gold-foreground"><CloudAlert className="size-5" /></span>
-        : <LogoMark className="size-10" />}
+        : <span className="h-fit shrink-0 self-start rounded-full p-0.5 ring-1 ring-success/55 shadow-glow-success"><LogoMark className="size-9 rounded-full" /></span>}
       <div className="min-w-0 max-w-[88%] flex-1 space-y-2">
         {isError ? (
           <div className="rounded-3xl rounded-ss-md border border-warning/40 bg-warning-soft px-5 py-4">
@@ -89,7 +89,7 @@ export function MessageBubble({ message, onOption, onRetry, disabled }: {
             )}
           </div>
         ) : (
-          <div dir="auto" className="rounded-3xl rounded-ss-md border border-border/70 bg-card px-5 py-4 text-base leading-relaxed shadow-soft">
+          <div dir="auto" className="rounded-3xl rounded-ss-md border border-success/35 bg-card/85 px-5 py-4 text-base leading-relaxed shadow-soft backdrop-blur">
             <RichText content={message.content} />
           </div>
         )}
@@ -103,7 +103,7 @@ export function MessageBubble({ message, onOption, onRetry, disabled }: {
                 disabled={disabled}
                 onClick={() => onOption(option)}
                 dir="auto"
-                className="rounded-full border border-primary/30 bg-card px-3.5 py-1.5 text-sm font-semibold text-primary shadow-soft transition hover:-translate-y-px hover:bg-accent focus-visible:ring-4 focus-visible:ring-ring/30 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
+                className="rounded-full border border-primary/45 bg-primary/8 px-3.5 py-1.5 text-sm font-semibold text-accent-foreground shadow-soft transition hover:-translate-y-px hover:bg-primary/16 hover:shadow-glow-primary focus-visible:ring-4 focus-visible:ring-ring/30 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
               >
                 <MixedText text={option} />
               </button>
@@ -116,7 +116,7 @@ export function MessageBubble({ message, onOption, onRetry, disabled }: {
               <ChevronRight className="size-3.5 transition-transform group-open:rotate-90 rtl:-scale-x-100" />
               {t.howIDidIt} · {count(message.steps.length, t.step, t.steps)}
             </summary>
-            <div className="mt-2 rounded-2xl border border-border/70 bg-card/70 p-4"><StepList steps={message.steps} /></div>
+            <div className="mt-2 rounded-2xl border border-border/70 bg-card/60 p-4 backdrop-blur"><StepList steps={message.steps} /></div>
           </details>
         )}
       </div>

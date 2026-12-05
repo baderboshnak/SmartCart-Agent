@@ -1,6 +1,6 @@
 import type { Page, Response } from 'playwright';
 import { ramiLevySearchUrl } from '@/lib/checkout/links';
-import { StoreError, type TransferLine, type TransferLineResult } from '@/lib/checkout/types';
+import { existingProducts, StoreError, type ManagedItems, type StoreTransferOptions, type StoreTransferOutcome, type TransferLine } from '@/lib/checkout/types';
 
 const HOME = 'https://www.rami-levy.co.il/he';
 
@@ -18,6 +18,25 @@ const stripZeros = (code: string) => code.replace(/^0+/u, '');
 async function waitForSite(page: Page): Promise<void> {
   if (!page.url().startsWith(HOME)) await page.goto(HOME, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => Boolean((window as unknown as { $nuxt?: { $store?: unknown } }).$nuxt?.$store), null, { timeout: 30_000 });
+}
+
+// Right after loading, the site reloads itself once (it restores the account and branch), and the
+// reload cancels every request in flight: a call made then fails with "Failed to fetch" or loses
+// its page. Such a call is retried once the page has loaded again. The cart write sends the whole
+// basket with exact quantities, so sending it again is safe.
+const INTERRUPTED = /Failed to fetch|Execution context was destroyed|navigat|Target (?:page|closed)|NetworkError|aborted/iu;
+
+async function settled<T>(page: Page, task: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await task();
+    } catch (error) {
+      if (attempt >= 4 || !INTERRUPTED.test(error instanceof Error ? error.message : String(error))) throw error;
+      await page.waitForTimeout(1_000 * attempt);
+      await page.waitForLoadState('load').catch(() => {});
+      await waitForSite(page);
+    }
+  }
 }
 
 async function isLoggedIn(page: Page): Promise<boolean> {
@@ -134,8 +153,14 @@ export async function completeRamiLevyLogin(page: Page, code: string): Promise<v
 
 /**
  * Update the account's current basket and verify the quantities saved by the retailer.
+ * `managed` holds the item ids and quantities SmartCart set in an earlier transfer: those that are
+ * no longer in the basket are removed, unless the customer changed their quantity on the site.
+ * `keep` lists barcodes another order of the same basket sends to this retailer: those stay.
  */
-export async function transferToRamiLevy(page: Page, lines: TransferLine[], fallbackStore: number): Promise<TransferLineResult[]> {
+export async function transferToRamiLevy(
+  page: Page, lines: TransferLine[], fallbackStore: number, options: StoreTransferOptions = {}
+): Promise<StoreTransferOutcome> {
+  const { managed = {}, keep = [] } = options;
   await waitForSite(page);
   const restored = await page.waitForFunction(() => Boolean((window as unknown as {
     $nuxt?: { $store?: { getters: Record<string, unknown> } }
@@ -148,9 +173,16 @@ export async function transferToRamiLevy(page: Page, lines: TransferLine[], fall
     wanted[barcode] = (wanted[barcode] ?? 0) + line.packageCount;
   }
 
-  const { found, store } = await page.evaluate(async ({ barcodes, fallbackStore }) => {
+  // Let the site's own reload after start-up pass before calling its API.
+  await page.waitForLoadState('load').catch(() => {});
+  await page.waitForLoadState('networkidle', { timeout: 5_000 }).catch(() => {});
+  await waitForSite(page);
+
+  const { found, store } = await settled(page, () => page.evaluate(async ({ barcodes, fallbackStore }) => {
     const nuxt = (window as unknown as { $nuxt: { $store: { state: { cart: { storeId: number | null } } } } }).$nuxt;
     const store = Number(nuxt.$store.state.cart.storeId) || fallbackStore;
+    // Only removals: nothing to look up.
+    if (!barcodes.length) return { found: [] as Array<[string, string]>, store };
     const response = await fetch('/api/catalog', {
       method: 'POST',
       credentials: 'include',
@@ -167,49 +199,74 @@ export async function transferToRamiLevy(page: Page, lines: TransferLine[], fall
       found.set(barcode, String(item.id));
     }
     return { found: [...found], store };
-  }, { barcodes: Object.keys(wanted), fallbackStore });
+  }, { barcodes: Object.keys(wanted), fallbackStore }));
 
-  const original = found.length ? await readAccountCart(page) : new Map<string, number>();
+  const original = await readAccountCart(page);
   if (!original) {
     if (!(await isLoggedIn(page))) throw new StoreError('Your Rami Levy login has expired. Link it again to fill your cart.', 'STORE_NOT_LOGGED_IN');
     throw new StoreError('Rami Levy did not return your saved cart. Try filling it again in a moment.', 'STORE_TRANSFER_FAILED');
   }
 
-  // Replace just the requested quantities in the saved account cart.
+  // Set the requested quantities and take out what an earlier transfer added that the basket no
+  // longer has. Everything else the customer keeps in the account cart stays.
+  const ids = new Map(found);
+  const kept = new Set(ids.values());
+  const keptCodes = new Set(keep.map(stripZeros));
+  const stale = Object.entries(managed)
+    .filter(([id, entry]) => !kept.has(id) && !keptCodes.has(stripZeros(entry.productCode)) && original.get(id) === entry.quantity)
+    .map(([id]) => id);
+  // The rest of the cart is the customer's own: ask once whether to keep it or replace it with the basket.
+  const ownedBySmartCart = new Set([...kept, ...stale, ...Object.entries(managed)
+    .filter(([, entry]) => keptCodes.has(stripZeros(entry.productCode))).map(([id]) => id)]);
+  const existing = existingProducts(original.keys(), ownedBySmartCart, options);
+  if (existing.ask) return { lines: [], managed, removed: 0, keptExisting: existing.keptExisting, existing: existing.ask };
+  stale.push(...existing.remove);
   const quantities = new Map(original);
-  const needsWrite = found.some(([barcode, id]) => original.get(id) !== wanted[barcode]);
+  for (const id of stale) quantities.delete(id);
   for (const [barcode, id] of found) quantities.set(id, wanted[barcode]!);
+  const needsWrite = stale.length > 0 || found.some(([barcode, id]) => original.get(id) !== wanted[barcode]);
   const submitted = needsWrite ? await writeAccountCart(page, store, quantities) : new Map<string, number>();
 
+  const confirmed = (cart: Map<string, number> | null) =>
+    found.every(([barcode, id]) => cart?.get(id) === wanted[barcode]) && stale.every(id => cart && !cart.has(id));
   let saved: Map<string, number> | null = needsWrite ? null : original;
   for (let attempt = 0; needsWrite && attempt < 4; attempt++) {
     if (attempt) await page.waitForTimeout(800);
     saved = await readAccountCart(page) ?? saved;
-    if (found.every(([barcode, id]) => saved?.get(id) === wanted[barcode])) break;
+    if (confirmed(saved)) break;
   }
   if (!(await isLoggedIn(page))) throw new StoreError('Your Rami Levy login has expired. Link it again to fill your cart.', 'STORE_NOT_LOGGED_IN');
 
-  const ids = new Map(found);
-  return lines.map(line => {
+  const removed = saved ? stale.filter(id => !saved!.has(id)) : [];
+  // Still remember what could not be removed (the next transfer tries again) and what another order keeps.
+  const nextManaged: ManagedItems = Object.fromEntries(Object.entries(managed).filter(([id, entry]) =>
+    (stale.includes(id) && !removed.includes(id)) || (!kept.has(id) && keptCodes.has(stripZeros(entry.productCode)))));
+  for (const [barcode, id] of found) {
+    const quantity = saved?.get(id) ?? submitted.get(id);
+    if (quantity === wanted[barcode]) nextManaged[id] = { quantity, productCode: barcode };
+  }
+
+  const result = lines.map(line => {
     const barcode = stripZeros(line.productCode);
     const id = ids.get(barcode);
     const url = ramiLevySearchUrl(id ? line.productCode : line.name);
-    if (!id) return { ...line, url, status: 'NOT_FOUND_ONLINE', detail: `No fixed package found in Rami Levy online store ${store}` };
+    if (!id) return { ...line, url, status: 'NOT_FOUND_ONLINE' as const, detail: `No fixed package found in Rami Levy online store ${store}` };
     const expected = wanted[barcode]!;
     const quantity = saved?.get(id) ?? 0;
-    if (quantity === expected) return { ...line, url, status: 'ADDED', detail: null };
+    if (quantity === expected) return { ...line, url, status: 'ADDED' as const, detail: null };
     const detail = saved
       ? `Rami Levy saved ${quantity} of ${expected} requested packages.`
       : 'Rami Levy has not confirmed the quantity in your account cart.';
-    return { ...line, url, status: submitted.get(id) === expected ? 'SENT_UNCONFIRMED' : 'FAILED', detail,
+    return { ...line, url, status: submitted.get(id) === expected ? 'SENT_UNCONFIRMED' as const : 'FAILED' as const, detail,
       ...(saved ? { savedQuantity: quantity } : {}) };
   });
+  return { lines: result, managed: nextManaged, removed: removed.length, keptExisting: existing.keptExisting, existing: null };
 }
 
 /** The retailer expects one write containing the whole cart, including unrelated items. */
 async function writeAccountCart(page: Page, store: number, quantities: Map<string, number>): Promise<Map<string, number>> {
   const items = [...quantities].map(([id, amount]) => ({ C: id, Quantity: String(amount) }));
-  const receipt = await page.evaluate(async ({ store, items }) => {
+  const receipt = await settled(page, () => page.evaluate(async ({ store, items }) => {
     type Receipt = { data?: { status?: number | string; items?: Array<{ id: number | string; quantity: number | string; is_delivery?: boolean }> } };
     const nuxt = (window as unknown as { $nuxt: {
       $store: { getters: Record<string, unknown> };
@@ -224,13 +281,13 @@ async function writeAccountCart(page: Page, store: number, quantities: Map<strin
     );
     if (Number(reply?.data?.status) !== 200 || !Array.isArray(reply?.data?.items)) return [];
     return reply.data.items.filter(item => !item.is_delivery).map((item): [string, number] => [String(item.id), Number(item.quantity)]);
-  }, { store, items });
+  }, { store, items }));
   return new Map(receipt);
 }
 
 /** Read only item IDs and quantities from the same authenticated customer profile used on login. */
 async function readAccountCart(page: Page): Promise<Map<string, number> | null> {
-  const items = await page.evaluate(async () => {
+  const items = await settled(page, () => page.evaluate(async () => {
     type Profile = { data?: { user?: unknown; cart?: { items?: Record<string, unknown> } | null } };
     const nuxt = (window as unknown as { $nuxt?: {
       $store: { getters: Record<string, unknown> };
@@ -245,13 +302,15 @@ async function readAccountCart(page: Page): Promise<Map<string, number> | null> 
       const profile = await Promise.race([customer.show(), timeout]);
       if (!profile?.data?.user) return null;
       const saved = profile.data.cart?.items ?? {};
-      if (typeof saved !== 'object' || Array.isArray(saved)) return null;
+      // An empty cart comes back as [] (an empty PHP array), a filled one as { id: quantity }.
+      if (Array.isArray(saved)) return saved.length ? null : [];
+      if (typeof saved !== 'object') return null;
       const entries = Object.entries(saved).map(([id, quantity]): [string, number] => [id, Number(quantity)]);
       if (entries.some(([id, quantity]) => !/^\d+$/u.test(id) || !Number.isFinite(quantity) || quantity < 0)) return null;
       return entries.filter(([, quantity]) => quantity > 0);
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
-  }).catch(() => null);
+  })).catch(() => null);
   return items === null ? null : new Map(items);
 }

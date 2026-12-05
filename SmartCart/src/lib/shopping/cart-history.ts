@@ -1,6 +1,6 @@
 import type { CartItem } from '@/lib/shared/types';
 
-export const RESTORE_CART = /(?<!\p{L})(?:restore|recover|bring back|recreate|שחזר|שחזרי|לשחזר|משחזר|תחזיר|תחזירי|שחזור|استرجع|استعد|أعد|восстанови|верни)(?!\p{L})/iu;
+export const RESTORE_CART = /(?<!\p{L})(?:restore|recover|bring back|recreate|שחזר|שחזרי|לשחזר|משחזר|תשחזר|תשחזרי|תשחזרו|שחזרו|תחזיר|תחזירי|תחזירו|להחזיר|החזר|שחזור|استرجع|استعد|أعد|восстанови|верни)(?!\p{L})/iu;
 export const REMOVE_SNACKS = /(?<!\p{L})(?:remove|skip|drop|exclude|without|leave out|בלי|ללא|תוציא|להוציא|הוצא|מוציא|תוריד|הסר|להסיר|تزيل|احذف|بدون|убери|убрать|без)(?:[^.!?]{0,40})(?:snacks?|חטיפ(?:ים)?|נשנושים|سناكات|وجبات خفيفة|снэк\p{L}*|закуск\p{L}*)(?!\p{L})/iu;
 export const KEEP_SNACKS = /(?:don't (?:remove|exclude)|do not (?:remove|exclude)|לא (?:להוציא|להסיר|להוריד)|لا تحذف|не (?:убирай|удаляй))/iu;
 

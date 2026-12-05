@@ -1,5 +1,6 @@
 import { exactStoreKey } from '@engine/smartcart-pipeline-context.mjs';
-import { countsPackages, interpretPackage, normalizeAmount, normalizeRequestedQuantity } from '@engine/smartcart-package.mjs';
+import { containerType, countsPackages, interpretPackage, normalizeAmount, normalizeRequestedQuantity } from '@engine/smartcart-package.mjs';
+import { isLooseProduce, typicalUnitGrams } from '@engine/smartcart-produce-weights.mjs';
 import { corroborateRequirement, corroborateSizeRequirement, isKnownBrand } from '@engine/smartcart-requirement-evidence.mjs';
 import type { CatalogRecord, EngineItem } from '@engine/engine-types.mjs';
 import type { Basket, BasketResult, SplitBasket } from '@engine/smartcart-basket-optimizer.mjs';
@@ -7,6 +8,38 @@ import type { Budget, ShoppingMode, VerificationReport } from '@/lib/shared/type
 
 const cents = (ils: number) => Math.round(ils * 100);
 const MAX_REPORTED_FAILURES = 50;
+
+/**
+ * A weighed produce line: the catalog price per reference weight, pro-rated to exactly the requested
+ * weight (or the typical weight of the requested pieces). Returns the line's cents, or null on failure.
+ */
+function weighedCents(offer: Basket['items'][number]['products'][number], record: CatalogRecord, item: EngineItem,
+  requested: ReturnType<typeof normalizeRequestedQuantity>, label: string, fail: (message: string) => void): number | null {
+  if (record.package?.isWeighted !== true) { fail(`${label}: product is not sold by weight in the catalog.`); return null; }
+  if (!isLooseProduce(item)) { fail(`${label}: unverified weighted offer in a complete basket.`); return null; }
+  if (offer.packageCount !== 1) { fail(`${label}: a weighed product is one line.`); return null; }
+  if (!requested) { fail(`${label}: a weighed product needs a requested amount.`); return null; }
+  const reference = interpretPackage(record, item, requested).packageAmount;
+  if (!reference || !offer.priceReference || reference.amountBase !== normalizeAmount(offer.priceReference.quantity, offer.priceReference.unit)?.amountBase) {
+    fail(`${label}: the price reference weight does not match the catalog.`);
+    return null;
+  }
+  let wanted = requested.family === reference.family ? requested.amountBase : null;
+  if (requested.family === 'count' && reference.family === 'mass' && !containerType(item.quantity?.unit)) {
+    const grams = typicalUnitGrams(item);
+    if (grams && offer.estimatedFromUnits?.gramsPerUnit === grams) wanted = requested.amountBase * grams;
+  }
+  const bought = normalizeAmount(offer.package.quantity, offer.package.unit);
+  if (wanted === null || !bought || bought.family !== reference.family || Math.round(bought.amountBase * 1000) !== Math.round(wanted * 1000)) {
+    fail(`${label}: the weighed amount does not match the request.`);
+    return null;
+  }
+  const listed = BigInt(cents(record.pricing.listedPriceIls));
+  const referenceTicks = BigInt(Math.round(reference.amountBase * 1000));
+  const expected = Number((listed * BigInt(Math.round(wanted * 1000)) + referenceTicks / 2n) / referenceTicks);
+  if (cents(offer.linePriceIls) !== expected) { fail(`${label}: estimated weighed price is not the catalog price for that weight.`); return null; }
+  return expected;
+}
 
 function isUnspecified(item: EngineItem): boolean {
   const unit = String(item.quantity?.unit ?? '').trim().toLowerCase();
@@ -73,6 +106,7 @@ function verifyBasket(basket: Basket, items: EngineItem[], products: Map<string,
     let linePackages = 0;
     // "2 packs" or "3 units" of liter cartons is checked as a number of whole sale packages.
     let packageCountLine = Boolean(requested);
+    let weighedLine = false;
     for (const offer of line.products) {
       lines++;
       const record = products.get(offer.productId);
@@ -83,25 +117,31 @@ function verifyBasket(basket: Basket, items: EngineItem[], products: Map<string,
       if (exactStoreKey(record) !== basket.storeKey) fail(`${label}: product ${offer.productId} belongs to another store.`);
       if (item.catalogProductCode && record.productCode !== item.catalogProductCode) fail(`${label}: product differs from the approved substitute.`);
       if (record.name !== offer.productName) fail(`${label}: product name differs from the catalog.`);
-      if (record.package?.isWeighted === true || offer.package?.isWeighted === true) fail(`${label}: unverified weighted offer in a complete basket.`);
       if (!Number.isSafeInteger(offer.packageCount) || offer.packageCount < 1) fail(`${label}: invalid package count.`);
       const unitCents = cents(record.pricing.listedPriceIls);
       if (cents(offer.listedUnitPriceIls) !== unitCents) fail(`${label}: unit price ₪${offer.listedUnitPriceIls} differs from the catalog ₪${record.pricing.listedPriceIls}.`);
-      if (cents(offer.linePriceIls) !== unitCents * offer.packageCount) fail(`${label}: line price is not unit price × package count.`);
       if (offer.identityStatus !== 'MATCH') fail(`${label}: product identity was not confirmed.`);
+      const weighed = record.package?.isWeighted === true || offer.package?.isWeighted === true;
+      let offerCents = unitCents * offer.packageCount;
+      if (weighed) {
+        weighedLine = true;
+        offerCents = weighedCents(offer, record, item, requested, label, fail) ?? Number.NaN;
+      } else {
+        if (cents(offer.linePriceIls) !== unitCents * offer.packageCount) fail(`${label}: line price is not unit price × package count.`);
 
-      // Recompute package reconciliation (for example, a 12-egg carton) from the catalog record.
-      const plain = interpretPackage(record, { ...item, quantity: { amount: 0, unit: 'unspecified' } }, null);
-      const packagesWanted = Boolean(requested) && countsPackages(item.quantity?.unit, plain.packageAmount, record.package?.isWeighted);
-      if (!packagesWanted) packageCountLine = false;
-      const reconciled = packagesWanted ? plain : interpretPackage(record, item, requested);
-      if (!reconciled.package || reconciled.package.quantity !== offer.package.quantity || reconciled.package.unit !== offer.package.unit) {
-        fail(`${label}: package ${offer.package.quantity} ${offer.package.unit} does not match the catalog interpretation.`);
+        // Recompute package reconciliation (for example, a 12-egg carton) from the catalog record.
+        const plain = interpretPackage(record, { ...item, quantity: { amount: 0, unit: 'unspecified' } }, null);
+        const packagesWanted = Boolean(requested) && countsPackages(item.quantity?.unit, plain.packageAmount, record.package?.isWeighted);
+        if (!packagesWanted) packageCountLine = false;
+        const reconciled = packagesWanted ? plain : interpretPackage(record, item, requested);
+        if (!reconciled.package || reconciled.package.quantity !== offer.package.quantity || reconciled.package.unit !== offer.package.unit) {
+          fail(`${label}: package ${offer.package.quantity} ${offer.package.unit} does not match the catalog interpretation.`);
+        }
+        const amount = normalizeAmount(offer.package.quantity, offer.package.unit);
+        if (!amount) fail(`${label}: unusable package quantity.`);
+        else if (requested && !packagesWanted && amount.family !== requested.family) fail(`${label}: package unit does not match the requested unit.`);
+        else lineTicks += Math.round(amount.amountBase * 1000) * offer.packageCount;
       }
-      const amount = normalizeAmount(offer.package.quantity, offer.package.unit);
-      if (!amount) fail(`${label}: unusable package quantity.`);
-      else if (requested && !packagesWanted && amount.family !== requested.family) fail(`${label}: package unit does not match the requested unit.`);
-      else lineTicks += Math.round(amount.amountBase * 1000) * offer.packageCount;
 
       // Mandatory requirements: exactly one MET check each, independently re-corroborated.
       for (const requirement of item.requirements) {
@@ -120,13 +160,15 @@ function verifyBasket(basket: Basket, items: EngineItem[], products: Map<string,
       }
       if (offer.requirementChecks.length !== item.requirements.length) fail(`${label}: unexpected requirement checks.`);
       if (!offer.preferencesMet.every(preference => item.preferences.includes(preference))) fail(`${label}: unknown preference claimed.`);
-      lineCents += unitCents * offer.packageCount;
+      lineCents += offerCents;
       linePackages += offer.packageCount;
     }
 
     if (lineCents !== line.costCents || lineCents !== cents(line.totalPriceIls)) fail(`${label}: line total does not equal the sum of its products.`);
     if (linePackages !== line.packageCount) fail(`${label}: package count is inconsistent.`);
-    if (requested && packageCountLine) {
+    if (weighedLine) {
+      if (line.products.length !== 1) fail(`${label}: a weighed line holds one product.`);
+    } else if (requested && packageCountLine) {
       if (linePackages < requested.amountBase) fail(`${label}: fewer packages than requested.`);
       if (requested.maxAmountBase !== null && linePackages > requested.maxAmountBase) fail(`${label}: more packages than the requested maximum.`);
     } else if (requested) {

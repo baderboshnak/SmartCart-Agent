@@ -14,7 +14,9 @@ const Query = z.object({
   revision: z.coerce.number().int().nonnegative(),
   storeKey: z.string().trim().max(120).optional(),
   /** The customer's own words, typed or spoken, e.g. "חלב תנובה 1%". */
-  q: z.string().trim().max(120).optional()
+  q: z.string().trim().max(120).optional(),
+  /** "1": only products the retailer's online store sells. */
+  online: z.enum(['1']).optional()
 });
 
 /** Products the customer can pick instead of what the basket buys for one cart line. */
@@ -25,7 +27,7 @@ export async function GET(request: Request): Promise<Response> {
     const session = await requireSession(db, request);
     const cart = await getOrCreateCart(db, session._id);
     if (cart.revision !== query.revision) throw new ConflictError();
-    return json(await itemSubstitutes(db, cart, { itemId: query.itemId, storeKey: query.storeKey, query: query.q }));
+    return json(await itemSubstitutes(db, cart, { itemId: query.itemId, storeKey: query.storeKey, query: query.q, onlineOnly: query.online === '1' }));
   } catch (error) {
     return errorResponse(error);
   }

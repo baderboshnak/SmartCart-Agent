@@ -218,6 +218,9 @@ const normalizeReply = (reply: string) => reply.normalize('NFKC').trim().toLower
 const AFFIRMATION = /^(?:yes(?:,? please)?|sure|okay|ok|go ahead|do it|you choose|כן(?:,? בבקשה)?|בסדר|אוקיי|תבחר(?:י)?|נعم|أجل|ايوه|أيوه|آه|تمام|اختار أنت|да(?:,? пожалуйста)?|хорошо|выбирай)$/u;
 const REFUSAL = /^(?:no(?:,? thanks)?|לא(?:,? תודה)?|لا(?:،? شكرا)?|нет(?:,? спасибо)?)$/u;
 
+/** At most four words: an answer to the open question, not a new request. */
+const isShortAnswer = (answer: string) => answer.length > 0 && answer.split(' ').length <= 4;
+
 /** Use the customer message that led to this question as evidence for an approval or option. */
 function clarifiedRequest(session: ShoppingSession, reply: string, choice: ShoppingChoiceReply | null, flow?: ShoppingContinuation): ShoppingToolContext['clarifiedRequest'] {
   const pending = session.pendingClarification;
@@ -225,16 +228,26 @@ function clarifiedRequest(session: ShoppingSession, reply: string, choice: Shopp
   const confirmed = AFFIRMATION.test(answer);
   if (pending?.shopping || pending?.confirmation) {
     const sourceId = flow?.sourceMessageId ?? choice?.menu.sourceMessageId;
-    if (!sourceId) return;
+    if (!sourceId) {
+      // A short typed answer to the menu ("fingers" to "which chocolate?") completes the original request.
+      const menuSource = pending.shopping && !REFUSAL.test(answer) && isShortAnswer(answer)
+        ? session.messages.find(message => message.role === 'user' && message.id === pending.shopping?.sourceMessageId) : undefined;
+      return menuSource && { id: menuSource.id, text: `${menuSource.content.trim()} ${reply.trim()}`, createdAt: menuSource.createdAt, confirmed: false };
+    }
     const source = session.messages.find(message => message.role === 'user' && message.id === sourceId);
     if (source) return { id: source.id, text: source.content, createdAt: source.createdAt, confirmed: true };
     return;
   }
-  if (!pending || REFUSAL.test(answer) || (!confirmed && !pending.options.some(option => normalizeReply(option) === answer))) return;
+  if (!pending || REFUSAL.test(answer)) return;
+  const chosen = confirmed || pending.options.some(option => normalizeReply(option) === answer);
+  // A short free answer ("fingers" to "which Kinder?") completes the question; a longer message is a new request.
+  if (!chosen && !isShortAnswer(answer)) return;
   const question = session.messages.findLast(message => message.role === 'assistant' && message.kind === 'clarification' && message.content === pending.question);
   if (!question?.runId) return;
   const source = session.messages.findLast(message => message.role === 'user' && message.runId === question.runId);
-  if (source) return { id: source.id, text: source.content, createdAt: source.createdAt, confirmed };
+  if (!source) return;
+  if (chosen) return { id: source.id, text: source.content, createdAt: source.createdAt, confirmed };
+  return { id: source.id, text: `${source.content.trim()} ${reply.trim()}`, createdAt: source.createdAt, confirmed: false };
 }
 
 /** The text of the customer message that opened the pending shopping menu, if any. */

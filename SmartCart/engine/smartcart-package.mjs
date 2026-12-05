@@ -9,7 +9,7 @@ const unitGroups = [
 ];
 
 const containerGroups = [
-  ['bottle', 'bottles', 'בקבוק', 'בקבוקים'],
+  ['bottle', 'bottles', 'בקבוק', 'בקבוקים', 'בק'],
   ['can', 'cans', 'פחית', 'פחיות'],
   ['carton', 'cartons', 'קרטון', 'קרטונים'],
   ['loaf', 'loaves', 'כיכר', 'כיכרות'],
@@ -101,7 +101,8 @@ const ambiguousQuantity = new RegExp(
 );
 const unfinishedMultiplier = new RegExp(String.raw`${number}\s*${multiplier}\s*(?=\d)`, 'gu');
 const singleContainer = new RegExp(
-  String.raw`(?<![\p{L}\p{N}])(?<label>${alternatives(containerGroups.flatMap(([singular, , hebrew]) => [singular, hebrew]))})(?![\p{L}\p{N}])`, 'gu'
+  // "בק." is the catalogs' short form of בקבוק, often glued to the size ("מיץ תפוזים בק.400מל").
+  String.raw`(?<![\p{L}\p{N}])(?<label>(?:${alternatives(containerGroups.flatMap(([singular, , hebrew]) => [singular, hebrew]))})(?![\p{L}\p{N}])|בק\.(?!\p{L}))`, 'gu'
 );
 const pluralContainer = new RegExp(
   String.raw`(?<![\p{L}\p{N}])(?:${trailingContainerPattern})(?![\p{L}\p{N}])`, 'u'

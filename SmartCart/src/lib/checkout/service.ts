@@ -147,7 +147,7 @@ export async function loginToStore(db: Db, sessionId: string, input: LoginInput,
               throw new StoreError('Rami Levy did not ask for a code. Try again.', 'STORE_LOGIN_FAILED');
             }
           },
-          ready: () => resolve({ retailer, status: 'CODE_SENT', message: 'Rami Levy sent you a code by SMS. Type it here.' }),
+          ready: () => resolve({ retailer, status: 'CODE_SENT', message: 'Rami Levy is waiting for a verification code. Check your email and SMS messages.' }),
           verify: code => completeRamiLevyLogin(page, code),
           save: async () => {
             const encrypted = await saveState(db, key, sessionId, retailer, await captureState(browser), input.username);
@@ -160,7 +160,7 @@ export async function loginToStore(db: Db, sessionId: string, input: LoginInput,
   }
   const codeSent = await guard(retailer, 'send code', () => holdPendingLogin(storeKey, input.username, page => startRamiLevyLogin(page, input.username)));
   if (!codeSent) throw new StoreError('Rami Levy did not ask for a code. Try again.', 'STORE_LOGIN_FAILED');
-  return { retailer, status: 'CODE_SENT', message: 'Rami Levy sent you a code by SMS. Type it here.' };
+  return { retailer, status: 'CODE_SENT', message: 'Rami Levy is waiting for a verification code. Check your email and SMS messages.' };
 }
 
 export async function disconnectStore(db: Db, sessionId: string, retailer: StoreRetailer): Promise<void> {

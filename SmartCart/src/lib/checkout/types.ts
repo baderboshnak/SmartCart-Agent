@@ -124,7 +124,8 @@ export interface CheckoutStatus {
 }
 
 export class StoreError extends AppError {
-  constructor(message: string, code: 'STORE_LOGIN_FAILED' | 'STORE_NOT_LOGGED_IN' | 'STORE_TRANSFER_FAILED' | 'STORE_BUSY', options: { cause?: unknown } = {}) {
-    super(message, { status: code === 'STORE_NOT_LOGGED_IN' ? 409 : code === 'STORE_BUSY' ? 429 : 502, code, ...options });
+  constructor(message: string, code: 'STORE_LOGIN_FAILED' | 'STORE_LOGIN_UNAVAILABLE' | 'STORE_NOT_LOGGED_IN' | 'STORE_TRANSFER_FAILED' | 'STORE_BUSY', options: { cause?: unknown } = {}) {
+    const status = code === 'STORE_NOT_LOGGED_IN' ? 409 : code === 'STORE_BUSY' ? 429 : code === 'STORE_LOGIN_UNAVAILABLE' ? 503 : 502;
+    super(message, { status, code, ...options });
   }
 }

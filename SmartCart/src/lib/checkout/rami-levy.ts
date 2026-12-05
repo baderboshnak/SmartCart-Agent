@@ -56,6 +56,11 @@ const MARK_EXISTING_INPUTS = () => {
 };
 const NEW_INPUTS = 'input:not([data-sc-before]):not([type="radio"]):not([type="checkbox"]):not([type="hidden"])';
 
+function verificationInputs(page: Page) {
+  return page.locator('[data-sc-login]').locator(NEW_INPUTS)
+    .or(page.locator('input[autocomplete="one-time-code"]')).filter({ visible: true });
+}
+
 /** Error text the login dialog shows (wrong email, reCAPTCHA, wrong code…). */
 async function dialogError(page: Page): Promise<string> {
   return page.evaluate(() => [...(document.querySelector('[data-sc-login]') ?? document).querySelectorAll<HTMLElement>('.text-danger, .grecaptcha-error, .invalid-feedback')]
@@ -68,23 +73,28 @@ async function dialogError(page: Page): Promise<string> {
 
 /** Step 1 of the login: ask Rami Levy to text a verification code. Returns false when already signed in. */
 export async function startRamiLevyLogin(page: Page, email: string): Promise<boolean> {
-  await page.goto(HOME, { waitUntil: 'domcontentloaded' });
-  await waitForSite(page);
-  if (await isLoggedIn(page)) return false;
-  const loginButton = page.locator('#login-user');
-  await loginButton.waitFor({ state: 'visible', timeout: 15_000 }).catch(() => {
-    throw new StoreError('The Rami Levy login button did not appear. Try again in a minute.', 'STORE_LOGIN_FAILED');
-  });
-  await loginButton.click();
-  const emailInput = page.locator('#email');
-  await emailInput.waitFor({ state: 'visible', timeout: 10_000 });
-  await emailInput.fill(email);
-  await page.getByText('הודעת SMS', { exact: true }).click();
-  await page.evaluate(MARK_EXISTING_INPUTS);
-  await page.getByText('שלח קוד אימות', { exact: true }).click();
+  let step = 'loading the sign-in page';
+  try {
+    const response = await page.goto(HOME, { waitUntil: 'commit' });
+    if (response && !response.ok()) {
+      throw new StoreError(`Rami Levy returned HTTP ${response.status()} while loading sign-in.`, 'STORE_LOGIN_UNAVAILABLE');
+    }
+    if (await isLoggedIn(page).catch(() => false)) return false;
+    step = 'opening the sign-in form';
+    await page.locator('#login-user').click();
+    await page.locator('#email').fill(email);
+    step = 'selecting SMS verification';
+    await page.getByText('הודעת SMS', { exact: true }).click();
+    await page.evaluate(MARK_EXISTING_INPUTS);
+    step = 'submitting the SMS request';
+    await page.getByText('שלח קוד אימות', { exact: true }).click();
+  } catch (error) {
+    if (error instanceof StoreError) throw error;
+    throw new StoreError(`SmartCart could not finish ${step} at Rami Levy.`, 'STORE_LOGIN_UNAVAILABLE');
+  }
 
   // Only report "code sent" when the site actually moved on to the code step.
-  const codeBoxes = page.locator(NEW_INPUTS).filter({ visible: true });
+  const codeBoxes = verificationInputs(page);
   for (let waited = 0; waited < 20_000; waited += 500) {
     await page.waitForTimeout(500);
     if (await isLoggedIn(page).catch(() => false)) return false;
@@ -92,14 +102,14 @@ export async function startRamiLevyLogin(page: Page, email: string): Promise<boo
     const error = await dialogError(page);
     if (error) throw new StoreError(`Rami Levy: ${error}`, 'STORE_LOGIN_FAILED');
   }
-  throw new StoreError('Rami Levy did not send a code. Check that this is the email of your Rami Levy account, then try again.', 'STORE_LOGIN_FAILED');
+  throw new StoreError('Rami Levy did not confirm sending an SMS code.', 'STORE_LOGIN_UNAVAILABLE');
 }
 
 /** Step 2 of the login: type the SMS code and confirm. */
 export async function completeRamiLevyLogin(page: Page, code: string): Promise<void> {
   const marked = page.locator('[data-sc-login]');
   const dialog = (await marked.count()) ? marked.first() : page.locator('body');
-  const boxes = dialog.locator(NEW_INPUTS).filter({ visible: true });
+  const boxes = verificationInputs(page);
   await boxes.first().waitFor({ state: 'visible', timeout: 15_000 });
   const count = await boxes.count();
   const describe = await boxes.evaluateAll(inputs => inputs.map(input => {
@@ -128,7 +138,7 @@ export async function completeRamiLevyLogin(page: Page, code: string): Promise<v
   page.on('response', onResponse);
   try {
     let clicked = false;
-    for (const text of ['אישור', 'אמת', 'אימות', 'המשך', 'התחבר', 'כניסה', 'שליחה']) {
+    for (const text of ['אמת קוד', 'אישור', 'אמת', 'אימות', 'המשך', 'התחבר', 'כניסה', 'שליחה']) {
       const button = dialog.locator('button, [type="submit"], [role="button"]').filter({ hasText: new RegExp(`^\\s*${text}\\s*$`, 'u') }).first();
       if (await button.isVisible().catch(() => false)) {
         await button.click();

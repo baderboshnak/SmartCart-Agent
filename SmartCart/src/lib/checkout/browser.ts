@@ -44,13 +44,26 @@ const globalStore = globalThis as typeof globalThis & {
 const locks = (globalStore.__smartcartStoreLocks ??= new Map());
 const pendingLogins = (globalStore.__smartcartPendingLogins ??= new Map());
 
+/**
+ * Store websites block many cloud-hosting addresses (Rami Levy answers 403 to Vercel). With
+ * SMARTCART_STORE_PROXY=http://user:pass@host:port the store browser goes out through that proxy.
+ */
+export function storeProxy(value = process.env.SMARTCART_STORE_PROXY): { server: string; username?: string; password?: string } | undefined {
+  if (!value?.trim()) return undefined;
+  const url = new URL(value.trim());
+  const username = decodeURIComponent(url.username) || undefined;
+  const password = decodeURIComponent(url.password) || undefined;
+  return { server: `${url.protocol}//${url.host}`, ...(username ? { username } : {}), ...(password ? { password } : {}) };
+}
+
 async function launchBrowser(): Promise<Browser> {
   const { chromium } = await import('playwright');
+  const proxy = storeProxy();
   if (process.env.VERCEL === '1' && platform() === 'linux') {
     const { default: packaged } = await import('@sparticuz/chromium');
-    return chromium.launch({ headless: true, executablePath: await packaged.executablePath(), args: packaged.args });
+    return chromium.launch({ headless: true, executablePath: await packaged.executablePath(), args: packaged.args, proxy });
   }
-  return chromium.launch({ headless: true });
+  return chromium.launch({ headless: true, proxy });
 }
 
 async function getBrowser(): Promise<Browser> {

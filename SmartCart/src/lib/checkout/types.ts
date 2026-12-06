@@ -7,6 +7,8 @@ export function isStoreRetailer(value: string): value is StoreRetailer {
   return (STORE_RETAILERS as readonly string[]).includes(value);
 }
 
+export const checkoutBarcode = (code: string | null | undefined) => code?.replace(/^0+/u, '') ?? '';
+
 /** Retailer entry points that work in a fresh browser. */
 export const STORE_CART_URLS: Record<StoreRetailer, string> = {
   shufersal: 'https://www.shufersal.co.il/online/he/cart/cartsummary',

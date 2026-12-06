@@ -6,7 +6,9 @@ import type { ReceiptReview } from '@/lib/shared/receipt';
 export type { CatalogRecord, ConstraintEvidence, EngineItem, RequirementCheck } from '@engine/engine-types.mjs';
 
 export type ShoppingMode = BasketMode;
-export const SHOPPING_MODES = ['balanced', 'cheapest', 'preferences-first'] as const satisfies readonly ShoppingMode[];
+export const BASKET_CHOICE_MODES = ['cheapest', 'preferences-first'] as const satisfies readonly ShoppingMode[];
+export type BasketChoiceMode = (typeof BASKET_CHOICE_MODES)[number];
+export const SHOPPING_MODES = ['balanced', ...BASKET_CHOICE_MODES] as const satisfies readonly ShoppingMode[];
 export const DEFAULT_MAX_PREMIUM_PCT = 15;
 /** selectedStoreKey value for the basket split between stores. */
 export const SPLIT_STORE_KEY = 'split';
@@ -106,6 +108,8 @@ export interface CartCalculation {
   result: BasketResult;
   /** The list bought across several stores (two or more store parts); null when no such split exists. */
   split?: SplitBasket | null;
+  /** Verified estimates for changing the mode while keeping a split order. */
+  splitChoices?: Record<BasketChoiceMode, { totalPriceIls: number; storeKeys: string[] } | null>;
   verification: VerificationReport;
   itemDiagnostics: ItemDiagnostics[];
   catalog: { snapshotDates: string[]; priceUpdatedAtRange: { min: string | null; max: string | null } };

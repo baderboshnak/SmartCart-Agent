@@ -1,13 +1,16 @@
 'use client';
 
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import { ProductPhoto } from '@/components/cart/product-photo';
+import { RetailerCartLink } from '@/components/cart/retailer-cart-link';
 import { ItemSubstitutes } from '@/components/cart/substitute-picker';
-import { Check, ExternalLink, Heart, Lock, Package, Pencil, Store, Trash2, UserCheck, X } from 'lucide-react';
-import { Badge } from '@/components/ui/badge';
+import { Check, ChevronDown, ExternalLink, Heart, Lock, Package, Pencil, Trash2, UserCheck, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { ramiLevySearchUrl, shufersalSearchUrl } from '@/lib/checkout/links';
+import { checkoutBarcode } from '@/lib/checkout/types';
 import type { CartEditHandler, CartView } from '@/lib/client/api';
+import { CheckoutSyncContext } from '@/lib/client/checkout-sync';
 import { useSupplierProducts } from '@/lib/client/use-supplier-products';
 import { MixedText } from '@/components/ui/mixed-text';
 import { fill, formatIls, friendlyAmount } from '@/lib/client/format';
@@ -19,6 +22,13 @@ import { cn } from '@/lib/utils';
 type Item = CartView['items'][number];
 type Line = NonNullable<CartView['basket']>['lines'][number];
 
+function findCheckoutProduct<T extends { productCode: string | null; name: string }>(
+  entries: T[], product: Line['products'][number]
+): T | undefined {
+  const barcode = product.isWeighted ? '' : checkoutBarcode(product.productId.split(':').at(-1));
+  return (barcode ? entries.find(entry => checkoutBarcode(entry.productCode) === barcode) : undefined) ??
+    entries.find(entry => !entry.productCode && entry.name === product.name);
+}
 
 function QuantityEditor({ item, onSave, onCancel, busy }: { item: Item; onSave: (amount: number, unit: QuantityUnit) => void; onCancel: () => void; busy: boolean }) {
   const t = useMessages();
@@ -107,12 +117,14 @@ function Tag({ value, kind, state, busy, onToggle, onRemove }: {
   );
 }
 
-export function CartItemRow({ item, line, basketComplete, isSplit, revision, busy, onEdit, onAsk }: {
+export function CartItemRow({ item, line, basketComplete, isSplit, manual, missingReason, revision, busy, onEdit, onAsk }: {
   item: Item;
   line: Line | undefined;
   basketComplete: boolean;
   /** The basket is split between stores: show which store this line comes from. */
   isSplit: boolean;
+  manual: boolean;
+  missingReason?: string;
   revision: number;
   busy: boolean;
   onEdit: CartEditHandler;
@@ -120,37 +132,127 @@ export function CartItemRow({ item, line, basketComplete, isSplit, revision, bus
 }) {
   const t = useMessages();
   const [editing, setEditing] = useState(false);
+  const checkout = useContext(CheckoutSyncContext);
+  const linkEntry = line ? checkout?.productLinks[line.storeKey] : undefined;
+  const links = linkEntry?.revision === revision ? linkEntry.links : [];
+  const order = line ? checkout?.orders[line.storeKey] : undefined;
+  const transfers = order?.revision === revision && order.state === 'saved' ? order.transfer.lines : [];
   const supplier = useSupplierProducts(line?.products.map(product => product.productId) ?? []);
   const satisfied = new Set(line?.preferencesSatisfied ?? []);
   const toggle = (value: string) => void onEdit({ op: 'toggle_constraint', itemId: item.id, value });
   const removeTag = (value: string) => void onEdit({ op: 'remove_constraint', itemId: item.id, value });
 
-  return (
-    <li className="rounded-3xl border border-border/70 bg-card p-5 shadow-soft transition-shadow duration-200 hover:shadow-lift">
-      <div className="flex items-start gap-3">
-        <span aria-hidden className="flex size-12 shrink-0 items-center justify-center rounded-2xl bg-surface text-2xl leading-none">
-          {productEmoji(item.product)}
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0 pt-0.5">
-              <p dir="auto" className="text-[1.05rem] leading-snug font-semibold"><MixedText text={item.product} /></p>
-              {item.picked && (
-                <p className="mt-1 inline-flex items-center gap-1 rounded-full bg-primary/8 px-2 py-0.5 text-[0.72rem] font-semibold text-primary">
-                  <UserCheck className="size-3" />{item.originalProduct ? fill(t.pickedInsteadOf, { product: item.originalProduct }) : t.pickedByYou}
-                </p>
-              )}
+  const products = line?.products.map(product => {
+    const supplierProduct = supplier[product.productId];
+    const name = supplierProduct?.name ?? product.name;
+    const link = findCheckoutProduct(links, product);
+    const transfer = findCheckoutProduct(transfers, product);
+    const unconfirmed = transfer && transfer.status !== 'ADDED' ? transfer : null;
+    const unavailable = transfer?.status === 'NOT_FOUND_ONLINE' ||
+      Boolean(link?.productCode && !link.availableOnline && !link.lookupFailed);
+    const offer = supplierProduct?.offer;
+    const search = line.storeKey.startsWith('shufersal:') ? shufersalSearchUrl :
+      line.storeKey.startsWith('rami_levy:') ? ramiLevySearchUrl : undefined;
+    const href = unconfirmed?.url ?? link?.url ?? supplierProduct?.url ?? (manual ? search?.(product.name) : undefined);
+    let note: string | null = null;
+    if (unavailable) {
+      note = t.checkoutItemUnavailable;
+    } else if (product.isWeighted && (manual || unconfirmed)) {
+      note = t.checkoutAddWeight;
+    } else if (unconfirmed) {
+      if (unconfirmed.savedQuantity !== undefined) {
+        note = fill(t.savedQuantity, { saved: unconfirmed.savedQuantity, requested: unconfirmed.packageCount });
+      } else {
+        const fallback = unconfirmed.productCode === null ? t.missingCode : t.unconfirmedQuantity;
+        note = (t.lang === 'en' && unconfirmed.detail) || fallback;
+      }
+    } else if (offer?.stock === 'outOfStock') {
+      note = t.onlineOutOfStock;
+    } else if (product.isWeighted) {
+      note = t.weighedEstimate;
+    }
+    return { product, name, imageUrl: supplierProduct?.imageUrl, offer, href, note, unavailable, unconfirmed };
+  }) ?? [];
+  const thumbnail = products.find(product => product.imageUrl);
+
+  const attention = products.some(product => product.unavailable) ? t.checkoutItemUnavailable
+    : products.some(product => product.unconfirmed) ? t.checkoutReviewItem
+      : products.some(product => product.offer?.stock === 'outOfStock') ? t.onlineOutOfStock : null;
+
+  const productDetails = line && products.length > 0 ? (
+    <div className="mt-2 space-y-2.5 rounded-xl bg-surface p-3">
+      {products.map(({ product, name, offer, href, note }) => {
+        const sameName = products.length === 1 && name.trim().toLowerCase() === item.product.trim().toLowerCase();
+        return (
+          <div key={product.productId} className="flex items-start gap-2.5">
+            <div className="min-w-0 flex-1">
+              {href ? (
+                <RetailerCartLink href={href} aria-label={sameName ? `${t.substituteOnStoreSite} · ${name}` : undefined}
+                  className="text-sm font-medium text-primary underline-offset-2 hover:underline">
+                  {sameName ? t.substituteOnStoreSite : <bdi><MixedText text={name} /></bdi>}
+                  <ExternalLink className="ms-1 inline size-3 align-baseline" />
+                </RetailerCartLink>
+              ) : !sameName && <bdi className="block text-sm font-medium"><MixedText text={name} /></bdi>}
+              <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
+                {product.isWeighted
+                  ? <>≈ {localizedQuantity(t, product.packageLabel)} · {formatIls(product.unitPriceIls, t.lang)} / {localizedQuantity(t, product.priceReferenceLabel ?? '1 kg')}</>
+                  : <>{product.packageCount} × {localizedQuantity(t, product.packageLabel)}{product.packageCount > 1 && <> · {formatIls(product.unitPriceIls, t.lang)} {t.each}</>}</>}
+              </p>
+              {note
+                ? <p className="mt-0.5 text-xs font-medium text-gold-foreground">{note}</p>
+                : offer?.priceIls != null && offer.priceIls !== product.unitPriceIls && !product.isWeighted && (
+                  <p className="mt-0.5 text-xs text-muted-foreground">{t.onlinePrice} · {formatIls(offer.priceIls, t.lang)} {t.each}</p>
+                )}
             </div>
-            <div className="shrink-0 pt-0.5 text-end">
-              {line ? <p className="text-[1.05rem] font-semibold tabular-nums">{formatIls(line.totalPriceIls, t.lang)}</p>
-                : basketComplete && item.alternativeGroup ? <Badge variant="outline">{t.alternativeNotChosen}</Badge>
-                  : <span className="text-sm text-muted-foreground">—</span>}
-            </div>
+            {products.length > 1 && <span className="shrink-0 text-sm font-semibold tabular-nums">{formatIls(product.linePriceIls, t.lang)}</span>}
           </div>
-          <p className="mt-0.5 text-sm text-muted-foreground">
-            {localizedQuantity(t, item.quantityLabel)}
-            {item.origin.type === 'RECIPE' && <> · {!item.origin.moveIn && t.recipe + ' '}<bdi><MixedText text={item.origin.dish} /></bdi></>}
-          </p>
+        );
+      })}
+      {line.overbuyLabel && (
+        <p className="flex items-start gap-1.5 border-t border-border/60 pt-2.5 text-xs text-muted-foreground">
+          <Package className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+          <span>
+            {fill(t.youGet, { purchased: localizedQuantity(t, friendlyAmount(line.purchasedLabel)) })}
+            {' · '}{fill(t.extra, { amount: localizedQuantity(t, friendlyAmount(line.overbuyLabel.replace(/^\+/u, ''))) })}
+          </span>
+        </p>
+      )}
+    </div>
+  ) : null;
+
+  return (
+    <li>
+      <details className="group">
+        <summary className="flex min-h-16 cursor-pointer list-none items-center gap-2.5 px-3 py-2.5 transition hover:bg-surface focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:px-4 [&::-webkit-details-marker]:hidden">
+          <ProductPhoto name={thumbnail?.name ?? item.product} src={thumbnail?.imageUrl ?? null} className="size-9"
+            fallback={<span aria-hidden className="text-lg">{productEmoji(item.product)}</span>} />
+          <span className="min-w-0 flex-1">
+            <bdi className="block text-sm font-semibold"><MixedText text={item.product} /></bdi>
+            <span className="block text-xs text-muted-foreground">
+              {localizedQuantity(t, item.quantityLabel)}
+              {isSplit && line && <> · {localizedStore(t, line.storeName)}</>}
+            </span>
+            {missingReason && <span role="status" className="block text-xs text-gold-foreground">{missingReason}</span>}
+            {!missingReason && !manual && attention && <span className="block text-xs text-gold-foreground group-open:hidden">{attention}</span>}
+          </span>
+          <span className="shrink-0 text-end">
+            {line ? <span className="text-sm font-semibold tabular-nums">{formatIls(line.totalPriceIls, t.lang)}</span>
+              : basketComplete && item.alternativeGroup ? <span className="text-xs text-muted-foreground">{t.alternativeNotChosen}</span>
+                : <span className="text-sm text-muted-foreground">—</span>}
+          </span>
+          <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden />
+        </summary>
+        <div className="px-3 pb-3 sm:px-4">
+          {item.picked && (
+            <p className="inline-flex items-center gap-1 rounded-full bg-primary/8 px-2 py-0.5 text-xs font-semibold text-primary">
+              <UserCheck className="size-3" />{item.originalProduct ? fill(t.pickedInsteadOf, { product: item.originalProduct }) : t.pickedByYou}
+            </p>
+          )}
+          {item.origin.type === 'RECIPE' && (
+            <p className="mt-1 text-xs text-muted-foreground">
+              {!item.origin.moveIn && t.recipe + ' '}<bdi><MixedText text={item.origin.dish} /></bdi>
+            </p>
+          )}
           {item.servingGroup && (
             <p className="mt-1 text-xs text-muted-foreground">{t[item.servingGroup]}{item.mealUses?.length
               ? <> · <bdi><MixedText text={item.mealUses.join(' · ')} /></bdi></> : null}</p>
@@ -176,91 +278,44 @@ export function CartItemRow({ item, line, basketComplete, isSplit, revision, bus
               ))}
             </div>
           )}
-        </div>
-      </div>
 
-      {line && (
-        <div className="mt-4 space-y-2.5 rounded-2xl bg-surface p-3.5">
-          {isSplit && (
-            <p className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground"><Store className="size-3.5" />{localizedStore(t, line.storeName)}</p>
-          )}
-          {line.products.map(product => {
-            const info = supplier[product.productId];
-            const name = info?.name ?? product.name;
-            const offer = info?.offer;
-            return (
-            <div key={product.productId} className="flex items-start justify-between gap-3">
-              <div className="flex min-w-0 items-center gap-2.5">
-                <ProductPhoto productId={product.productId} name={name} src={info?.imageUrl ?? null} className="size-14" />
-                <div className="min-w-0">
-                  <p dir="auto" className="line-clamp-2 text-start text-[0.95rem] font-medium" title={name}>
-                    {info?.url ? (
-                      <a href={info.url} target="_blank" rel="noopener noreferrer" className="hover:underline"><MixedText text={name} /><ExternalLink className="ms-1 inline size-3 align-baseline opacity-60" /></a>
-                    ) : <MixedText text={name} />}
-                  </p>
-                  {offer?.stock === 'outOfStock'
-                    ? <p className="mt-0.5 text-xs font-medium text-gold-foreground">{t.onlineOutOfStock}</p>
-                    : offer?.priceIls != null && !product.isWeighted && <p className="mt-0.5 text-xs font-medium text-primary">{t.onlinePrice} · {formatIls(offer.priceIls, t.lang)} {t.each}</p>}
-                  {product.isWeighted ? (
-                    <>
-                      <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
-                        ≈ {localizedQuantity(t, product.packageLabel)} · {formatIls(product.unitPriceIls, t.lang)} / {localizedQuantity(t, product.priceReferenceLabel ?? '1 kg')}
-                      </p>
-                      <p className="mt-0.5 text-xs font-medium text-gold-foreground">{t.weighedEstimate}</p>
-                    </>
-                  ) : (
-                    <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
-                      {product.packageCount} × {localizedQuantity(t, product.packageLabel)} · {formatIls(product.unitPriceIls, t.lang)} {t.each}
-                    </p>
-                  )}
-                </div>
-              </div>
-              <span className="shrink-0 text-sm font-semibold text-foreground/80 tabular-nums">{formatIls(product.linePriceIls, t.lang)}</span>
+          {!manual && productDetails}
+
+          {editing ? (
+            <QuantityEditor
+              item={item}
+              busy={busy}
+              onCancel={() => setEditing(false)}
+              onSave={(amount, unit) => {
+                setEditing(false);
+                void onEdit({ op: 'set_quantity', itemId: item.id, quantity: { amount, unit } });
+              }}
+            />
+          ) : (
+            <div className="mt-2.5 flex flex-wrap justify-end gap-1">
+              <ItemSubstitutes
+                target={{ itemId: item.id, product: item.product, picked: item.picked, originalProduct: item.originalProduct }}
+                revision={revision}
+                busy={busy}
+                onEdit={onEdit}
+                onAsk={onAsk}
+                storeKey={line?.storeKey}
+              />
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(true)}><Pencil />{t.changeAmount}</Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                onClick={() => void onEdit({ op: 'remove_item', itemId: item.id })}
+              >
+                <Trash2 />{t.remove}
+              </Button>
             </div>
-            );
-          })}
-          <p className="flex items-start gap-1.5 border-t border-border/60 pt-2.5 text-[0.8rem] text-muted-foreground">
-            <Package className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-            <span>
-              {fill(t.youGet, { purchased: localizedQuantity(t, friendlyAmount(line.purchasedLabel)) })}
-              {line.overbuyLabel && <> · {fill(t.extra, { amount: localizedQuantity(t, friendlyAmount(line.overbuyLabel.replace(/^\+/u, ''))) })}</>}
-            </span>
-          </p>
+          )}
         </div>
-      )}
-
-      {editing ? (
-        <QuantityEditor
-          item={item}
-          busy={busy}
-          onCancel={() => setEditing(false)}
-          onSave={(amount, unit) => {
-            setEditing(false);
-            void onEdit({ op: 'set_quantity', itemId: item.id, quantity: { amount, unit } });
-          }}
-        />
-      ) : (
-        <div className="mt-2.5 flex flex-wrap justify-end gap-1">
-          <ItemSubstitutes
-            target={{ itemId: item.id, product: item.product, picked: item.picked, originalProduct: item.originalProduct }}
-            revision={revision}
-            busy={busy}
-            onEdit={onEdit}
-            onAsk={onAsk}
-            storeKey={line?.storeKey}
-          />
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(true)}><Pencil />{t.changeAmount}</Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={busy}
-            className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-            onClick={() => void onEdit({ op: 'remove_item', itemId: item.id })}
-          >
-            <Trash2 />{t.remove}
-          </Button>
-        </div>
-      )}
+      </details>
+      {manual && productDetails && <div className="px-3 pb-3 sm:px-4">{productDetails}</div>}
     </li>
   );
 }

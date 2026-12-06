@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useEffect, useRef, useState } from 'react';
 import { isStoreRetailer, type StoreRetailer } from '@/lib/checkout/types';
-import { api, ApiError, type CartView, type CheckoutStatus, type TransferResult } from '@/lib/client/api';
+import { api, ApiError, type CartView, type CheckoutStatus, type ProductLink, type TransferResult } from '@/lib/client/api';
 
 type SyncResult =
   | { state: 'syncing' }
@@ -12,6 +12,7 @@ type SyncResult =
   | { state: 'failed'; message: string; code?: string };
 
 type SyncEntry = SyncResult & { revision: number };
+type LinkEntry = { revision: number; links: ProductLink[] };
 
 export const CheckoutSyncContext = createContext<ReturnType<typeof useCheckoutSync> | null>(null);
 
@@ -20,6 +21,7 @@ export function useCheckoutSync(cart: CartView | null, busy: boolean) {
   const [status, setStatus] = useState<CheckoutStatus | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [orders, setOrders] = useState<Record<string, SyncEntry>>({});
+  const [productLinks, setProductLinks] = useState<Record<string, LinkEntry>>({});
   const active = useRef(new Set<StoreRetailer>());
   const generation = useRef(0);
   const statusRequest = useRef(0);
@@ -46,6 +48,24 @@ export function useCheckoutSync(cart: CartView | null, busy: boolean) {
   useEffect(() => {
     if (eligible) void refresh();
   }, [eligible, refresh]);
+
+  useEffect(() => {
+    if (!eligible || !cart?.basket) return;
+    const { revision, basket } = cart;
+    const session = generation.current;
+    let active = true;
+    for (const { storeKey, retailer } of basket.parts) {
+      if (!isStoreRetailer(retailer)) continue;
+      void api.basketLinks(storeKey).then(result => {
+        if (active && generation.current === session && result.storeKey === storeKey) {
+          setProductLinks(previous => ({ ...previous, [storeKey]: { revision, links: result.links } }));
+        }
+      }).catch(() => {
+        // Item rows can still fall back to retailer search when the lookup fails.
+      });
+    }
+    return () => { active = false; };
+  }, [cart, eligible]);
 
   useEffect(() => {
     if (!cart || !eligible || busy || !status?.enabled) return;
@@ -96,9 +116,10 @@ export function useCheckoutSync(cart: CartView | null, busy: boolean) {
     active.current.clear();
     choices.current = {};
     setOrders({});
+    setProductLinks({});
     setStatus(null);
     setStatusError(null);
   }
 
-  return { status, statusError, orders, refresh, retry, choose, reset };
+  return { status, statusError, orders, productLinks, refresh, retry, choose, reset };
 }

@@ -2,12 +2,11 @@
 
 import { AlertTriangle, ExternalLink } from 'lucide-react';
 import { isStoreRetailer } from '@/lib/checkout/types';
-import { formatIls } from '@/lib/client/format';
+import { count, fill, formatIls } from '@/lib/client/format';
 import { useDeliveryFees } from '@/lib/client/use-delivery-fees';
 import { useSupplierProducts } from '@/lib/client/use-supplier-products';
 import { useMessages } from '@/lib/i18n/locale';
 import type { OnlineQuoteProduct } from '@/lib/shopping/cart-view';
-import { MixedText } from '@/components/ui/mixed-text';
 
 export function StoreWebsiteQuote({ storeKey, products = [] }: { storeKey: string; products?: OnlineQuoteProduct[] }) {
   const t = useMessages();
@@ -18,7 +17,7 @@ export function StoreWebsiteQuote({ storeKey, products = [] }: { storeKey: strin
   if (!isStoreRetailer(retailer)) return null;
   const fee = fees?.[retailer];
   const availability = products.map(product => ({ product, offer: supplier[product.productId]?.offer }));
-  const missing = availability.filter(({ offer }) => offer?.stock === 'outOfStock');
+  const missing = availability.filter(({ offer }) => offer?.stock === 'outOfStock').length;
   const itemTotal = availability.length && availability.every(({ product, offer }) =>
     !product.isWeighted && offer?.stock === 'inStock' && offer.priceIls !== null)
     ? availability.reduce((total, { product, offer }) => total + Math.round(offer!.priceIls! * 100) * product.packageCount, 0) / 100
@@ -39,17 +38,12 @@ export function StoreWebsiteQuote({ storeKey, products = [] }: { storeKey: strin
           </div>
         )}
       </dl>
-      {missing.length > 0 && (
-        <ul className="space-y-1 font-medium text-gold-foreground">
-          {missing.map(({ product }) => (
-            <li key={product.productId} className="flex items-start gap-1.5">
-              <AlertTriangle className="size-3.5 shrink-0" />
-              <span><bdi><MixedText text={supplier[product.productId]?.name ?? product.name} /></bdi> · {t.onlineOutOfStock}</span>
-            </li>
-          ))}
-        </ul>
+      {missing > 0 && (
+        <p className="flex items-start gap-1.5 font-medium text-gold-foreground">
+          <AlertTriangle className="size-3.5 shrink-0" />
+          {fill(t.onlineOutOfStockCount, { items: count(missing, t.item, t.items) })}
+        </p>
       )}
-      <p className="text-muted-foreground">{t.onlineCheckoutNote}</p>
     </div>
   );
 }

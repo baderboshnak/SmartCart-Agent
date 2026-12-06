@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
+import type { Db } from 'mongodb';
 import type { BasketResult } from '@engine/smartcart-basket-optimizer.mjs';
 import type { CatalogRecord } from '@engine/engine-types.mjs';
 import { matchProducts, type MatchResults } from '@engine/smartcart-matcher.mjs';
 import type { QuantityPriceOptions } from '@engine/smartcart-quantity-price.mjs';
 import type { Cart, CartItem, ShoppingMode } from '@/lib/shared/types';
+import { toCartView } from '@/lib/shopping/cart-view';
 import { buildEnginePlan, engineItemCore } from '@/lib/shopping/engine-items';
 import { matchItemCandidates, matchProductFingerprint } from '@/lib/shopping/matching';
 import { optimizeCart, optimizeSplit, selectBasket } from '@/lib/shopping/optimizer';
+import { CartPipeline } from '@/lib/shopping/pipeline';
 import { buildItemOptions } from '@/lib/shopping/quantity';
-import { verifyBasketResult } from '@/lib/shopping/validation';
+import { verifyBasketResult, verifySplitChoice } from '@/lib/shopping/validation';
 import { catalogFixture, cartItem, fixtureSearch, referenceItems, STORES } from '../helpers/fixtures';
 import { createFakeMatcher } from '../helpers/fake-models';
 
@@ -219,19 +222,30 @@ describe('quantities, packages and prices', () => {
     assert.ok(lines.flatMap(line => line.products).every(product => product.package.isWeighted === false));
   });
 
-  test('a user-selected store is evaluated with the active mode', async () => {
+  test('basket choices use the recommendation scope or the user-selected store', async () => {
     const { cart, result, verification } = await calculate(referenceItems(), 'balanced');
-    const selected = selectBasket({
+    const priced: Cart = {
       ...cart,
-      selectedStoreKey: STORES.shufersal,
       calculation: {
         status: 'COMPLETE', itemsVersion: cart.itemsVersion, requestFingerprint: 'x', mode: 'balanced', maxPremiumPct: 15,
         itemIds: cart.items.map(item => item.id), result, verification, itemDiagnostics: [],
         catalog: { snapshotDates: [], priceUpdatedAtRange: { min: null, max: null } }, calculatedAt: new Date(), durationMs: 1
       }
-    });
+    };
+    const pinned = { ...priced, selectedStoreKey: STORES.shufersal };
+    const selected = selectBasket(pinned);
     assert.equal(selected.basket?.storeKey, STORES.shufersal);
     assert.equal(selected.isRecommended, false);
+    const recommendedChoices = toCartView(priced).basketChoices;
+    assert.equal(recommendedChoices?.cheapest?.totalPriceIls, result.cheapestCompleteBasket!.totalPriceIls);
+    assert.equal(recommendedChoices?.['preferences-first']?.totalPriceIls, result.preferencesFirstBasket!.totalPriceIls);
+    const pinnedView = toCartView(pinned);
+    const pinnedChoices = pinnedView.basketChoices;
+    const store = result.storeComparisons.find(option => option.storeKey === STORES.shufersal)!;
+    assert.equal(pinnedChoices?.cheapest?.totalPriceIls, store.cheapest.totalPriceIls);
+    assert.equal(pinnedChoices?.['preferences-first']?.totalPriceIls, store.preferencesFirst.totalPriceIls);
+    assert.equal(pinnedChoices?.['preferences-first']?.storeName, pinnedView.basket?.storeName);
+    assert.equal(toCartView({ ...pinned, itemsVersion: pinned.itemsVersion + 1 }).basketChoices, null);
   });
 });
 
@@ -280,6 +294,40 @@ describe('32. independent server-side verification', () => {
 });
 
 describe('basket split between stores', () => {
+  test('a priced split exposes cheapest and preferred estimates in the same store scope', async () => {
+    const { cart, matches } = await calculate(referenceItems());
+    const db = {
+      collection: () => ({
+        find: (filter: { _id: { $in: string[] } }) => ({
+          toArray: async () => filter._id.$in.flatMap(id => products.get(id) ?? [])
+        })
+      })
+    } as unknown as Db;
+    const pipeline = new CartPipeline({ db, matcher: { callModel: null, model: 'fixture' } });
+    pipeline.match = async item => {
+      const index = cart.items.indexOf(item);
+      const store = index % 2 ? STORES.shufersal : STORES.ramiLevy;
+      const rows = matches[index]!.matches.filter(row => row.product._id.startsWith(`${store}:`));
+      return {
+        search: { terms: item.searchTerms, candidates: rows.map(row => row.product), totalMatched: rows.length,
+          truncated: false, perStore: { [store]: rows.length }, durationMs: 0 },
+        match: { results: { ...matches[index]!, matches: rows }, cachedDecisions: 0, sharedDecisions: 0,
+          evaluated: 0, modelCalls: 0, durationMs: 0 }
+      };
+    };
+    const selected = { ...cart, selectedStoreKey: 'split' };
+    const calculation = await pipeline.calculate(selected);
+    const view = toCartView({ ...selected, calculation });
+    assert.equal(view.basket?.isSplit, true);
+    assert.ok(view.basketChoices?.cheapest);
+    assert.ok(view.basketChoices?.['preferences-first']);
+    assert.ok(view.basketChoices.cheapest.totalPriceIls <= view.basketChoices['preferences-first'].totalPriceIls);
+    assert.equal(view.basketChoices.cheapest.storeName, view.basketChoices['preferences-first'].storeName);
+
+    const older = toCartView({ ...selected, calculation: { ...calculation, splitChoices: undefined } });
+    assert.deepEqual(older.basketChoices, {});
+  });
+
   test('verification accepts an honest split basket and catches a tampered one', async () => {
     const { plan, files, result } = await calculate(referenceItems(), 'cheapest');
     // Force a split: hide each store from half of the items so no single store has everything.
@@ -293,10 +341,12 @@ describe('basket split between stores', () => {
     assert.equal(split.storeCount, 2);
     const verify = (candidate: typeof split) => verifyBasketResult({ result, split: candidate, items: plan.items, products, mode: 'cheapest', maxPremiumPct: 15, budget: null });
     assert.deepEqual(verify(split).failures, []);
+    assert.equal(verifySplitChoice(split, plan.items, products, null), true);
 
     const total = structuredClone(split);
     total.totalPriceIls += 1;
     assert.match(verify(total).failures.join('\n'), /split: total/u);
+    assert.equal(verifySplitChoice(total, plan.items, products, null), false);
 
     const twice = structuredClone(split);
     twice.stores[1]!.items.push(structuredClone(twice.stores[0]!.items[0]!));

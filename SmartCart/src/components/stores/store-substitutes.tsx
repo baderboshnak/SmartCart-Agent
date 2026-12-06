@@ -10,7 +10,7 @@ type MissingItem = CartView['stores'][number]['missingItems'][number];
 type ResolvableItem = MissingItem & { itemId: string };
 
 /** Finish a basket at one store: pick a substitute (or skip) for each product the store lacks. */
-export function StoreSubstitutes({ storeKey, items, cartItems, revision, busy, onEdit, onAsk, defaultOpen = false, onlineOnly = false }: {
+export function StoreSubstitutes({ storeKey, items, cartItems, revision, busy, onEdit, onAsk, onlineOnly = false }: {
   storeKey: string;
   items: MissingItem[];
   cartItems: CartView['items'];
@@ -18,13 +18,12 @@ export function StoreSubstitutes({ storeKey, items, cartItems, revision, busy, o
   busy: boolean;
   onEdit: CartEditHandler;
   onAsk?: (text: string) => void;
-  defaultOpen?: boolean;
   /** Only substitutes the retailer's online store sells. */
   onlineOnly?: boolean;
 }) {
   const t = useMessages();
   const available = items.filter((item): item is ResolvableItem => Boolean(item.itemId));
-  const [open, setOpen] = useState(defaultOpen);
+  const [open, setOpen] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
   const item = available.find(entry => entry.itemId === activeId) ?? available[0];
   if (!item) return null;

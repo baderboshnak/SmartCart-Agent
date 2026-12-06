@@ -55,8 +55,8 @@ export function basketsIn(result: BasketResult): Basket[] {
   return [...new Set(all)];
 }
 
-export function productIdsIn(result: BasketResult, split?: SplitBasket | null): string[] {
-  const baskets = [...basketsIn(result), ...(split?.stores ?? [])];
+export function productIdsIn(result: BasketResult, ...splits: Array<SplitBasket | null | undefined>): string[] {
+  const baskets = [...basketsIn(result), ...splits.flatMap(split => split?.stores ?? [])];
   return [...new Set(baskets.flatMap(basket => basket.items.flatMap(line => line.products.map(product => product.productId))))];
 }
 
@@ -282,4 +282,10 @@ export function verifyBasketResult(input: {
   }
 
   return { passed: failures.length === 0, checkedBaskets: baskets.length, checkedLines, failures, checkedAt: new Date() };
+}
+
+export function verifySplitChoice(split: SplitBasket, items: EngineItem[], products: Map<string, CatalogRecord>, budget: Budget | null): boolean {
+  let passed = true;
+  verifySplit(split, items, products, budget, () => { passed = false; });
+  return passed;
 }

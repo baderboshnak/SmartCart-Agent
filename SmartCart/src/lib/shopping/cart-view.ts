@@ -1,7 +1,7 @@
 import type { Basket, SplitBasket } from '@engine/smartcart-basket-optimizer.mjs';
 import { retailerLabel, storeDisplayName } from '@/lib/catalog/normalize';
 import { ramiLevyBasketUrl } from '@/lib/checkout/links';
-import { SPLIT_STORE_KEY, type Budget, type Cart, type CartItem, type ItemDiagnostics, type Quantity, type ShoppingMode } from '@/lib/shared/types';
+import { BASKET_CHOICE_MODES, SPLIT_STORE_KEY, type BasketChoiceMode, type Budget, type Cart, type CartItem, type ItemDiagnostics, type Quantity, type ShoppingMode } from '@/lib/shared/types';
 import { formatQuantity } from '@/lib/shopping/cart-ops';
 import { availableSplit, isCalculationFresh, selectBasket, shownBaskets } from '@/lib/shopping/optimizer';
 
@@ -48,6 +48,8 @@ export interface CartView {
   maxPremiumPct: number;
   budget: Budget | null;
   status: CartStatus;
+  /** A null choice is unavailable in this store selection. Older split calculations may lack an estimate. */
+  basketChoices: Partial<Record<BasketChoiceMode, { storeName: string; totalPriceIls: number } | null>> | null;
   items: Array<{
     id: string;
     product: string;
@@ -174,6 +176,27 @@ export function toCartView(cart: Cart): CartView {
   const result = calculation?.result;
   const recommendedKey = result?.recommendedBasket?.storeKey ?? null;
   const itemName = (index: number) => cart.items.find(item => item.id === itemIds[index])?.product ?? result?.requestedItems[index]?.product ?? 'item';
+  const basketChoices: CartView['basketChoices'] = status === 'COMPLETE' && calculation?.verification.passed ? {} : null;
+  if (basketChoices && calculation) {
+    const store = calculation.result.storeComparisons.find(entry => entry.storeKey === cart.selectedStoreKey);
+    for (const mode of BASKET_CHOICE_MODES) {
+      if (shown.split) {
+        const choice = calculation.splitChoices?.[mode];
+        if (choice) {
+          basketChoices[mode] = { storeName: choice.storeKeys.map(storeNameOf).join(' + '), totalPriceIls: choice.totalPriceIls };
+        } else if (choice === null) {
+          basketChoices[mode] = null;
+        } else if (mode === calculation.mode) {
+          basketChoices[mode] = { storeName: splitName(shown.split), totalPriceIls: shown.split.totalPriceIls };
+        }
+      } else {
+        const candidate = mode === 'cheapest'
+          ? store?.cheapest ?? calculation.result.cheapestCompleteBasket
+          : store?.preferencesFirst ?? calculation.result.preferencesFirstBasket;
+        basketChoices[mode] = candidate ? { storeName: storeNameOf(candidate.storeKey), totalPriceIls: candidate.totalPriceIls } : null;
+      }
+    }
+  }
 
   const complete = (result?.storeComparisons ?? []).map(store => ({
     storeKey: store.storeKey,
@@ -233,6 +256,7 @@ export function toCartView(cart: Cart): CartView {
     maxPremiumPct: cart.maxPremiumPct,
     budget: cart.budget,
     status,
+    basketChoices,
     items: cart.items.map(item => ({
       id: item.id,
       product: item.product,

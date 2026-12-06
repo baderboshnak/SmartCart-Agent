@@ -7,7 +7,7 @@ import { findProductsByIds } from '@/lib/db/products.repository';
 import { sha256, storeDisplayName } from '@/lib/catalog/normalize';
 import { formatDuration, type TerminalTrace } from '@/lib/server/terminal-trace';
 import { ConfigurationError, ValidationError } from '@/lib/shared/errors';
-import type { Cart, CartCalculation, CartItem, ItemDiagnostics } from '@/lib/shared/types';
+import { BASKET_CHOICE_MODES, type Cart, type CartCalculation, type CartItem, type ItemDiagnostics } from '@/lib/shared/types';
 import { buildEnginePlan, engineItemCore } from '@/lib/shopping/engine-items';
 import { createLimiter, type Limiter } from '@/lib/shopping/limiter';
 import { matchItemCandidates, type MatchOutcome } from '@/lib/shopping/matching';
@@ -15,7 +15,7 @@ import { optimizeCart, optimizeSplit } from '@/lib/shopping/optimizer';
 import { buildItemOptions, summarizeItemOptions } from '@/lib/shopping/quantity';
 import { searchItemCandidates, type SearchOutcome } from '@/lib/shopping/search';
 import { approvedCatalogMatches } from '@/lib/shopping/substitutions';
-import { productIdsIn, verifyBasketResult } from '@/lib/shopping/validation';
+import { productIdsIn, verifyBasketResult, verifySplitChoice } from '@/lib/shopping/validation';
 
 export interface PipelineProgress {
   stage: 'search' | 'match' | 'price' | 'optimize' | 'verify';
@@ -240,6 +240,11 @@ export class CartPipeline {
     const optimizeStarted = Date.now();
     const result = optimizeCart(files, plan, cart.mode, cart.maxPremiumPct);
     const split = optimizeSplit(files, plan, cart.mode, cart.maxPremiumPct);
+    const splitAlternatives = split?.complete && !split.overBudget
+      ? BASKET_CHOICE_MODES.map(mode => ({
+        mode, basket: mode === cart.mode ? split : optimizeSplit(files, plan, mode, cart.maxPremiumPct)
+      }))
+      : [];
     trace?.('pipeline.optimize.completed', {
       completeStores: result.storeComparisons.length, excludedStores: result.excludedStores.length, durationMs: Date.now() - optimizeStarted
     });
@@ -257,11 +262,21 @@ export class CartPipeline {
     trace?.('pipeline.verify.started');
     this.progress({ stage: 'verify', message: 'Double-checking every price against the catalog' });
     const verifyStarted = Date.now();
-    const products = await findProductsByIds(db, productIdsIn(result, split));
+    const products = await findProductsByIds(db, productIdsIn(result, split, ...splitAlternatives.map(choice => choice.basket)));
     const verification = verifyBasketResult({
       result, split, items: plan.items, products, mode: cart.mode, maxPremiumPct: cart.maxPremiumPct, budget: cart.budget
     });
     const status = !verification.passed ? 'VERIFICATION_FAILED' : result.recommendedBasket ? 'COMPLETE' : 'NO_COMPLETE_BASKET';
+    let splitChoices: CartCalculation['splitChoices'];
+    if (verification.passed && splitAlternatives.length) {
+      splitChoices = { cheapest: null, 'preferences-first': null };
+      for (const { mode, basket } of splitAlternatives) {
+        if (!basket?.complete || basket.overBudget) continue;
+        if (basket === split || verifySplitChoice(basket, plan.items, products, cart.budget)) {
+          splitChoices[mode] = { totalPriceIls: basket.totalPriceIls, storeKeys: basket.stores.map(store => store.storeKey) };
+        }
+      }
+    }
     trace?.('pipeline.verify.completed', {
       status, checkedBaskets: verification.checkedBaskets, checkedLines: verification.checkedLines,
       failures: verification.failures.length, durationMs: Date.now() - verifyStarted
@@ -276,6 +291,7 @@ export class CartPipeline {
       itemIds: cart.items.map(item => item.id),
       result,
       split,
+      ...(splitChoices ? { splitChoices } : {}),
       verification,
       itemDiagnostics: diagnostics,
       catalog: { snapshotDates: [...snapshotDates].sort(), priceUpdatedAtRange: { min: minDate, max: maxDate } },

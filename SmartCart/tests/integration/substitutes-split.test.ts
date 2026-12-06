@@ -47,6 +47,8 @@ describe('substitutes and baskets split between stores', { skip: databaseSkipRea
     assert.equal(shown.status, 'COMPLETE');
     assert.equal(shown.basket?.isSplit, true);
     assert.equal(shown.basket?.totalPriceIls, 69.2);
+    assert.equal(shown.basketChoices?.cheapest?.totalPriceIls, 69.2);
+    assert.equal(shown.basketChoices?.['preferences-first']?.totalPriceIls, 69.2);
     assert.deepEqual(shown.basket?.parts.map(part => part.storeKey).sort(), [STORES.ramiLevy, STORES.shufersal].sort());
     assert.equal(shown.basket?.lines.find(line => line.itemId === 'itm_choc')?.storeKey, STORES.shufersal);
     assert.equal(shown.basket?.lines.find(line => line.itemId === 'itm_bread')?.storeKey, STORES.ramiLevy);

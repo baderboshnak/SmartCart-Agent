@@ -14,7 +14,7 @@ import { getOrCreateCart } from '@/lib/db/carts.repository';
 import { getCheckoutConfig } from '@/lib/env';
 import { AppError, ConflictError, RateLimitError, ValidationError } from '@/lib/shared/errors';
 import type { Cart } from '@/lib/shared/types';
-import { availableWorkerRetailers, checkoutWorkerConfigured, usesCheckoutWorker } from '@/lib/checkout/worker-client';
+import { availableWorkerRetailers, usesCheckoutWorker } from '@/lib/checkout/worker-client';
 import { shownBaskets } from '@/lib/shopping/optimizer';
 
 const RETAILER_NAMES: Record<StoreRetailer, string> = { shufersal: 'Shufersal', rami_levy: 'Rami Levy' };
@@ -89,13 +89,17 @@ export async function getCheckoutStatus(db: Db, sessionId: string): Promise<Chec
   const saved = await listStoreSessions(db, sessionId);
   let retailers: readonly StoreRetailer[] = [];
   if (getCheckoutConfig().enabled) {
-    if (checkoutWorkerConfigured()) {
+    if (usesCheckoutWorker()) {
       try {
         retailers = await availableWorkerRetailers();
       } catch (error) {
         logCheckoutFailure('checkout-worker.readiness', error);
+        throw new AppError('SmartCart could not check whether automatic checkout is available. Try again.', {
+          status: error instanceof AppError && error.status === 504 ? 504 : 503,
+          code: 'CHECKOUT_WORKER_UNAVAILABLE'
+        });
       }
-    } else if (!usesCheckoutWorker() && checkoutEnabled()) {
+    } else if (checkoutEnabled()) {
       retailers = STORE_RETAILERS;
     }
   }

@@ -5,6 +5,7 @@ import { requireSession } from '@/lib/server/session-cookie';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+export const maxDuration = 100;
 
 /** Whether this server can fill store carts, and which store accounts this session has linked. */
 export async function GET(request: Request): Promise<Response> {

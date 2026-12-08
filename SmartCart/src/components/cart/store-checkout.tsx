@@ -45,6 +45,7 @@ export function StoreCheckout({ storeKey, storeName, revision, disabled, ramiLev
   const store = isSplit ? localizedStore(t, storeName) : t.retailerNames[retailer];
   const connection = status?.connections.find(entry => entry.retailer === retailer);
   const canSignIn = Boolean(status?.enabled && connection && connection.available !== false);
+  const manualOnly = !canSignIn && !statusError;
   const linked = canSignIn && Boolean(connection?.connected);
   const entry = checkout.orders[storeKey];
   const current = entry?.revision === revision ? entry : null;
@@ -225,8 +226,8 @@ export function StoreCheckout({ storeKey, storeName, revision, disabled, ramiLev
 
       {!statusLoading && (
         <div className={cn('flex flex-wrap items-center gap-1.5', !canSignIn && 'w-full')}>
-          <Button type="button" size={canSignIn ? 'sm' : 'default'} variant={canSignIn ? 'ghost' : isSplit ? 'outline' : 'default'}
-            className={cn('whitespace-normal', !canSignIn && 'min-h-11 w-full', manual && 'ring-2 ring-primary/35')}
+          <Button type="button" size={manualOnly ? 'default' : 'sm'} variant={manualOnly ? (isSplit ? 'outline' : 'default') : 'ghost'}
+            className={cn('whitespace-normal', manualOnly && 'min-h-11 w-full', manual && 'ring-2 ring-primary/35')}
             aria-pressed={manual} onClick={onToggleManual}>
             <ShoppingCart />{isSplit ? fill(t.checkoutManual, { store }) : t.linksTitle}
           </Button>

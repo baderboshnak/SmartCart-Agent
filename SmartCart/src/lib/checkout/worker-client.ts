@@ -73,8 +73,12 @@ export function runCheckoutOperation<T>(operation: WorkerOperation, signal?: Abo
 }
 
 export async function availableWorkerRetailers(): Promise<StoreRetailer[]> {
-  const readiness = await callWorker<{ ready?: boolean; retailers?: StoreRetailer[] }>('/v1/readiness', 'GET', '', { timeoutMs: 2_500 });
-  return readiness.ready ? STORE_RETAILERS.filter(retailer => readiness.retailers?.includes(retailer)) : [];
+  // A sleeping checkout worker can take about a minute to start serving HTTP.
+  const readiness = await callWorker<{ ready?: boolean; retailers?: StoreRetailer[] }>('/v1/readiness', 'GET', '', { timeoutMs: 80_000 });
+  if (!readiness.ready) {
+    throw new AppError('The checkout service is warming up or unavailable.', { status: 503, code: 'CHECKOUT_WORKER_UNAVAILABLE' });
+  }
+  return STORE_RETAILERS.filter(retailer => readiness.retailers?.includes(retailer));
 }
 
 export function diagnoseCheckoutWorker(retailer?: StoreRetailer): Promise<unknown> {

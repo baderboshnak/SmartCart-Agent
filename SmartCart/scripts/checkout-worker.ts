@@ -1,18 +1,21 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { closeStoreBrowser } from '@/lib/checkout/browser';
+import { parseSessionKey } from '@/lib/checkout/crypto';
 import { logCheckoutFailure } from '@/lib/checkout/diagnostics';
-import { requireCheckout } from '@/lib/checkout/service';
 import { isStoreRetailer } from '@/lib/checkout/types';
 import { prepareWorkerJournal } from '@/lib/checkout/worker-journal';
 import { readWorkerKey } from '@/lib/checkout/worker-protocol';
 import { createCheckoutWorker } from '@/lib/checkout/worker-server';
 import { getDb, getMongoClient, pingDatabase } from '@/lib/db/mongodb';
 import { getCheckoutConfig, loadEnvFileForScripts } from '@/lib/env';
+import { ConfigurationError } from '@/lib/shared/errors';
 
 loadEnvFileForScripts();
 
 if (process.env.VERCEL === '1') throw new Error('The checkout worker requires a persistent Node.js host.');
-requireCheckout();
+const config = getCheckoutConfig();
+if (!config.enabled) throw new ConfigurationError('Set SMARTCART_CHECKOUT_ENABLED to true on the checkout worker.');
+parseSessionKey(config.sessionKey);
 const key = readWorkerKey();
 const diagnosticKey = process.env.SMARTCART_CHECKOUT_DIAGNOSTIC_KEY ? readWorkerKey('SMARTCART_CHECKOUT_DIAGNOSTIC_KEY') : undefined;
 if (diagnosticKey?.equals(key)) throw new Error('Use separate checkout service and diagnostic signing keys.');
@@ -26,7 +29,7 @@ let health: { database: boolean; browser: boolean; chromium?: string } = { datab
 let journalReady = false;
 let stopped = false;
 const worker = createCheckoutWorker({ db: getDb, key, diagnosticKey, retailers,
-  maxOperations: getCheckoutConfig().maxBrowsers, readiness: () => health });
+  maxOperations: config.maxBrowsers, readiness: () => health });
 worker.server.listen(port, process.env.HOST ?? '127.0.0.1', () => {
   console.info('[checkout] worker listening', { port, retailers });
 });

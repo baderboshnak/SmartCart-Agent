@@ -6,8 +6,8 @@ ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=8080
 
-COPY package.json package-lock.json tsconfig.json ./
-RUN npm ci --include=dev --no-audit --no-fund
+COPY checkout-runtime/package.json checkout-runtime/package-lock.json tsconfig.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
 RUN npx playwright install --with-deps chromium \
     && chmod -R a+rX /ms-playwright \
     && rm -rf /var/lib/apt/lists/*

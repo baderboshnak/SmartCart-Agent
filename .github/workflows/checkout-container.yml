@@ -4,14 +4,14 @@ on:
   push:
     paths:
       - SmartCart/Dockerfile.checkout
-      - SmartCart/package-lock.json
+      - SmartCart/checkout-runtime/**
       - SmartCart/scripts/checkout-worker.ts
       - SmartCart/src/lib/checkout/**
       - .github/workflows/checkout-container.yml
   pull_request:
     paths:
       - SmartCart/Dockerfile.checkout
-      - SmartCart/package-lock.json
+      - SmartCart/checkout-runtime/**
       - SmartCart/scripts/checkout-worker.ts
       - SmartCart/src/lib/checkout/**
       - .github/workflows/checkout-container.yml
@@ -40,7 +40,7 @@ jobs:
             cat "$log"
           else
             cat "$log"
-            grep -Ei 'error|failed|unable to|not found|denied|no such file' "$log" | tail -12 | while IFS= read -r line; do
+            grep -Ei 'Missing:|Invalid:|ERROR:|failed to|unable to|not found|denied|no such file' "$log" | head -12 | while IFS= read -r line; do
               printf '::error::%s\n' "${line//%/%25}"
             done
             exit 1

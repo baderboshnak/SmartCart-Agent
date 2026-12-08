@@ -4,6 +4,8 @@ SmartCart's Next.js UI, agent, product matching, and MongoDB session authenticat
 
 Use one worker replica. Pending verification pages expire after five minutes and live in that worker's memory. A restart can require a fresh code. Linked retailer sessions persist in MongoDB as long as the retailer accepts them and the encryption key stays the same.
 
+The Docker image installs the pinned dependencies from `checkout-runtime/package-lock.json`. Keep its Playwright version in sync with the app when upgrading and rebuild the image so the matching Chromium is installed.
+
 ## Retailer authorization
 
 For each retailer, obtain written approval for SmartCart to sign users in and update their carts through the agreed API or website flow. Request the permitted sign-in and cart endpoints, authentication and OTP flow, a test account with the needed permissions, request rate limits, and any IP or region conditions. If the retailer permits browser automation, confirm whether they require an allowlist or a specific integration identity. Give them the worker's fixed outbound addresses, including every active NAT IP. Keep the retailer out of the authorization list until these details are agreed.

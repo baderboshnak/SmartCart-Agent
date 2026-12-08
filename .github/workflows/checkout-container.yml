@@ -34,7 +34,17 @@ jobs:
             --output "$RUNNER_TEMP/smartcart.tar.gz"
           tar -xzf "$RUNNER_TEMP/smartcart.tar.gz" --strip-components=1
       - name: Build checkout image
-        run: docker build -f SmartCart/Dockerfile.checkout -t smartcart-checkout-ci SmartCart
+        run: |
+          log="$RUNNER_TEMP/checkout-image.log"
+          if docker build --progress=plain -f SmartCart/Dockerfile.checkout -t smartcart-checkout-ci SmartCart >"$log" 2>&1; then
+            cat "$log"
+          else
+            cat "$log"
+            grep -Ei 'error|failed|unable to|not found|denied|no such file' "$log" | tail -12 | while IFS= read -r line; do
+              printf '::error::%s\n' "${line//%/%25}"
+            done
+            exit 1
+          fi
       - name: Verify Chromium and database readiness without retailer traffic
         run: |
           docker network create checkout-ci

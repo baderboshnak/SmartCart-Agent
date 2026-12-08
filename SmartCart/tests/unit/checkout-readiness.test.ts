@@ -4,7 +4,9 @@ import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Db } from 'mongodb';
+import { checkoutFailureReason } from '@/lib/checkout/diagnostics';
 import { getCheckoutStatus } from '@/lib/checkout/service';
+import { availableWorkerRetailers } from '@/lib/checkout/worker-client';
 import { AppError } from '@/lib/shared/errors';
 
 test('checkout waits through a slow worker start and distinguishes unavailable from no approved retailers', async t => {
@@ -47,4 +49,10 @@ test('checkout waits through a slow worker start and distinguishes unavailable f
   reply = { ready: false, retailers: [] };
   await assert.rejects(getCheckoutStatus(db, 'fixture-owner'), (error: unknown) =>
     error instanceof AppError && error.code === 'CHECKOUT_WORKER_UNAVAILABLE' && error.status === 503);
+
+  process.env.SMARTCART_CHECKOUT_SERVICE_KEY = 'invalid';
+  await assert.rejects(availableWorkerRetailers(), error => checkoutFailureReason(error) === 'worker-service-key');
+
+  process.env.SMARTCART_CHECKOUT_SERVICE_URL = env.SMARTCART_CHECKOUT_SERVICE_URL + '/readyz';
+  await assert.rejects(availableWorkerRetailers(), error => checkoutFailureReason(error) === 'worker-service-url');
 });

@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { AppError } from '@/lib/shared/errors';
+import { AppError, ConfigurationError } from '@/lib/shared/errors';
 
 const requestContext = new AsyncLocalStorage<string>();
 
@@ -11,6 +11,12 @@ export function withCheckoutRequest<T>(id: string, task: () => T): T {
 export function checkoutFailureReason(error: unknown): string {
   if (!(error instanceof Error)) return 'unknown';
   const message = error.message;
+  if (error instanceof ConfigurationError) {
+    if (message.startsWith('SMARTCART_CHECKOUT_SERVICE_URL ')) return 'worker-service-url';
+    if (message.startsWith('SMARTCART_CHECKOUT_SERVICE_KEY ')) return 'worker-service-key';
+    if (message.startsWith('SMARTCART_CHECKOUT_DIAGNOSTIC_KEY ')) return 'worker-diagnostic-key';
+    return 'configuration';
+  }
   if (/browsers\.json/u.test(message)) return 'browser-manifest-missing';
   if (/Executable doesn.t exist|spawn .*ENOENT/u.test(message)
     || ('code' in error && error.code === 'ENOENT')) return 'browser-executable-missing';

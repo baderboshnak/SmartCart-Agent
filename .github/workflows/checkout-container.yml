@@ -24,9 +24,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - name: Download repository tree
+        env:
+          CHECKOUT_CI_TOKEN: ${{ github.token }}
+        run: |
+          curl --fail --silent --show-error --location \
+            --header "Authorization: Bearer $CHECKOUT_CI_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" \
+            --output "$RUNNER_TEMP/smartcart.tar.gz"
+          tar -xzf "$RUNNER_TEMP/smartcart.tar.gz" --strip-components=1
       - name: Build checkout image
         run: docker build -f SmartCart/Dockerfile.checkout -t smartcart-checkout-ci SmartCart
       - name: Verify Chromium and database readiness without retailer traffic

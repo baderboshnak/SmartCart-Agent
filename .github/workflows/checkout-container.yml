@@ -1,0 +1,54 @@
+name: Checkout container
+
+on:
+  push:
+    paths:
+      - SmartCart/Dockerfile.checkout
+      - SmartCart/package-lock.json
+      - SmartCart/scripts/checkout-worker.ts
+      - SmartCart/src/lib/checkout/**
+      - .github/workflows/checkout-container.yml
+  pull_request:
+    paths:
+      - SmartCart/Dockerfile.checkout
+      - SmartCart/package-lock.json
+      - SmartCart/scripts/checkout-worker.ts
+      - SmartCart/src/lib/checkout/**
+      - .github/workflows/checkout-container.yml
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build checkout image
+        run: docker build -f SmartCart/Dockerfile.checkout -t smartcart-checkout-ci SmartCart
+      - name: Verify Chromium and database readiness without retailer traffic
+        run: |
+          docker network create checkout-ci
+          docker run -d --name checkout-ci-mongo --network checkout-ci mongo:7.0
+          docker run -d --init --shm-size=512m --name checkout-ci-worker --network checkout-ci \
+            -p 127.0.0.1:8080:8080 \
+            -e MONGODB_URI=mongodb://checkout-ci-mongo:27017 \
+            -e MONGODB_DB_NAME=smartcart_ci \
+            -e SMARTCART_CHECKOUT_ENABLED=true \
+            -e SMARTCART_CHECKOUT_AUTHORIZED_RETAILERS= \
+            -e "SMARTCART_CHECKOUT_SERVICE_KEY=$(openssl rand -hex 32)" \
+            -e "SMARTCART_STORE_SESSION_KEY=$(openssl rand -base64 32)" \
+            smartcart-checkout-ci
+          for attempt in {1..45}; do
+            if curl --silent --fail --max-time 2 http://127.0.0.1:8080/readyz; then
+              response=$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/v1/diagnostics)
+              test "$response" = 401
+              exit
+            fi
+            sleep 2
+          done
+          docker logs checkout-ci-worker
+          exit 1

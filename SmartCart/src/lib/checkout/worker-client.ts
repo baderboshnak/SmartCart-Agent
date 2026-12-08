@@ -61,7 +61,9 @@ async function callWorker<T>(path: string, method: 'GET' | 'POST', body: string,
   const error = result?.error;
   if (response.status >= 400 && response.status < 600 && error &&
       /^\w{1,80}$/u.test(error.code) && typeof error.message === 'string' && error.message.length <= 300) {
-    if (response.status >= 500) logCheckoutFailure('checkout-worker.response', undefined, { requestId: id, code: error.code, status: response.status });
+    if (response.status >= 500 || error.code === 'CHECKOUT_SIGNATURE_INVALID') {
+      logCheckoutFailure('checkout-worker.response', undefined, { requestId: id, code: error.code, status: response.status });
+    }
     throw new AppError(error.message, { status: response.status, code: error.code });
   }
   throw new AppError(`The SmartCart checkout service did not return a valid response. Reference ${id}.`,

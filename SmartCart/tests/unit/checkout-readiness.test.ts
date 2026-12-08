@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
@@ -7,6 +8,8 @@ import type { Db } from 'mongodb';
 import { checkoutFailureReason } from '@/lib/checkout/diagnostics';
 import { getCheckoutStatus } from '@/lib/checkout/service';
 import { availableWorkerRetailers } from '@/lib/checkout/worker-client';
+import { CHECKOUT_SIGNING_WINDOW_MS, workerSignature } from '@/lib/checkout/worker-protocol';
+import { createCheckoutWorker } from '@/lib/checkout/worker-server';
 import { AppError } from '@/lib/shared/errors';
 
 test('checkout waits through a slow worker start and distinguishes unavailable from no approved retailers', async t => {
@@ -55,4 +58,41 @@ test('checkout waits through a slow worker start and distinguishes unavailable f
 
   process.env.SMARTCART_CHECKOUT_SERVICE_URL = env.SMARTCART_CHECKOUT_SERVICE_URL + '/readyz';
   await assert.rejects(availableWorkerRetailers(), error => checkoutFailureReason(error) === 'worker-service-url');
+});
+
+test('checkout worker logs a bounded, sanitized reason for each authentication failure', async t => {
+  const messages: string[] = [];
+  t.mock.method(console, 'warn', (_prefix: string, entry: string) => { messages.push(entry); });
+  const key = Buffer.alloc(32, 10);
+  const { server } = createCheckoutWorker({
+    key, retailers: [], readiness: () => ({ database: true, browser: true }),
+    db: async () => { throw new Error('Readiness must not use the database.'); }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const path = '/v1/readiness';
+  const url = `http://127.0.0.1:${address.port}${path}`;
+  const time = String(Date.now());
+  const id = randomUUID();
+  const sign = (secret: Buffer, timestamp: string) => ({
+    'x-smartcart-id': id, 'x-smartcart-time': timestamp,
+    'x-smartcart-signature': workerSignature(secret, timestamp, id, 'GET', path, '')
+  });
+  const bad = sign(Buffer.alloc(32, 11), time);
+  const stale = sign(key, String(Date.now() - CHECKOUT_SIGNING_WINDOW_MS - 1_000));
+  const denied: string[] = [];
+  for (const headers of [{}, stale, bad, bad]) {
+    const response = await fetch(url, { headers });
+    assert.equal(response.status, 401);
+    denied.push(await response.text());
+  }
+  assert.ok(denied.every(body => body === denied[0]));
+  assert.deepEqual(messages.map(entry => JSON.parse(entry).reason),
+    ['invalid-headers', 'timestamp-outside-window', 'signature-mismatch']);
+  assert.ok(messages.every(entry => !entry.includes(bad['x-smartcart-signature'])));
+  const ready = await fetch(url, { headers: sign(key, time) });
+  assert.deepEqual(await ready.json(), { result: { ready: true, retailers: [] } });
 });

@@ -22,6 +22,8 @@ interface WorkerOptions {
   execute?: (db: Db, operation: WorkerOperation, id: string) => Promise<unknown>;
 }
 
+type WorkerAuthFailure = 'key-unconfigured' | 'invalid-headers' | 'timestamp-outside-window' | 'signature-mismatch';
+
 function send(response: ServerResponse, status: number, body: unknown): void {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
   response.end(JSON.stringify(body));
@@ -90,12 +92,23 @@ async function executeOperation(db: Db, operation: WorkerOperation, retailers: r
 export function createCheckoutWorker(options: WorkerOptions) {
   // Transport retries within this process can wait for the original reply.
   const active = new Map<string, { fingerprint: string; promise: Promise<WorkerReply> }>();
+  const lastAuthWarning = new Map<WorkerAuthFailure, number>();
   let lastDiagnostic = 0;
   let draining = false;
   const ready = () => {
     const health = options.readiness();
     return !draining && health.database && health.browser;
   };
+
+  function rejectSignature(response: ServerResponse, reason: WorkerAuthFailure): void {
+    // Keep public responses identical and bound log volume on this public endpoint.
+    const now = Date.now();
+    if (now - (lastAuthWarning.get(reason) ?? 0) >= 10_000) {
+      lastAuthWarning.set(reason, now);
+      logCheckoutFailure('worker.authentication', undefined, { reason, code: 'CHECKOUT_SIGNATURE_INVALID' });
+    }
+    send(response, 401, { error: { code: 'CHECKOUT_SIGNATURE_INVALID', message: 'Checkout service authentication failed.' } });
+  }
 
   const server = createServer({ requestTimeout: 260_000, headersTimeout: 10_000 }, async (request, response) => {
     const path = request.url ?? '';
@@ -111,9 +124,13 @@ export function createCheckoutWorker(options: WorkerOptions) {
     const id = header(request, 'x-smartcart-id');
     const signature = header(request, 'x-smartcart-signature');
     const key = diagnostics ? options.diagnosticKey : options.key;
-    if (!key || !id || !z.uuid().safeParse(id).success || !timestamp || !/^\d{13}$/u.test(timestamp) ||
-      Math.abs(Date.now() - Number(timestamp)) > CHECKOUT_SIGNING_WINDOW_MS || !signature || !/^[0-9a-f]{64}$/u.test(signature)) {
-      return send(response, 401, { error: { code: 'CHECKOUT_SIGNATURE_INVALID', message: 'Checkout service authentication failed.' } });
+    if (!key) return rejectSignature(response, 'key-unconfigured');
+    if (!id || !z.uuid().safeParse(id).success || !timestamp || !/^\d{13}$/u.test(timestamp) ||
+      !signature || !/^[0-9a-f]{64}$/u.test(signature)) {
+      return rejectSignature(response, 'invalid-headers');
+    }
+    if (Math.abs(Date.now() - Number(timestamp)) > CHECKOUT_SIGNING_WINDOW_MS) {
+      return withCheckoutRequest(id, () => rejectSignature(response, 'timestamp-outside-window'));
     }
     request.setTimeout(10_000, () => request.destroy());
     await withCheckoutRequest(id, async () => {
@@ -121,7 +138,7 @@ export function createCheckoutWorker(options: WorkerOptions) {
         const raw = method === 'POST' ? await readBody(request) : '';
         request.setTimeout(0);
         if (!validWorkerSignature(signature, workerSignature(key, timestamp, id, method, path, raw))) {
-          return send(response, 401, { error: { code: 'CHECKOUT_SIGNATURE_INVALID', message: 'Checkout service authentication failed.' } });
+          return rejectSignature(response, 'signature-mismatch');
         }
         if (readiness) return send(response, 200, { result: { ready: ready(), retailers: options.retailers } });
         if (diagnostics && method === 'GET') return send(response, 200, { result: {

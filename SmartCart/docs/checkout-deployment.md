@@ -23,7 +23,7 @@ All secrets are server-side. Use the same application database on Vercel and on 
 | `MONGODB_URI` | Vercel and worker | Connection URI for the shared cluster. The credentials can be separate. |
 | `MONGODB_DB_NAME` | Vercel and worker | Same application database name on both deployments |
 | `SMARTCART_CHECKOUT_ENABLED` | Vercel and worker | `true` to enable checkout |
-| `SMARTCART_STORE_SESSION_KEY` | Worker | Existing 32-byte checkout encryption key in base64. Keep it when moving so the worker can load saved sessions. |
+| `SMARTCART_STORE_SESSION_KEY` | Worker | Existing 32-byte checkout encryption key in base64 or 64 hexadecimal characters. Keep it when moving so the worker can load saved sessions. |
 | `SMARTCART_CHECKOUT_SERVICE_KEY` | Vercel and worker | Same newly generated 32-byte HMAC key in hexadecimal on both deployments |
 | `SMARTCART_CHECKOUT_SERVICE_URL` | Vercel | Worker HTTPS origin, for example `https://checkout.example.com` |
 | `SMARTCART_CHECKOUT_DIAGNOSTIC_KEY` | Worker and operator only | A different 32-byte hexadecimal key. Omit to turn off the authenticated diagnostic endpoints. |

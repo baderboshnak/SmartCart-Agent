@@ -210,11 +210,12 @@ test('Shufersal checks the alternate code after a failed lookup', async () => {
 });
 
 test('store sessions are encrypted and bound to their owner', () => {
-  const key = parseSessionKey(randomBytes(32).toString('base64'));
+  const rawKey = randomBytes(32);
+  const key = parseSessionKey(rawKey.toString('base64'));
   const state = { cookies: [{ name: 'JSESSIONID', value: 'secret' }], origins: [] };
   const sealed = encryptJson(state, key, 'session-a:shufersal');
   assert.ok(!sealed.includes('secret'));
-  assert.deepEqual(decryptJson(sealed, key, 'session-a:shufersal'), state);
+  assert.deepEqual(decryptJson(sealed, parseSessionKey(rawKey.toString('hex')), 'session-a:shufersal'), state);
   assert.throws(() => decryptJson(sealed, key, 'session-b:shufersal'));
   assert.throws(() => parseSessionKey('too-short'), /SMARTCART_STORE_SESSION_KEY/u);
 });

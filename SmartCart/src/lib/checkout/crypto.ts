@@ -7,11 +7,11 @@ import { ConfigurationError } from '@/lib/shared/errors';
 const VERSION = 'v1';
 
 export function parseSessionKey(value: string | undefined | null): Buffer {
-  const key = value ? Buffer.from(value.trim(), 'base64') : Buffer.alloc(0);
+  const encoded = value?.trim() ?? '';
+  const encoding = /^[0-9a-f]{64}$/iu.test(encoded) ? 'hex' : 'base64';
+  const key = Buffer.from(encoded, encoding);
   if (key.length !== 32) {
-    throw new ConfigurationError(
-      'SMARTCART_STORE_SESSION_KEY must be 32 random bytes in base64. Create one with: node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'base64\'))"'
-    );
+    throw new ConfigurationError('SMARTCART_STORE_SESSION_KEY must be 32 random bytes encoded as base64 or 64 hexadecimal characters.');
   }
   return key;
 }

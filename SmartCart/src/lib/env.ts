@@ -59,7 +59,7 @@ export function getVoiceConfig(): { apiKey: string; liveModel: string } {
 export interface CheckoutConfig {
   /** The server runs a hidden Chromium to fill customers' store carts. Off on hosts that cannot run it. */
   enabled: boolean;
-  /** Encrypts stored store logins (SMARTCART_STORE_SESSION_KEY, 32 bytes in base64). */
+  /** Encrypts stored store logins (SMARTCART_STORE_SESSION_KEY, 32 bytes in base64 or hex). */
   sessionKey: string | null;
   /** Most store browser sessions running at the same time on this server. */
   maxBrowsers: number;

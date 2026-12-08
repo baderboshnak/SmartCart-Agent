@@ -73,7 +73,7 @@ export function useCheckoutSync(cart: CartView | null, busy: boolean) {
     const session = generation.current;
     for (const { storeKey, retailer } of cart.basket!.parts) {
       if (!isStoreRetailer(retailer) || active.current.has(retailer) || orders[storeKey]?.revision === revision ||
-          !status.connections.some(connection => connection.retailer === retailer && connection.connected)) continue;
+          !status.connections.some(connection => connection.retailer === retailer && connection.connected && connection.available !== false)) continue;
 
       active.current.add(retailer);
       setOrders(previous => ({ ...previous, [storeKey]: { revision, state: 'syncing' } }));

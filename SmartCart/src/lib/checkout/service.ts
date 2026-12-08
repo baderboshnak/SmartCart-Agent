@@ -1,11 +1,10 @@
-import { randomUUID } from 'node:crypto';
 import type { Db } from 'mongodb';
-import { captureState, finishPendingLogin, hasPendingLogin, holdPendingLogin, withStoreContext, type StoreState } from '@/lib/checkout/browser';
+import { dropPendingLogin, finishPendingLogin, holdPendingLogin, withStoreContext, type StoreState } from '@/lib/checkout/browser';
 import { decryptJson, encryptJson, parseSessionKey } from '@/lib/checkout/crypto';
+import { logCheckoutFailure } from '@/lib/checkout/diagnostics';
 import { ramiLevySearchUrl, resolveProductLinks, shufersalSearchUrl } from '@/lib/checkout/links';
 import { completeRamiLevyLogin, startRamiLevyLogin, transferToRamiLevy } from '@/lib/checkout/rami-levy';
-import { loginShufersal, transferToShufersal } from '@/lib/checkout/shufersal';
-import { cancelStoreSmsChallenge, serveSmsChallenge, submitStoreSmsCode } from '@/lib/checkout/sms-challenge';
+import { completeShufersalLogin, loginShufersal, transferToShufersal } from '@/lib/checkout/shufersal';
 import {
   isStoreRetailer, STORE_CART_URLS, STORE_RETAILERS, StoreError,
   type CheckoutStatus, type ExistingCartChoice, type LoginResult, type ManagedItems, type ProductLink, type StoreRetailer, type StoreTransferOutcome, type TransferLine, type TransferLineResult, type TransferResult
@@ -15,6 +14,7 @@ import { getOrCreateCart } from '@/lib/db/carts.repository';
 import { getCheckoutConfig } from '@/lib/env';
 import { AppError, ConflictError, RateLimitError, ValidationError } from '@/lib/shared/errors';
 import type { Cart } from '@/lib/shared/types';
+import { availableWorkerRetailers, checkoutWorkerConfigured, usesCheckoutWorker } from '@/lib/checkout/worker-client';
 import { shownBaskets } from '@/lib/shopping/optimizer';
 
 const RETAILER_NAMES: Record<StoreRetailer, string> = { shufersal: 'Shufersal', rami_levy: 'Rami Levy' };
@@ -55,19 +55,15 @@ function countLoginAttempt(sessionId: string): void {
   loginAttempts.set(sessionId, recent);
 }
 
-/** Unexpected browser errors become one clear message; details go to the server log only. */
 async function guard<T>(retailer: StoreRetailer, action: string, task: () => Promise<T>): Promise<T> {
   try {
     return await task();
   } catch (error) {
     if (error instanceof AppError) throw error;
-    // Browser errors can include form values from the Playwright call log.
-    // So only the first line is logged, and nothing for the login steps.
     const signingIn = /login|code/u.test(action);
-    const reason = error instanceof Error && !signingIn ? error.message.split('\n')[0]!.slice(0, 200) : '';
-    console.error(`[smartcart] ${retailer} ${action} failed`, error instanceof Error ? error.name : 'Unknown error', reason);
-    throw new StoreError(`${RETAILER_NAMES[retailer]} did not respond as expected. Try again in a minute.`,
-      signingIn ? 'STORE_LOGIN_FAILED' : 'STORE_TRANSFER_FAILED', { cause: error });
+    logCheckoutFailure(action, error, { retailer });
+    throw new StoreError(`The checkout service could not complete ${action} at ${RETAILER_NAMES[retailer]}.`,
+      signingIn ? 'STORE_LOGIN_UNAVAILABLE' : 'STORE_TRANSFER_FAILED', { cause: error });
   }
 }
 
@@ -91,12 +87,25 @@ async function loadState(db: Db, key: Buffer, sessionId: string, retailer: Store
 
 export async function getCheckoutStatus(db: Db, sessionId: string): Promise<CheckoutStatus> {
   const saved = await listStoreSessions(db, sessionId);
+  let retailers: readonly StoreRetailer[] = [];
+  if (getCheckoutConfig().enabled) {
+    if (checkoutWorkerConfigured()) {
+      try {
+        retailers = await availableWorkerRetailers();
+      } catch (error) {
+        logCheckoutFailure('checkout-worker.readiness', error);
+      }
+    } else if (!usesCheckoutWorker() && checkoutEnabled()) {
+      retailers = STORE_RETAILERS;
+    }
+  }
   return {
-    enabled: checkoutEnabled(),
+    enabled: retailers.length > 0,
     connections: STORE_RETAILERS.map(retailer => {
       const session = saved.find(entry => entry.retailer === retailer);
       return {
         retailer,
+        available: retailers.includes(retailer),
         connected: Boolean(session),
         account: session?.account || null,
         connectedAt: session ? new Date(session.connectedAt).toISOString() : null
@@ -108,63 +117,35 @@ export async function getCheckoutStatus(db: Db, sessionId: string): Promise<Chec
 export type LoginInput =
   | { retailer: 'shufersal'; username: string; password: string }
   | { retailer: 'rami_levy'; username: string }
-  | { retailer: 'rami_levy'; code: string };
+  | { retailer: StoreRetailer; code: string };
 
 /** Log in to the customer's own store account on the server. Only the resulting session is kept, encrypted. */
-export async function loginToStore(db: Db, sessionId: string, input: LoginInput,
-  options: { defer?: (work: Promise<unknown>) => void; signal?: AbortSignal } = {}): Promise<LoginResult> {
+export async function loginToStore(db: Db, sessionId: string, input: LoginInput): Promise<LoginResult> {
   const key = requireCheckout();
   const { retailer } = input;
   const storeKey = storeSessionId(sessionId, retailer);
 
-  if (input.retailer === 'shufersal') {
-    countLoginAttempt(sessionId);
-    const { state } = await guard(retailer, 'login', () => withStoreContext(storeKey, undefined, page => loginShufersal(page, input.username, input.password)));
-    await saveState(db, key, sessionId, retailer, state, input.username);
-    return { retailer, status: 'LOGGED_IN', message: 'Your Shufersal account is linked.' };
-  }
-
+  const linked = { retailer, status: 'LOGGED_IN', message: `Your ${RETAILER_NAMES[retailer]} account is linked.` } as const;
   if ('code' in input) {
-    if (process.env.VERCEL === '1' && options.defer) {
-      await submitStoreSmsCode(db, sessionId, key, input.code, options.signal);
-      return { retailer, status: 'LOGGED_IN', message: 'Your Rami Levy account is linked.' };
-    }
-    if (!hasPendingLogin(storeKey)) throw new StoreError('The code request expired. Ask for a new code.', 'STORE_LOGIN_FAILED');
-    const { state, account } = await guard(retailer, 'verify code', () => finishPendingLogin(storeKey, page => completeRamiLevyLogin(page, input.code)));
+    const complete = retailer === 'rami_levy' ? completeRamiLevyLogin : completeShufersalLogin;
+    const { state, account } = await guard(retailer, 'verify code', () => finishPendingLogin(storeKey, page => complete(page, input.code)));
     await saveState(db, key, sessionId, retailer, state, account);
-    return { retailer, status: 'LOGGED_IN', message: 'Your Rami Levy account is linked.' };
+    return linked;
   }
 
   countLoginAttempt(sessionId);
-  const defer = options.defer;
-  if (process.env.VERCEL === '1' && defer) {
-    return new Promise<LoginResult>((resolve, reject) => {
-      const browserKey = `${storeKey}:sms:${randomUUID()}`;
-      const work = guard(retailer, 'send code', () => withStoreContext(browserKey, undefined, (page, browser) =>
-        serveSmsChallenge(db, sessionId, key, {
-          async send() {
-            if (!await startRamiLevyLogin(page, input.username)) {
-              throw new StoreError('Rami Levy did not ask for a code. Try again.', 'STORE_LOGIN_FAILED');
-            }
-          },
-          ready: () => resolve({ retailer, status: 'CODE_SENT', message: 'Rami Levy is waiting for a verification code. Check your email and SMS messages.' }),
-          verify: code => completeRamiLevyLogin(page, code),
-          save: async () => {
-            const encrypted = await saveState(db, key, sessionId, retailer, await captureState(browser), input.username);
-            return () => deleteStoreSession(db, sessionId, retailer, encrypted);
-          }
-        }), 250_000)
-      );
-      defer(work.catch(reject));
-    });
+  const attempt = await guard(retailer, 'login', () => holdPendingLogin(storeKey, input.username, page => input.retailer === 'rami_levy'
+    ? startRamiLevyLogin(page, input.username)
+    : loginShufersal(page, input)));
+  if (attempt.pending) {
+    return { retailer, status: 'CODE_SENT', message: `${RETAILER_NAMES[retailer]} is waiting for a verification code.` };
   }
-  const codeSent = await guard(retailer, 'send code', () => holdPendingLogin(storeKey, input.username, page => startRamiLevyLogin(page, input.username)));
-  if (!codeSent) throw new StoreError('Rami Levy did not ask for a code. Try again.', 'STORE_LOGIN_FAILED');
-  return { retailer, status: 'CODE_SENT', message: 'Rami Levy is waiting for a verification code. Check your email and SMS messages.' };
+  await saveState(db, key, sessionId, retailer, attempt.state, input.username);
+  return linked;
 }
 
 export async function disconnectStore(db: Db, sessionId: string, retailer: StoreRetailer): Promise<void> {
-  if (retailer === 'rami_levy' && process.env.VERCEL === '1') await cancelStoreSmsChallenge(db, sessionId);
+  await dropPendingLogin(storeSessionId(sessionId, retailer));
   await deleteStoreSession(db, sessionId, retailer);
 }
 
@@ -241,9 +222,17 @@ export async function transferBasket(
   const storeSession = storeSessionId(checkoutOwnerId, retailer);
 
   const config = getCheckoutConfig();
-  const products = retailer === 'shufersal'
-    ? await guard(retailer, 'links', () => resolveProductLinks(retailer, lines, { ramiLevyStore: config.ramiLevyDefaultStoreId }))
-    : null;
+  const lookupDeadline = AbortSignal.timeout(45_000);
+  const products = retailer === 'shufersal' ? await guard(retailer, 'links', async () => {
+    try {
+      return await resolveProductLinks(retailer, lines, {
+        ramiLevyStore: config.ramiLevyDefaultStoreId, signal: lookupDeadline, stopOnRestriction: true
+      });
+    } catch (error) {
+      if (lookupDeadline.aborted) throw new StoreError('Retailer product verification timed out before the cart was updated.', 'STORE_OPERATION_TIMEOUT');
+      throw error;
+    }
+  }) : null;
 
   let outcome: { result: StoreTransferOutcome; state: StoreState };
   try {

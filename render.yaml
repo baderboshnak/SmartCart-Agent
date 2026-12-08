@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: smartcart-checkout
+    runtime: docker
+    plan: standard
+    region: frankfurt
+    numInstances: 1
+    autoDeployTrigger: off
+    maxShutdownDelaySeconds: 30
+    rootDir: SmartCart
+    dockerfilePath: ./Dockerfile.checkout
+    dockerContext: .
+    healthCheckPath: /readyz
+    envVars:
+      - key: MONGODB_URI
+        sync: false
+      - key: MONGODB_DB_NAME
+        sync: false
+      - key: SMARTCART_STORE_SESSION_KEY
+        sync: false
+      - key: SMARTCART_CHECKOUT_SERVICE_KEY
+        sync: false
+      - key: SMARTCART_CHECKOUT_DIAGNOSTIC_KEY
+        sync: false
+      - key: SMARTCART_CHECKOUT_AUTHORIZED_RETAILERS
+        sync: false
+      - key: SMARTCART_CHECKOUT_ENABLED
+        value: "true"
+      - key: SMARTCART_STORE_BROWSERS
+        value: "2"

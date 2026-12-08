@@ -104,12 +104,12 @@ describe('SmartCart over HTTP', { skip }, () => {
     assert.equal(icon.readUInt16LE(4), 3);
   });
 
-  test('Vercel advertises in-app linking when checkout is configured and validates credentials before contacting a store', async () => {
+  test('Vercel requires a checkout worker and validates credentials before contacting a store', async () => {
     const created = await call('/api/sessions', { method: 'POST' });
     const cookie = created.headers.get('set-cookie')!.split(';')[0]!;
     const checkout = await call('/api/checkout', { cookie });
     assert.equal(checkout.status, 200);
-    assert.equal((await checkout.json()).enabled, true);
+    assert.equal((await checkout.json()).enabled, false);
 
     const login = await call('/api/checkout/login', { method: 'POST', cookie, body: '{' });
     assert.equal(login.status, 400);

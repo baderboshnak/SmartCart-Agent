@@ -10,6 +10,7 @@ import type { ProductLink } from '@/lib/checkout/types';
 import type { Cart } from '@/lib/shared/types';
 
 const product = (productCode: string | null, packageCount: number) => ({ productCode, productName: `name ${productCode}`, packageCount });
+const pageLoaded = async () => ({ ok: () => true, status: () => 200, headerValue: async () => null });
 
 function cartWithBasket(retailer: string, items: Array<{ products: ReturnType<typeof product>[] }>): Cart {
   const basket = { storeKey: `${retailer}:1:001:039`, retailer, items };
@@ -52,7 +53,7 @@ test('Shufersal verifies each exact saved quantity even when one update fails', 
   const reads = [true, { P_1: firstEntry }, { P_1: firstEntry, P_2: { entryNumber: '1', quantity: 2 } }];
   const updates: unknown[] = [];
   const page = {
-    goto: async () => {},
+    goto: pageLoaded,
     evaluate: async (_fn: unknown, update?: { code: string }) => {
       if (!update) return reads.shift();
       updates.push(update);
@@ -82,7 +83,7 @@ test('Shufersal removes what an earlier basket added, but not products the custo
   const reads: unknown[] = [true, cart, cart, left];
   const updates: unknown[] = [];
   const page = {
-    goto: async () => {},
+    goto: pageLoaded,
     evaluate: async (_fn: unknown, update?: { code: string }) => { if (!update) return reads.shift(); updates.push(update); }
   } as unknown as Page;
   const outcome = await transferToShufersal(page, products, {
@@ -106,7 +107,7 @@ test('products already in the store cart wait for the customer: keep them, or re
   }];
   const own = { P_5: { entryNumber: '0', quantity: 2 }, P_6: { entryNumber: '1', quantity: 1 } };
   const fakePage = (reads: unknown[], updates: unknown[]) => ({
-    goto: async () => {},
+    goto: pageLoaded,
     evaluate: async (_fn: unknown, update?: { code: string }) => { if (!update) return reads.shift(); updates.push(update); }
   } as unknown as Page);
 

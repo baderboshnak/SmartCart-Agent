@@ -1,5 +1,6 @@
-import { platform } from 'node:os';
+import { access } from 'node:fs/promises';
 import type { Browser, BrowserContext, Page } from 'playwright';
+import { checkoutFailureReason, logCheckoutFailure } from '@/lib/checkout/diagnostics';
 import { getCheckoutConfig } from '@/lib/env';
 import type { StoreRetailer } from '@/lib/checkout/types';
 import { StoreError } from '@/lib/checkout/types';
@@ -8,8 +9,8 @@ import { createLimiter, type Limiter } from '@/lib/shopping/limiter';
 // The server fills customers' store carts with one hidden Chromium. Every customer gets a fresh,
 // isolated browser context loaded with their own saved store login, so customers never share
 // cookies. Customers use any device: they only open the store's cart link afterwards.
-// The registries live on globalThis to survive dev hot reloads. Serverless SMS verification
-// signals the original browser through a short-lived MongoDB challenge.
+// The registries live on globalThis to survive dev hot reloads. Pending verification requires
+// the same persistent process to handle the original request and the code submission.
 
 /** The browser's saved cookies and storage (Playwright storageState). */
 export type StoreState = Awaited<ReturnType<BrowserContext['storageState']>>;
@@ -19,6 +20,7 @@ interface PendingLogin {
   page: Page;
   account: string;
   timer: NodeJS.Timeout;
+  attempts: number;
 }
 
 const PENDING_LOGIN_TTL_MS = 5 * 60 * 1000;
@@ -29,7 +31,7 @@ function withDeadline<T>(task: Promise<T>, timeoutMs = STORE_TASK_TIMEOUT_MS): P
   task.catch(() => {}); // A task stopped by the deadline rejects later; that rejection is expected.
   let timer: NodeJS.Timeout | undefined;
   const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new StoreError('The store took too long to answer. Try again in a minute.', 'STORE_TRANSFER_FAILED')), timeoutMs);
+    timer = setTimeout(() => reject(new StoreError('The store operation timed out.', 'STORE_OPERATION_TIMEOUT')), timeoutMs);
   });
   return Promise.race([task, deadline]).finally(() => clearTimeout(timer));
 }
@@ -44,26 +46,25 @@ const globalStore = globalThis as typeof globalThis & {
 const locks = (globalStore.__smartcartStoreLocks ??= new Map());
 const pendingLogins = (globalStore.__smartcartPendingLogins ??= new Map());
 
-/**
- * Store websites block many cloud-hosting addresses (Rami Levy answers 403 to Vercel). With
- * SMARTCART_STORE_PROXY=http://user:pass@host:port the store browser goes out through that proxy.
- */
-export function storeProxy(value = process.env.SMARTCART_STORE_PROXY): { server: string; username?: string; password?: string } | undefined {
-  if (!value?.trim()) return undefined;
-  const url = new URL(value.trim());
-  const username = decodeURIComponent(url.username) || undefined;
-  const password = decodeURIComponent(url.password) || undefined;
-  return { server: `${url.protocol}//${url.host}`, ...(username ? { username } : {}), ...(password ? { password } : {}) };
-}
-
 async function launchBrowser(): Promise<Browser> {
-  const { chromium } = await import('playwright');
-  const proxy = storeProxy();
-  if (process.env.VERCEL === '1' && platform() === 'linux') {
-    const { default: packaged } = await import('@sparticuz/chromium');
-    return chromium.launch({ headless: true, executablePath: await packaged.executablePath(), args: packaged.args, proxy });
+  if (process.env.VERCEL === '1') {
+    throw new StoreError('Configure the persistent SmartCart checkout service for this deployment.', 'STORE_BROWSER_UNAVAILABLE');
   }
-  return chromium.launch({ headless: true, proxy });
+  let stage = 'browser.import';
+  try {
+    const { chromium } = await import('playwright');
+    stage = 'browser.executable';
+    await access(chromium.executablePath());
+    stage = 'browser.launch';
+    return await chromium.launch({ headless: true, channel: 'chromium', timeout: 15_000 });
+  } catch (error) {
+    logCheckoutFailure(stage, error, { node: process.versions.node, platform: process.platform, arch: process.arch,
+      legacyProxyConfigured: Boolean(process.env.SMARTCART_STORE_PROXY?.trim()) });
+    const missing = stage === 'browser.executable' || checkoutFailureReason(error) === 'browser-executable-missing';
+    throw new StoreError(missing
+      ? 'The Playwright Chromium executable is missing from the checkout service.'
+      : 'The checkout service could not start Chromium.', 'STORE_BROWSER_UNAVAILABLE', { cause: error });
+  }
 }
 
 async function getBrowser(): Promise<Browser> {
@@ -71,10 +72,8 @@ async function getBrowser(): Promise<Browser> {
   if (!pending) {
     pending = launchBrowser();
     globalStore.__smartcartStoreBrowser = pending;
-    pending.then(
-      browser => browser.on('disconnected', () => { globalStore.__smartcartStoreBrowser = undefined; }),
-      () => { globalStore.__smartcartStoreBrowser = undefined; }
-    );
+    const reset = () => { if (globalStore.__smartcartStoreBrowser === pending) globalStore.__smartcartStoreBrowser = undefined; };
+    pending.then(browser => browser.on('disconnected', reset), reset);
   }
   return pending;
 }
@@ -83,19 +82,46 @@ function limiter(): Limiter {
   return (globalStore.__smartcartStoreLimiter ??= createLimiter(getCheckoutConfig().maxBrowsers));
 }
 
-/** A normal desktop Chrome identity: the stores treat "HeadlessChrome" visitors differently. */
 async function newStoreContext(state?: StoreState): Promise<BrowserContext> {
   const browser = await getBrowser();
-  const major = browser.version().split('.')[0];
-  const context = await browser.newContext({
-    storageState: state ? stripRamiLevyCache(state) : undefined,
-    locale: 'he-IL',
-    timezoneId: 'Asia/Jerusalem',
-    viewport: { width: 1400, height: 900 },
-    userAgent: `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`
-  });
-  context.setDefaultTimeout(20_000);
-  return context;
+  try {
+    const context = await browser.newContext({
+      storageState: state ? stripRamiLevyCache(structuredClone(state)) : undefined,
+      locale: 'he-IL',
+      timezoneId: 'Asia/Jerusalem',
+      viewport: { width: 1400, height: 900 }
+    });
+    context.setDefaultTimeout(20_000);
+    return context;
+  } catch (error) {
+    logCheckoutFailure('browser.context', error, { storedState: Boolean(state) });
+    throw new StoreError('The checkout service could not open a browser session.', 'STORE_BROWSER_UNAVAILABLE', { cause: error });
+  }
+}
+
+async function newStorePage(context: BrowserContext): Promise<Page> {
+  try {
+    return await context.newPage();
+  } catch (error) {
+    logCheckoutFailure('browser.page', error);
+    throw new StoreError('The checkout service could not open a browser page.', 'STORE_BROWSER_UNAVAILABLE', { cause: error });
+  }
+}
+
+export async function checkStoreBrowser(): Promise<{ chromium: string }> {
+  const context = await newStoreContext();
+  try {
+    await newStorePage(context);
+    return { chromium: context.browser()!.version() };
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
+export async function closeStoreBrowser(): Promise<void> {
+  await Promise.all([...pendingLogins.keys()].map(dropPendingLogin));
+  const browser = await globalStore.__smartcartStoreBrowser?.catch(() => undefined);
+  await browser?.close();
 }
 
 /** Keep retailer sign-in and branch selection while the site reloads its basket from the account. */
@@ -134,7 +160,7 @@ export function withStoreContext<T>(
   const run = async () => {
     const context = await newStoreContext(state);
     try {
-      const page = await context.newPage();
+      const page = await newStorePage(context);
       const result = await withDeadline(task(page, context), timeoutMs);
       return { result, state: await captureState(context) };
     } finally {
@@ -150,42 +176,51 @@ export function withStoreContext<T>(
 }
 
 /** Keep a login context open while the customer reads an SMS code. Closed after five minutes. */
-export async function holdPendingLogin(key: string, account: string, start: (page: Page) => Promise<boolean>): Promise<boolean> {
+let startingLogins = 0;
+
+export async function holdPendingLogin(key: string, account: string, start: (page: Page) => Promise<boolean>): Promise<{ pending: true } | { pending: false; state: StoreState }> {
   await dropPendingLogin(key);
-  if (pendingLogins.size >= MAX_PENDING_LOGINS) throw new StoreError('Too many logins are waiting for codes right now. Try again in a few minutes.', 'STORE_BUSY');
-  const context = await newStoreContext();
+  if (pendingLogins.size + startingLogins >= MAX_PENDING_LOGINS) throw new StoreError('Too many logins are waiting for codes right now. Try again in a few minutes.', 'STORE_BUSY');
+  startingLogins++;
+  let context: BrowserContext | undefined;
+  let pending = false;
   try {
-    const page = await context.newPage();
-    const codeSent = await withDeadline(start(page));
-    if (!codeSent) {
-      await context.close();
-      return false;
-    }
+    context = await newStoreContext();
+    const page = await newStorePage(context);
+    const codeSent = await withDeadline(limiter().run(() => start(page)));
+    if (!codeSent) return { pending: false, state: await captureState(context) };
     const timer = setTimeout(() => { void dropPendingLogin(key); }, PENDING_LOGIN_TTL_MS);
     timer.unref?.();
-    pendingLogins.set(key, { context, page, account, timer });
-    return true;
-  } catch (error) {
-    await context.close().catch(() => {});
-    throw error;
+    pendingLogins.set(key, { context, page, account, timer, attempts: 0 });
+    pending = true;
+    return { pending: true };
+  } finally {
+    startingLogins--;
+    if (!pending) await context?.close().catch(() => {});
   }
 }
 
 /** Finish a pending login and return the signed-in state. A wrong code keeps the login open for another try. */
 export async function finishPendingLogin(key: string, finish: (page: Page) => Promise<void>): Promise<{ state: StoreState; account: string }> {
   const pending = pendingLogins.get(key);
-  if (!pending) throw new StoreError('The code request expired. Ask for a new code.', 'STORE_LOGIN_FAILED');
-  await withDeadline(finish(pending.page));
-  const state = await captureState(pending.context);
-  await dropPendingLogin(key);
-  return { state, account: pending.account };
+  if (!pending) throw new StoreError('The code request expired. Ask for a new code.', 'STORE_CODE_EXPIRED');
+  if (++pending.attempts > 5) {
+    await dropPendingLogin(key);
+    throw new StoreError('Too many code attempts. Request a new code.', 'STORE_CODE_EXPIRED');
+  }
+  try {
+    await withDeadline(limiter().run(() => finish(pending.page)));
+    const state = await captureState(pending.context);
+    await dropPendingLogin(key);
+    return { state, account: pending.account };
+  } catch (error) {
+    if (error instanceof StoreError && error.code === 'STORE_CODE_REJECTED' && !pending.page.isClosed()) throw error;
+    await dropPendingLogin(key);
+    throw error;
+  }
 }
 
-export function hasPendingLogin(key: string): boolean {
-  return pendingLogins.has(key);
-}
-
-async function dropPendingLogin(key: string): Promise<void> {
+export async function dropPendingLogin(key: string): Promise<void> {
   const pending = pendingLogins.get(key);
   if (!pending) return;
   pendingLogins.delete(key);

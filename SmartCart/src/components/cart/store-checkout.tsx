@@ -14,7 +14,7 @@ import { localizedError, localizedStore, useMessages } from '@/lib/i18n/locale';
 import type { CartLineView } from '@/lib/shopping/cart-view';
 import { cn } from '@/lib/utils';
 
-type Working = null | 'login' | 'code' | 'verify' | 'unlink';
+type Working = null | 'login' | 'verify' | 'unlink';
 
 export function StoreCheckout({ storeKey, storeName, revision, disabled, ramiLevyBasketUrl, isSplit, lines, cartItems, onEdit, onAsk, manual, onToggleManual }: {
   storeKey: string;
@@ -44,7 +44,7 @@ export function StoreCheckout({ storeKey, storeName, revision, disabled, ramiLev
   if (!isStoreRetailer(retailer)) return null;
   const store = isSplit ? localizedStore(t, storeName) : t.retailerNames[retailer];
   const connection = status?.connections.find(entry => entry.retailer === retailer);
-  const canSignIn = Boolean(status?.enabled && connection);
+  const canSignIn = Boolean(status?.enabled && connection && connection.available !== false);
   const linked = canSignIn && Boolean(connection?.connected);
   const entry = checkout.orders[storeKey];
   const current = entry?.revision === revision ? entry : null;
@@ -71,6 +71,7 @@ export function StoreCheckout({ storeKey, storeName, revision, disabled, ramiLev
       await action();
     } catch (caught) {
       setError(localizedError(t, caught));
+      if (kind === 'verify' && (caught as { code?: string } | null)?.code === 'STORE_CODE_EXPIRED') setCodeSent(false);
       void checkout.refresh();
     } finally {
       setWorking(null);
@@ -82,17 +83,16 @@ export function StoreCheckout({ storeKey, storeName, revision, disabled, ramiLev
     checkout.retry(storeKey);
   };
   const login = () => run('login', async () => {
-    await api.storeLogin({ retailer, username, password });
+    const input = retailer === 'rami_levy' ? { retailer, username } : { retailer, username, password };
     setPassword('');
-    await connectionChanged();
-  });
-  const sendCode = () => run('code', async () => {
-    await api.storeLogin({ retailer, username });
-    setCodeSent(true);
+    const result = await api.storeLogin(input);
+    if (result.status === 'CODE_SENT') setCodeSent(true);
+    else await connectionChanged();
   });
   const verify = () => run('verify', async () => {
-    await api.storeLogin({ retailer, code });
+    const input = { retailer, code };
     setCode('');
+    await api.storeLogin(input);
     setCodeSent(false);
     await connectionChanged();
   });
@@ -181,16 +181,15 @@ export function StoreCheckout({ storeKey, storeName, revision, disabled, ramiLev
             ) : (
               <form className="space-y-2" onSubmit={event => {
                 event.preventDefault();
-                if (retailer === 'shufersal') void login();
-                else if (codeSent) void verify();
-                else void sendCode();
+                if (codeSent) void verify();
+                else void login();
               }}>
                 <label className="block space-y-1 text-xs font-medium">
                   <span>{fill(t.checkoutEmail, { store })}</span>
                   <Input type="email" inputMode="email" autoComplete="username" value={username}
                     disabled={busy || codeSent} onChange={event => setUsername(event.target.value)} />
                 </label>
-                {retailer === 'shufersal' && (
+                {retailer === 'shufersal' && !codeSent && (
                   <label className="block space-y-1 text-xs font-medium">
                     <span>{t.checkoutPassword}</span>
                     <Input type="password" autoComplete="current-password" value={password} disabled={busy}
@@ -198,7 +197,7 @@ export function StoreCheckout({ storeKey, storeName, revision, disabled, ramiLev
                   </label>
                 )}
                 {retailer === 'rami_levy' && !codeSent && <p className="text-xs text-muted-foreground">{t.checkoutRamiLevyHint}</p>}
-                {retailer === 'rami_levy' && codeSent && (
+                {codeSent && (
                   <label className="block space-y-1 text-xs font-medium">
                     <span>{t.checkoutCodeLabel}</span>
                     <Input inputMode="numeric" autoComplete="one-time-code" maxLength={8} value={code} disabled={busy}
@@ -210,9 +209,10 @@ export function StoreCheckout({ storeKey, storeName, revision, disabled, ramiLev
                   </label>
                 )}
                 <Button type="submit" className="w-full"
-                  disabled={busy || !/^\S+@\S+\.\S+$/u.test(username.trim()) || (retailer === 'shufersal' && !password) || (codeSent && code.length < 4)}>
+                  disabled={busy || (codeSent ? code.length < 4 : !/^\S+@\S+\.\S+$/u.test(username.trim())
+                    || (retailer === 'shufersal' && !password))}>
                   {working ? <Loader2 className="animate-spin" /> : codeSent ? <KeyRound /> : <LogIn />}
-                  {retailer === 'shufersal' ? t.checkoutSignIn : codeSent ? t.checkoutVerify : t.checkoutSendCode}
+                  {codeSent ? t.checkoutVerify : retailer === 'shufersal' ? t.checkoutSignIn : t.checkoutSendCode}
                 </Button>
                 <p className="flex gap-1.5 text-xs leading-relaxed text-muted-foreground">
                   <ShieldCheck className="mt-0.5 size-3.5 shrink-0" />{fill(t.checkoutPrivacy, { store })}

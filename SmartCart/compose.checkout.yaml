@@ -1,0 +1,13 @@
+services:
+  checkout:
+    build:
+      context: .
+      dockerfile: Dockerfile.checkout
+    env_file:
+      - .env.checkout
+    ports:
+      - "8080:8080"
+    init: true
+    shm_size: 512m
+    stop_grace_period: 30s
+    restart: unless-stopped

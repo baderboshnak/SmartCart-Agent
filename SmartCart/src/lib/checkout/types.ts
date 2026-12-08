@@ -113,6 +113,8 @@ export interface LoginResult {
 
 export interface StoreConnection {
   retailer: StoreRetailer;
+  /** Whether the configured checkout service can perform operations for this retailer. */
+  available?: boolean;
   connected: boolean;
   /** The account name the customer typed, shown so they know which account is linked. */
   account: string | null;
@@ -125,12 +127,16 @@ export interface CheckoutStatus {
   connections: StoreConnection[];
 }
 
+const storeErrorStatus = {
+  STORE_LOGIN_FAILED: 502, STORE_TRANSFER_FAILED: 502, STORE_NOT_LOGGED_IN: 409, STORE_BUSY: 429,
+  STORE_LOGIN_UNAVAILABLE: 503, STORE_BROWSER_UNAVAILABLE: 503, STORE_NETWORK_UNAVAILABLE: 503,
+  STORE_ACCESS_DENIED: 503, STORE_GEOGRAPHIC_RESTRICTION: 503, STORE_SECURITY_CHALLENGE: 503,
+  STORE_RATE_LIMITED: 429, STORE_ACCESS_NOT_APPROVED: 503, STORE_CODE_EXPIRED: 409,
+  STORE_CODE_REJECTED: 422, STORE_OPERATION_TIMEOUT: 504
+} as const;
+
 export class StoreError extends AppError {
-  constructor(message: string, code: 'STORE_LOGIN_FAILED' | 'STORE_LOGIN_UNAVAILABLE' | 'STORE_ACCESS_DENIED' | 'STORE_NOT_LOGGED_IN' | 'STORE_TRANSFER_FAILED' | 'STORE_BUSY', options: { cause?: unknown } = {}) {
-    const status = code === 'STORE_NOT_LOGGED_IN' ? 409
-      : code === 'STORE_BUSY' ? 429
-      : code === 'STORE_LOGIN_UNAVAILABLE' || code === 'STORE_ACCESS_DENIED' ? 503
-      : 502;
-    super(message, { status, code, ...options });
+  constructor(message: string, code: keyof typeof storeErrorStatus, options: { cause?: unknown } = {}) {
+    super(message, { status: storeErrorStatus[code], code, ...options });
   }
 }

@@ -1,8 +1,10 @@
-import type { Page, Response } from 'playwright';
+import type { Page } from 'playwright';
+import { logCheckoutFailure } from '@/lib/checkout/diagnostics';
+import { assertNoSupplierChallenge, navigateSupplier, STORE_LOGIN_PAGES } from '@/lib/checkout/supplier-navigation';
 import { ramiLevySearchUrl } from '@/lib/checkout/links';
 import { existingProducts, StoreError, type ManagedItems, type StoreTransferOptions, type StoreTransferOutcome, type TransferLine } from '@/lib/checkout/types';
 
-const HOME = 'https://www.rami-levy.co.il/he';
+const HOME = STORE_LOGIN_PAGES.rami_levy;
 
 // How this works (checked against the live site, 2026-11-25):
 // - The site's native cart service sends the complete basket in one request using the active
@@ -16,7 +18,7 @@ const HOME = 'https://www.rami-levy.co.il/he';
 const stripZeros = (code: string) => code.replace(/^0+/u, '');
 
 async function waitForSite(page: Page): Promise<void> {
-  if (!page.url().startsWith(HOME)) await page.goto(HOME, { waitUntil: 'domcontentloaded' });
+  if (!page.url().startsWith(HOME)) await navigateSupplier(page, 'rami_levy', HOME);
   await page.waitForFunction(() => Boolean((window as unknown as { $nuxt?: { $store?: unknown } }).$nuxt?.$store), null, { timeout: 30_000 });
 }
 
@@ -75,13 +77,9 @@ async function dialogError(page: Page): Promise<string> {
 export async function startRamiLevyLogin(page: Page, email: string): Promise<boolean> {
   let step = 'loading the sign-in page';
   try {
-    const response = await page.goto(HOME, { waitUntil: 'commit' });
-    if (response?.status() === 403) {
-      throw new StoreError('Rami Levy refused access to the sign-in page from the SmartCart server.', 'STORE_ACCESS_DENIED');
-    }
-    if (response && !response.ok()) {
-      throw new StoreError(`Rami Levy returned HTTP ${response.status()} while loading sign-in.`, 'STORE_LOGIN_UNAVAILABLE');
-    }
+    await navigateSupplier(page, 'rami_levy', HOME);
+    await page.waitForLoadState('domcontentloaded');
+    await assertNoSupplierChallenge(page, 'rami_levy');
     if (await isLoggedIn(page).catch(() => false)) return false;
     step = 'opening the sign-in form';
     await page.locator('#login-user').click();
@@ -93,6 +91,8 @@ export async function startRamiLevyLogin(page: Page, email: string): Promise<boo
     await page.getByText('שלח קוד אימות', { exact: true }).click();
   } catch (error) {
     if (error instanceof StoreError) throw error;
+    await assertNoSupplierChallenge(page, 'rami_levy');
+    logCheckoutFailure('rami-levy.login', error, { step });
     throw new StoreError(`SmartCart could not finish ${step} at Rami Levy.`, 'STORE_LOGIN_UNAVAILABLE');
   }
 
@@ -103,8 +103,12 @@ export async function startRamiLevyLogin(page: Page, email: string): Promise<boo
     if (await isLoggedIn(page).catch(() => false)) return false;
     if (await codeBoxes.count()) return true;
     const error = await dialogError(page);
-    if (error) throw new StoreError(`Rami Levy: ${error}`, 'STORE_LOGIN_FAILED');
+    if (error) {
+      if (/captcha/iu.test(error)) throw new StoreError('Rami Levy requires a security challenge.', 'STORE_SECURITY_CHALLENGE');
+      throw new StoreError('Rami Levy did not accept the sign-in details.', 'STORE_LOGIN_FAILED');
+    }
   }
+  await assertNoSupplierChallenge(page, 'rami_levy');
   throw new StoreError('Rami Levy did not confirm sending an SMS code.', 'STORE_LOGIN_UNAVAILABLE');
 }
 
@@ -115,10 +119,6 @@ export async function completeRamiLevyLogin(page: Page, code: string): Promise<v
   const boxes = verificationInputs(page);
   await boxes.first().waitFor({ state: 'visible', timeout: 15_000 });
   const count = await boxes.count();
-  const describe = await boxes.evaluateAll(inputs => inputs.map(input => {
-    const element = input as HTMLInputElement;
-    return `${element.type}/max=${element.maxLength}/ac=${element.autocomplete}/im=${element.inputMode}/name=${element.name}/id=${element.id}`;
-  }).join(' ; '));
 
   // Type the code the way a person does: OTP widgets move focus box to box on each key.
   for (let i = 0; i < count; i++) await boxes.nth(i).fill('').catch(() => {});
@@ -132,36 +132,21 @@ export async function completeRamiLevyLogin(page: Page, code: string): Promise<v
     if (single >= 0) await boxes.nth(single).fill(code);
     else for (let i = 0; i < Math.min(code.length, count); i++) await boxes.nth(i).fill(code[i]!);
   }
-  const entered = await typed();
-
-  const verifyCalls: string[] = [];
-  const onResponse = (response: Response) => {
-    if (response.request().method() !== 'GET' && response.url().includes('rami-levy.co.il/api')) verifyCalls.push(`${response.status()} ${new URL(response.url()).pathname}`);
-  };
-  page.on('response', onResponse);
-  try {
-    let clicked = false;
-    for (const text of ['אמת קוד', 'אישור', 'אמת', 'אימות', 'המשך', 'התחבר', 'כניסה', 'שליחה']) {
-      const button = dialog.locator('button, [type="submit"], [role="button"]').filter({ hasText: new RegExp(`^\\s*${text}\\s*$`, 'u') }).first();
-      if (await button.isVisible().catch(() => false)) {
-        await button.click();
-        clicked = true;
-        break;
-      }
+  if (await isLoggedIn(page).catch(() => false)) return;
+  const button = dialog.locator('button, [type="submit"], [role="button"]')
+    .filter({ hasText: /^\s*(אמת קוד|אישור|אמת|אימות|המשך|התחבר|כניסה|שליחה)\s*$/u, visible: true }).first();
+  if (await button.isVisible()) await button.click();
+  else if (await boxes.count()) await page.keyboard.press('Enter');
+  for (let waited = 0; waited < 20_000; waited += 1_000) {
+    await page.waitForTimeout(1_000);
+    if (await isLoggedIn(page).catch(() => false)) return;
+    if (await dialogError(page)) {
+      await assertNoSupplierChallenge(page, 'rami_levy');
+      break;
     }
-    if (!clicked) await page.keyboard.press('Enter');
-
-    for (let waited = 0; waited < 20_000; waited += 1_000) {
-      await page.waitForTimeout(1_000);
-      if (await isLoggedIn(page).catch(() => false)) return;
-    }
-  } finally {
-    page.off('response', onResponse);
   }
-  const error = await dialogError(page);
-  // Diagnostics only: the shape of the code boxes and the site's answers, never the code itself.
-  console.warn('[checkout] Rami Levy code rejected', { boxes: describe, enteredLength: entered.length, matched: entered === code, calls: verifyCalls });
-  throw new StoreError(error ? `Rami Levy: ${error}` : 'Rami Levy did not accept this code. Check it and try again.', 'STORE_LOGIN_FAILED');
+  await assertNoSupplierChallenge(page, 'rami_levy');
+  throw new StoreError('Rami Levy did not accept this code. Check it and try again.', 'STORE_CODE_REJECTED');
 }
 
 /**

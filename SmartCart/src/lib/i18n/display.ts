@@ -27,11 +27,22 @@ export function localizedError(t: Messages, error: unknown, fallback = t.generic
     case 'CART_CONFLICT': return t.conflict;
     case 'STORE_NOT_LOGGED_IN': return t.retailerExpired;
     case 'STORE_LOGIN_FAILED': return t.lang === 'en' ? value.message || t.retailerLoginError : t.retailerLoginError;
-    case 'STORE_LOGIN_UNAVAILABLE': return t.retailerLoginUnavailable;
+    case 'STORE_LOGIN_UNAVAILABLE':
+    case 'STORE_NETWORK_UNAVAILABLE':
+    case 'STORE_OPERATION_TIMEOUT': return t.retailerLoginUnavailable;
+    case 'STORE_BROWSER_UNAVAILABLE':
+    case 'CHECKOUT_WORKER_FAILURE':
+    case 'CHECKOUT_WORKER_UNAVAILABLE': return t.checkoutWorkerUnavailable;
+    case 'STORE_CODE_REJECTED': return t.retailerCodeRejected;
+    case 'STORE_CODE_EXPIRED': return t.retailerCodeExpired;
+    case 'STORE_SECURITY_CHALLENGE': return t.retailerSecurityChallenge;
+    case 'STORE_GEOGRAPHIC_RESTRICTION': return t.retailerGeoRestricted;
     case 'STORE_ACCESS_DENIED': return t.retailerAccessDenied;
     case 'STORE_TRANSFER_FAILED': return t.retailerTransferError;
     case 'STORE_BUSY':
+    case 'STORE_RATE_LIMITED':
     case 'RATE_LIMITED': return t.retailerBusy;
+    case 'STORE_ACCESS_NOT_APPROVED':
     case 'CHECKOUT_DISABLED': return t.checkoutUnavailable;
     default: return t.lang === 'en' && value?.message ? value.message : fallback;
   }

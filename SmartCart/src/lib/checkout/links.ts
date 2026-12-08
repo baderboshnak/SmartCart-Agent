@@ -1,4 +1,5 @@
 import type { ProductLink, StoreRetailer, TransferLine } from '@/lib/checkout/types';
+import { StoreError } from '@/lib/checkout/types';
 
 // Product links on the stores' own websites, resolved with plain HTTP (no browser), so they work on
 // every host and every device. Checked against the live sites on 2026-11-25:
@@ -69,6 +70,9 @@ export async function resolveShufersalCode(productCode: string, fetchImpl: Fetch
     // Only the status matters. Never await this: inside Next.js route handlers the response body
     // can be a tee'd copy whose cancel() waits forever for the other branch.
     void response.body?.cancel().catch(() => {});
+    if (response.headers.get('cf-mitigated') === 'challenge') throw new StoreError('Shufersal presented a web security challenge.', 'STORE_SECURITY_CHALLENGE');
+    if (response.status === 403 || response.status === 451) throw new StoreError('Shufersal refused product verification.', 'STORE_ACCESS_DENIED');
+    if (response.status === 429) throw new StoreError('Shufersal is limiting product verification requests.', 'STORE_RATE_LIMITED');
     if (response.status === 200 || response.status === 301 || response.status === 302) {
       found = code;
       break;
@@ -105,11 +109,16 @@ export async function lookupRamiLevyItems(barcodes: string[], store: number, fet
 export async function resolveProductLinks(
   retailer: StoreRetailer,
   lines: TransferLine[],
-  options: { ramiLevyStore: number; fetch?: FetchLike }
+  options: { ramiLevyStore: number; fetch?: FetchLike; signal?: AbortSignal; stopOnRestriction?: boolean }
 ): Promise<ProductLink[]> {
-  const fetchImpl = options.fetch ?? fetch;
+  const underlyingFetch = options.fetch ?? fetch;
+  const signal = options.signal;
+  const fetchImpl: FetchLike = signal ? (input, init) => underlyingFetch(input, {
+    ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal
+  }) : underlyingFetch;
   if (retailer === 'rami_levy') {
     const ids = await lookupRamiLevyItems(lines.map(line => line.productCode), options.ramiLevyStore, fetchImpl).catch(() => null);
+    signal?.throwIfAborted();
     return lines.map(line => {
       const id = ids?.get(line.productCode.replace(/^0+/u, '')) ?? null;
       return { ...line, onlineCode: id, availableOnline: Boolean(id), lookupFailed: !ids, url: ramiLevySearchUrl(id ? line.productCode : line.name) };
@@ -118,15 +127,23 @@ export async function resolveProductLinks(
 
   const links: ProductLink[] = new Array(lines.length);
   let next = 0;
+  let restricted: StoreError | undefined;
   const worker = async () => {
-    while (next < lines.length) {
+    while (next < lines.length && !restricted) {
+      signal?.throwIfAborted();
       const index = next++;
       const line = lines[index]!;
-      const code = await resolveShufersalCode(line.productCode, fetchImpl).catch(() => undefined);
+      const code = await resolveShufersalCode(line.productCode, fetchImpl).catch(error => {
+        if (error instanceof StoreError) restricted = error;
+        return undefined;
+      });
+      signal?.throwIfAborted();
       links[index] = { ...line, onlineCode: code ?? null, availableOnline: Boolean(code), lookupFailed: code === undefined,
         url: code ? shufersalProductUrl(code) : shufersalSearchUrl(line.name) };
     }
   };
   await Promise.all(Array.from({ length: Math.min(SHUFERSAL_CONCURRENCY, lines.length) }, worker));
-  return links;
+  if (restricted && options.stopOnRestriction) throw restricted;
+  return lines.map((line, index) => links[index] ?? { ...line, onlineCode: null, availableOnline: false,
+    lookupFailed: true, url: shufersalSearchUrl(line.name) });
 }

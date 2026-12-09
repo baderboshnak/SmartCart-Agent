@@ -5,20 +5,20 @@ import { useState } from 'react';
 import { RetailerCartLink } from '@/components/cart/retailer-cart-link';
 import { StoreSubstitutes } from '@/components/stores/store-substitutes';
 import { Button } from '@/components/ui/button';
-import { STORE_CART_URLS } from '@/lib/checkout/types';
 import type { WizStoreHandoff } from '@/lib/checkout/wizstore-handoff';
 import { api, type CartEditHandler, type CartView } from '@/lib/client/api';
 import { useCheckoutConfirmation } from '@/lib/client/checkout-sync';
 import { fill } from '@/lib/client/format';
 import { localizedError, useMessages } from '@/lib/i18n/locale';
 
-export function BasketLinkCheckout({ storeKey, store, revision, storefront, available, reviewList, disabled, lines, cartItems, onEdit, onAsk }: {
+export function BasketLinkCheckout({ storeKey, store, revision, editUrl, available, reviewList, reviewStockAtRetailer, disabled, lines, cartItems, onEdit, onAsk }: {
   storeKey: string;
   store: string;
   revision: number;
-  storefront: string;
+  editUrl: string;
   available: boolean;
   reviewList?: boolean;
+  reviewStockAtRetailer?: true;
   disabled: boolean;
   lines: NonNullable<CartView['basket']>['lines'];
   cartItems: CartView['items'];
@@ -45,7 +45,7 @@ export function BasketLinkCheckout({ storeKey, store, revision, storefront, avai
     setBusy(true);
     setError(null);
     try {
-      setResult(await api.prepareBasketLink(revision, storeKey));
+      setResult(await api.prepareBasketLink(revision, storeKey, reviewStockAtRetailer));
     } catch (cause) {
       setError(localizedError(t, cause, t.basketLinkError));
     } finally {
@@ -56,17 +56,19 @@ export function BasketLinkCheckout({ storeKey, store, revision, storefront, avai
   return (
     <section className="space-y-2.5" aria-label={store}>
       <p className="text-xs text-muted-foreground">
-        {available ? isRamiLevy ? t.ramiLevySetupHelp : reviewList ? t.basketLinkReviewHelp : t.basketLinkBranchPrices : t.checkoutStockUnconfirmed}
+        {!available ? t.checkoutStockUnconfirmed : isRamiLevy ? t.ramiLevySetupHelp :
+          reviewList ? t.basketLinkReviewHelp : reviewStockAtRetailer ? t.basketLinkRetailerStockHelp : t.basketLinkBranchPrices}
       </p>
       {available && isRamiLevy && !canRecoverRamiCart && (
         <Button asChild size="sm" variant="outline">
-          <RetailerCartLink href={STORE_CART_URLS.rami_levy}><Truck />{t.ramiLevySetupDelivery}</RetailerCartLink>
+          <RetailerCartLink href={editUrl}><Truck />{t.ramiLevySetupDelivery}</RetailerCartLink>
         </Button>
       )}
       {available && !showUrl && (
         <Button type="button" className="min-h-11 w-full" disabled={busy || disabled} onClick={() => void prepare()}>
           {busy ? <Loader2 className="animate-spin" /> : <ShoppingCart />}
-          {result ? t.checkoutRetry : fill(reviewList ? t.basketLinkPrepareList : t.basketLinkLoad, { store })}
+          {result ? t.checkoutRetry : fill(reviewList ? t.basketLinkPrepareList :
+            reviewStockAtRetailer ? t.basketLinkPrepareReview : t.basketLinkLoad, { store })}
         </Button>
       )}
       {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
@@ -98,16 +100,17 @@ export function BasketLinkCheckout({ storeKey, store, revision, storefront, avai
             }
           }}>
             <ExternalLink />{fill(isPartial ? t.basketLinkOpenPartial :
-              isRamiLevy ? t.ramiLevyImportBasket : reviewList ? t.basketLinkOpenList : t.checkoutOpenCart, { store })}
+              isRamiLevy ? t.ramiLevyImportBasket : reviewList ? t.basketLinkOpenList :
+              reviewStockAtRetailer ? t.basketLinkOpenReview : t.checkoutOpenCart, { store })}
           </RetailerCartLink>
         </Button>
       )}
-      {canRecoverRamiCart && (
+      {(!isRamiLevy || canRecoverRamiCart || !available) && (
         <div className="space-y-1.5">
           <Button asChild size="sm" variant="outline">
-            <RetailerCartLink href={STORE_CART_URLS.rami_levy}><ExternalLink />{t.ramiLevyEditCart}</RetailerCartLink>
+            <RetailerCartLink href={editUrl}><ExternalLink />{isRamiLevy ? t.ramiLevyEditCart : fill(t.basketLinkEditCart, { store })}</RetailerCartLink>
           </Button>
-          <p className="text-xs text-muted-foreground">{t.ramiLevyEditCartHelp}</p>
+          <p className="text-xs text-muted-foreground">{isRamiLevy ? t.ramiLevyEditCartHelp : t.basketLinkEditCartHelp}</p>
         </div>
       )}
       {showUrl && (
@@ -123,11 +126,6 @@ export function BasketLinkCheckout({ storeKey, store, revision, storefront, avai
               itemId: line.itemId, product: line.product, reason: t.itemUnavailable
             }))} />
         </div>
-      )}
-      {(!available || error || (result && !result.url)) && (
-        <Button asChild variant={available ? 'ghost' : 'outline'} size="sm">
-          <RetailerCartLink href={storefront}><ExternalLink />{fill(t.basketLinkOpenStore, { store })}</RetailerCartLink>
-        </Button>
       )}
     </section>
   );

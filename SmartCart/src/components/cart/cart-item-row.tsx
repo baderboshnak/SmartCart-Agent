@@ -43,7 +43,7 @@ function QuantityEditor({ item, onSave, onCancel, busy }: { item: Item; onSave: 
       className="mt-3 flex flex-wrap items-center gap-2 rounded-xl bg-surface p-2.5"
       onSubmit={event => {
         event.preventDefault();
-        if (valid) onSave(unit === 'unspecified' ? 0 : numeric, unit);
+        if (valid && !busy) onSave(unit === 'unspecified' ? 0 : numeric, unit);
       }}
     >
       <Input
@@ -283,41 +283,35 @@ export function CartItemRow({ item, line, basketComplete, isSplit, manual, missi
 
           {!manual && productDetails}
 
-          {editing ? (
-            <QuantityEditor
-              item={item}
+          <div className="mt-2.5 flex flex-wrap justify-end gap-1">
+            <ItemSubstitutes
+              target={{ itemId: item.id, product: item.product, picked: item.picked, originalProduct: item.originalProduct }}
+              revision={revision}
               busy={busy}
-              onCancel={() => setEditing(false)}
-              onSave={(amount, unit) => {
-                setEditing(false);
-                void onEdit({ op: 'set_quantity', itemId: item.id, quantity: { amount, unit } });
-              }}
+              onEdit={onEdit}
+              onAsk={onAsk}
+              storeKey={line?.storeKey}
             />
-          ) : (
-            <div className="mt-2.5 flex flex-wrap justify-end gap-1">
-              <ItemSubstitutes
-                target={{ itemId: item.id, product: item.product, picked: item.picked, originalProduct: item.originalProduct }}
-                revision={revision}
-                busy={busy}
-                onEdit={onEdit}
-                onAsk={onAsk}
-                storeKey={line?.storeKey}
-              />
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(true)}><Pencil />{t.changeAmount}</Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={busy}
-                className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                onClick={() => void onEdit({ op: 'remove_item', itemId: item.id })}
-              >
-                <Trash2 />{t.remove}
-              </Button>
-            </div>
-          )}
+          </div>
         </div>
       </details>
       {manual && productDetails && <div className="px-3 pb-3 sm:px-4">{productDetails}</div>}
+      {editing && (
+        <div className="px-3 sm:px-4">
+          <QuantityEditor item={item} busy={busy} onCancel={() => setEditing(false)}
+            onSave={async (amount, unit) => {
+              if (await onEdit({ op: 'set_quantity', itemId: item.id, quantity: { amount, unit } })) setEditing(false);
+            }} />
+        </div>
+      )}
+      <div className="flex flex-wrap justify-end gap-1 px-3 pb-2 sm:px-4">
+        {!editing && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(true)}><Pencil />{t.changeAmount}</Button>}
+        <Button size="sm" variant="ghost" disabled={busy}
+          className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+          onClick={() => void onEdit({ op: 'remove_item', itemId: item.id })}>
+          <Trash2 />{t.remove}
+        </Button>
+      </div>
     </li>
   );
 }

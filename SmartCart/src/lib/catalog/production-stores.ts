@@ -1,4 +1,4 @@
-const PRODUCTION_STORES: readonly string[] = [
+export const PRODUCTION_STORES: readonly string[] = [
   'shufersal:7290027600007:002:413',
   'rami_levy:7290058140886:001:039',
   'keshet_teamim:7290785400000:001:016',

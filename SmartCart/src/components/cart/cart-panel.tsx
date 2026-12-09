@@ -15,7 +15,9 @@ import { BasketLinkCheckout } from '@/components/cart/basket-link-checkout';
 import { StoreCheckout } from '@/components/cart/store-checkout';
 import { MixedText } from '@/components/ui/mixed-text';
 import { StoreSubstitutes } from '@/components/stores/store-substitutes';
-import { isStoreRetailer, STORE_CART_URLS, STORE_RETAILERS } from '@/lib/checkout/types';
+import { PRODUCTION_STORES } from '@/lib/catalog/production-stores';
+import { isStoreRetailer } from '@/lib/checkout/types';
+import { retailerCartUrl } from '@/lib/checkout/wizstore-retailers';
 import type { CartEditHandler, CartView } from '@/lib/client/api';
 import { fill, formatIls } from '@/lib/client/format';
 import { localizedStore, localizedStoreNote, useMessages } from '@/lib/i18n/locale';
@@ -149,16 +151,21 @@ function EmptyCart() {
 
 function RetailerCartLinks() {
   const t = useMessages();
+  const retailerNames: Readonly<Record<string, string>> = t.retailerNames;
   return (
     <section className="space-y-2 rounded-2xl border border-border/70 bg-card p-4">
       <h3 className="font-semibold">{t.retailerCarts}</h3>
       <p className="text-xs text-muted-foreground">{t.retailerCartsHelp}</p>
       <div className="flex flex-wrap gap-2">
-        {STORE_RETAILERS.map(retailer => (
-          <Button key={retailer} asChild variant="outline" className="min-h-11 flex-1">
-            <RetailerCartLink href={STORE_CART_URLS[retailer]}><ExternalLink />{retailer === 'rami_levy' ? t.checkoutOpenRamiLevy : fill(t.checkoutOpenCart, { store: t.retailerNames[retailer] })}</RetailerCartLink>
-          </Button>
-        ))}
+        {PRODUCTION_STORES.map(storeKey => {
+          const retailer = storeKey.split(':')[0]!;
+          const url = retailerCartUrl(retailer);
+          return url && (
+            <Button key={retailer} asChild variant="outline" className="min-h-11 flex-1">
+              <RetailerCartLink href={url}><ExternalLink />{fill(t.basketLinkEditCart, { store: retailerNames[retailer] ?? retailer })}</RetailerCartLink>
+            </Button>
+          );
+        })}
       </div>
     </section>
   );
@@ -279,8 +286,9 @@ export function CartPanel({ cart, busy, onEdit, onAsk }: {
         const orderLines = basket?.lines.filter(line => line.storeKey === part.storeKey) ?? [];
         if (part.basketLink) {
           return <BasketLinkCheckout key={`${part.storeKey}:${cart.revision}`} storeKey={part.storeKey} revision={cart.revision}
-            store={localizedStore(t, part.storeName)} storefront={part.basketLink.storefront}
+            store={localizedStore(t, part.storeName)} editUrl={part.basketLink.editUrl}
             available={part.basketLink.available} reviewList={part.basketLink.reviewList}
+            reviewStockAtRetailer={part.basketLink.reviewStockAtRetailer}
             disabled={busy} lines={orderLines} cartItems={cart.items} onEdit={onEdit} onAsk={onAsk} />;
         }
         return (
@@ -331,7 +339,7 @@ export function CartPanel({ cart, busy, onEdit, onAsk }: {
               storeLabel={basket?.isSplit ? localizedStore(t, part.storeName) : undefined} />
           ))}
           <RemovedItems cart={cart} busy={busy} onEdit={onEdit} />
-          {!checkoutParts.length && <RetailerCartLinks />}
+          <RetailerCartLinks />
 
           <div className="border-t border-border/70 pt-3">
             <Button

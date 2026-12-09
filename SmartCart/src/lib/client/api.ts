@@ -82,8 +82,8 @@ export const api = {
     return data as { text: string; searchText: string };
   },
   checkoutStatus: () => request<CheckoutStatus>('/api/checkout'),
-  prepareBasketLink: (expectedRevision: number, storeKey: string) => request<WizStoreHandoff>('/api/checkout/basket-link', {
-    method: 'POST', body: JSON.stringify({ expectedRevision, storeKey })
+  prepareBasketLink: (expectedRevision: number, storeKey: string, reviewStockAtRetailer?: true) => request<WizStoreHandoff>('/api/checkout/basket-link', {
+    method: 'POST', body: JSON.stringify({ expectedRevision, storeKey, reviewStockAtRetailer })
   }),
   storeLogin: (body: { retailer: StoreRetailer; username?: string; password?: string; code?: string }) =>
     request<LoginResult>('/api/checkout/login', { method: 'POST', body: JSON.stringify(body) }),

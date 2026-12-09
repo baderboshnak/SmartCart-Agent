@@ -1,7 +1,7 @@
 import type { Basket, SplitBasket } from '@engine/smartcart-basket-optimizer.mjs';
 import { retailerLabel, storeDisplayName } from '@/lib/catalog/normalize';
 import { wizStoreCartLinkKey } from '@/lib/checkout/wizstore-handoff';
-import { wizStoreRetailer } from '@/lib/checkout/wizstore-retailers';
+import { retailerCartUrl, wizStoreRetailer } from '@/lib/checkout/wizstore-retailers';
 import { BASKET_CHOICE_MODES, SPLIT_STORE_KEY, type BasketChoiceMode, type Budget, type Cart, type CartItem, type ItemDiagnostics, type Quantity, type ShoppingMode } from '@/lib/shared/types';
 import { formatQuantity } from '@/lib/shopping/cart-ops';
 import { availableSplit, isCalculationFresh, selectBasket, shownBaskets } from '@/lib/shopping/optimizer';
@@ -91,7 +91,7 @@ export interface CartView {
       itemCount: number;
       ramiLevyBasketUrl: string | null;
       canLoadKeshetBasket?: boolean;
-      basketLink?: { available: boolean; storefront: string; reviewList?: true };
+      basketLink?: { available: boolean; editUrl: string; reviewList?: true; reviewStockAtRetailer?: true };
     }>;
     lines: CartLineView[];
   };
@@ -290,9 +290,12 @@ export function toCartView(cart: Cart): CartView {
       stockConfirmed: shown.parts.every(part => hasConfirmedBasketStock(part, calculation)),
       parts: shown.parts.map(part => {
         const retailer = wizStoreRetailer(part.retailer);
+        const editUrl = retailerCartUrl(part.retailer);
         const configured = Boolean(wizStoreCartLinkKey());
+        const stockConfirmed = hasConfirmedBasketStock(part, calculation);
+        const reviewStockAtRetailer = retailer?.reviewUnconfirmed && !stockConfirmed;
         const available = configured && Boolean(retailer &&
-          (retailer.reviewList || retailer.replacesCart || hasConfirmedBasketStock(part, calculation)));
+          (retailer.reviewList || retailer.replacesCart || reviewStockAtRetailer || stockConfirmed));
         return {
           storeKey: part.storeKey,
           storeName: storeNameOf(part.storeKey),
@@ -300,7 +303,8 @@ export function toCartView(cart: Cart): CartView {
           totalPriceIls: part.totalPriceIls,
           itemCount: part.items.length,
           ramiLevyBasketUrl: null,
-          ...(retailer && { basketLink: { available, storefront: `https://${retailer.storefront}/`, reviewList: retailer.reviewList } }),
+          ...(retailer && editUrl && { basketLink: { available, editUrl, reviewList: retailer.reviewList,
+            ...(reviewStockAtRetailer && { reviewStockAtRetailer: true as const }) } }),
           ...(part.retailer === 'keshet_teamim' && { canLoadKeshetBasket: available })
         };
       }),

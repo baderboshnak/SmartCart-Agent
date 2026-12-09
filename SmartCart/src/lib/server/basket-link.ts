@@ -12,7 +12,8 @@ import { shownBaskets } from '@/lib/shopping/optimizer';
 
 const requestSchema = z.object({
   expectedRevision: z.number().int().nonnegative(),
-  storeKey: z.string().min(1).max(120)
+  storeKey: z.string().min(1).max(120),
+  reviewStockAtRetailer: z.literal(true).optional()
 }).strict();
 
 export async function basketLinkResponse(request: Request, keshetOnly = false): Promise<Response> {
@@ -20,7 +21,7 @@ export async function basketLinkResponse(request: Request, keshetOnly = false): 
     assertSameOrigin(request);
     const key = wizStoreCartLinkKey();
     if (!key) throw new AppError('Basket links are unavailable.', { status: 503, code: 'BASKET_LINK_UNAVAILABLE' });
-    const { expectedRevision, storeKey } = requestSchema.parse(await readJson(request, 1024));
+    const { expectedRevision, storeKey, reviewStockAtRetailer } = requestSchema.parse(await readJson(request, 1024));
     const db = await getDb();
     const session = await requireSession(db, request);
     if (keshetOnly && !storeKey.startsWith('keshet_teamim:')) {
@@ -31,10 +32,11 @@ export async function basketLinkResponse(request: Request, keshetOnly = false): 
     const basket = shownBaskets(cart).parts.find(part => part.storeKey === storeKey);
     const retailer = basket && wizStoreRetailer(basket.retailer);
     if (!basket || !retailer) throw new ValidationError('Choose a complete basket from a supported store first.');
-    const directHandoff = retailer.reviewList || retailer.replacesCart;
+    const allowsUnconfirmed = retailer.reviewList || retailer.replacesCart ||
+      (!keshetOnly && retailer.reviewUnconfirmed && reviewStockAtRetailer);
     const ids = [...new Set(basket.items.flatMap(item => item.products.map(product => product.productId)))];
     const stock = await supplierProducts(db, ids, { fresh: true, signal: AbortSignal.timeout(5_000) });
-    if (!ids.length || (!directHandoff && !ids.every(id => stock[id]?.offer?.stock === 'inStock'))) {
+    if (!ids.length || (!allowsUnconfirmed && !ids.every(id => stock[id]?.offer?.stock === 'inStock'))) {
       throw new AppError('The retailer did not confirm live stock. The basket was not sent.', { status: 409, code: 'CHECKOUT_STOCK_UNCONFIRMED' });
     }
     const checkedAt = Date.now();
@@ -46,7 +48,7 @@ export async function basketLinkResponse(request: Request, keshetOnly = false): 
     if (current.revision !== expectedRevision) throw new ConflictError();
     return json({
       ...link, stockIssues,
-      url: !directHandoff && (link.addManually.length || stockIssues.length) ? null : link.url,
+      url: !allowsUnconfirmed && (link.addManually.length || stockIssues.length) ? null : link.url,
       validUntil: checkedAt + CHECKOUT_CONFIRMATION_MS
     });
   } catch (error) {

@@ -1,15 +1,18 @@
+import { isStoreRetailer, STORE_CART_URLS } from '@/lib/checkout/types';
+
 interface WizStoreRetailer {
   chain: string;
   storefront: string;
   reviewList?: true;
   replacesCart?: true;
+  reviewUnconfirmed?: true;
 }
 
 const retailers: Readonly<Record<string, WizStoreRetailer>> = {
   shufersal: { chain: 'שופרסל', storefront: 'www.shufersal.co.il', reviewList: true },
   rami_levy: { chain: 'רמי לוי', storefront: 'www.rami-levy.co.il', replacesCart: true },
-  keshet_teamim: { chain: 'קשת טעמים', storefront: 'www.keshet-teamim.co.il' },
-  carrefour: { chain: 'קרפור', storefront: 'www.carrefour.co.il' },
+  keshet_teamim: { chain: 'קשת טעמים', storefront: 'www.keshet-teamim.co.il', reviewUnconfirmed: true },
+  carrefour: { chain: 'קרפור', storefront: 'www.carrefour.co.il', reviewUnconfirmed: true },
   bitan: { chain: 'ביתן', storefront: 'www.ybitan.co.il' },
   quik: { chain: 'קוויק', storefront: 'quik.co.il' },
   victory: { chain: 'ויקטורי', storefront: 'www.victoryonline.co.il' },
@@ -25,4 +28,11 @@ const retailers: Readonly<Record<string, WizStoreRetailer>> = {
 
 export function wizStoreRetailer(retailer: string): WizStoreRetailer | undefined {
   return Object.hasOwn(retailers, retailer) ? retailers[retailer] : undefined;
+}
+
+/** The retailer's regular shopping page, without a basket import in the URL. */
+export function retailerCartUrl(retailer: string): string | undefined {
+  if (isStoreRetailer(retailer)) return STORE_CART_URLS[retailer];
+  const store = wizStoreRetailer(retailer);
+  return store ? `https://${store.storefront}/` : undefined;
 }

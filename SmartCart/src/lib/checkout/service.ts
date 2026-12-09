@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import type { Db } from 'mongodb';
+import type { Page } from 'playwright';
 import { captureState, finishPendingLogin, hasPendingLogin, holdPendingLogin, withStoreContext, type StoreState } from '@/lib/checkout/browser';
 import { decryptJson, encryptJson, parseSessionKey } from '@/lib/checkout/crypto';
 import { ramiLevySearchUrl, resolveProductLinks, shufersalSearchUrl } from '@/lib/checkout/links';
-import { completeRamiLevyLogin, startRamiLevyLogin, transferToRamiLevy } from '@/lib/checkout/rami-levy';
-import { loginShufersal, transferToShufersal } from '@/lib/checkout/shufersal';
+import { checkRamiLevyStock, completeRamiLevyLogin, startRamiLevyLogin, transferToRamiLevy } from '@/lib/checkout/rami-levy';
+import { loginShufersal, requireShufersalAccount, transferToShufersal } from '@/lib/checkout/shufersal';
+import { CHECKOUT_CONFIRMATION_MS, type CheckoutStockOffer } from '@/lib/checkout/stock';
 import { cancelStoreSmsChallenge, serveSmsChallenge, submitStoreSmsCode } from '@/lib/checkout/sms-challenge';
 import {
-  isStoreRetailer, STORE_CART_URLS, STORE_RETAILERS, StoreError,
+  checkoutBarcode, isStoreRetailer, STORE_CART_URLS, STORE_RETAILERS, StoreError,
   type CheckoutStatus, type ExistingCartChoice, type LoginResult, type ManagedItems, type ProductLink, type StoreRetailer, type StoreTransferOutcome, type TransferLine, type TransferLineResult, type TransferResult
 } from '@/lib/checkout/types';
 import { deleteStoreSession, getStoreSession, listStoreSessions, refreshStoreSession, saveStoreSession, storeSessionId } from '@/lib/db/store-sessions.repository';
@@ -211,7 +213,55 @@ export async function basketLinks(cart: Cart, partKey?: string | null): Promise<
   return { retailer, storeKey, links: [...links, ...uncoded], cartUrl: STORE_CART_URLS[retailer] };
 }
 
-/** Fill the customer's own store cart on the server. They then open the cart on any device. */
+async function connectedShufersalProducts(page: Page, lines: TransferLine[]): Promise<ProductLink[]> {
+  return resolveProductLinks('shufersal', lines, {
+    ramiLevyStore: getCheckoutConfig().ramiLevyDefaultStoreId,
+    fresh: true,
+    fetch: async input => {
+      const response = await page.request.get(String(input), {
+        maxRedirects: 0, timeout: 4_000, headers: { 'Cache-Control': 'no-cache' }
+      });
+      try {
+        const location = response.headers().location;
+        return new Response(response.status() === 200 ? await response.text() : null, {
+          status: response.status(), headers: location ? { Location: location } : {}
+        });
+      } finally {
+        await response.dispose();
+      }
+    }
+  });
+}
+
+/** Check live offers in the customer's retail session without changing the supplier cart. */
+export async function checkConnectedStock(db: Db, ownerId: string, retailer: StoreRetailer, lines: TransferLine[]): Promise<Map<string, CheckoutStockOffer>> {
+  const key = checkoutKey();
+  const saved = key && await loadState(db, key, ownerId, retailer);
+  if (!saved) throw new StoreError(`Link your ${RETAILER_NAMES[retailer]} account first.`, 'STORE_NOT_LOGGED_IN');
+  if (!lines.length) return new Map();
+  try {
+    const { result } = await guard(retailer, 'stock check', () => withStoreContext<Map<string, CheckoutStockOffer>>(storeSessionId(ownerId, retailer), saved.state, async page => {
+      if (retailer === 'shufersal') {
+        await requireShufersalAccount(page);
+        const products = await connectedShufersalProducts(page, lines);
+        return new Map(products.flatMap(line => line.productCode ? [[line.productCode, {
+          status: line.stock === 'inStock' && line.purchaseLimit !== undefined && line.packageCount > line.purchaseLimit
+            ? 'quantityUnavailable' : line.stock ?? 'unknown',
+          ...(line.onlineCode ? { onlineCode: line.onlineCode } : {})
+        }] as const] : []));
+      }
+      const { stock } = await checkRamiLevyStock(page, [...new Set(lines.map(line => checkoutBarcode(line.productCode)))], getCheckoutConfig().ramiLevyDefaultStoreId);
+      return new Map(lines.map(line => [line.productCode, { status: stock.get(checkoutBarcode(line.productCode)) ?? 'unknown' }]));
+    }, 20_000));
+    return result;
+  } catch (error) {
+    if (error instanceof StoreError && error.code === 'STORE_NOT_LOGGED_IN') {
+      await deleteStoreSession(db, ownerId, retailer, saved.encryptedState);
+    }
+    throw error;
+  }
+}
+
 /**
  * Fill the customer's store cart with one order of the basket. When the store cart already holds
  * other products, nothing is written until the customer says whether to keep them (`existing`).
@@ -226,6 +276,10 @@ export async function transferBasket(
     detail: weighedGrams ? `Sold by weight: add about ${weighedGrams} g on the store's website.` : 'No supplier code is available. Search the store by product name.'
   }));
   const cartUrl = STORE_CART_URLS[retailer];
+  if (notImportable.length) {
+    return { retailer, storeKey, lines: notImportable, added: 0, removed: 0, unconfirmed: 0, failed: notImportable.length,
+      requestedLines: lines.length + notImportable.length, cartUrl, existingInStoreCart: null };
+  }
   const saved = await loadState(db, key, checkoutOwnerId, retailer);
   // Nothing to send and nothing from an earlier basket to take out.
   if (!lines.length && !Object.keys(saved?.managedItems ?? {}).length) {
@@ -237,31 +291,19 @@ export async function transferBasket(
     .filter(part => part.retailer === retailer && part.storeKey !== storeKey)
     .flatMap(part => part.items.flatMap(item => item.products.map(product => product.productCode)))
     .filter((code): code is string => Boolean(code));
-  const transferOptions = { managed: saved.managedItems, keep, keptExisting: saved.keptExisting, existing };
+  const beforeWrite = async () => {
+    const latest = await getOrCreateCart(db, sessionId);
+    if (latest.revision !== cart.revision) throw new ConflictError();
+  };
+  const transferOptions = { managed: saved.managedItems, keep, keptExisting: saved.keptExisting, existing, beforeWrite };
   const storeSession = storeSessionId(checkoutOwnerId, retailer);
 
   const config = getCheckoutConfig();
   let outcome: { result: StoreTransferOutcome; state: StoreState };
   try {
     outcome = await guard(retailer, 'transfer', () => withStoreContext(storeSession, saved.state, async page => {
-      // Use the connected customer's retailer session, not a cached guest listing.
-      const products = retailer === 'shufersal' ? await resolveProductLinks(retailer, lines, {
-        ramiLevyStore: config.ramiLevyDefaultStoreId,
-        fresh: true,
-        fetch: async input => {
-          const response = await page.request.get(String(input), { maxRedirects: 0, timeout: 6_000 });
-          try {
-            const location = response.headers().location;
-            return new Response(response.ok() && response.status() === 200 ? await response.text() : null, {
-              status: response.status(), headers: location ? { Location: location } : {}
-            });
-          } finally {
-            await response.dispose();
-          }
-        }
-      }) : null;
-      const latest = await getOrCreateCart(db, sessionId);
-      if (latest.revision !== cart.revision) throw new ConflictError();
+      await beforeWrite();
+      const products = retailer === 'shufersal' ? await connectedShufersalProducts(page, lines) : null;
       return products ? transferToShufersal(page, products, transferOptions) : transferToRamiLevy(page, lines, config.ramiLevyDefaultStoreId, transferOptions);
     }));
   } catch (error) {
@@ -279,5 +321,8 @@ export async function transferBasket(
   const added = outcome.result.lines.filter(line => line.status === 'ADDED').length;
   const unconfirmed = outcome.result.lines.filter(line => line.status === 'SENT_UNCONFIRMED').length;
   const results = [...outcome.result.lines, ...notImportable];
-  return { retailer, storeKey, lines: results, added, removed: outcome.result.removed, unconfirmed, failed: results.length - added - unconfirmed, cartUrl, existingInStoreCart: null };
+  return { retailer, storeKey, lines: results, added, removed: outcome.result.removed, unconfirmed,
+    failed: results.length - added - unconfirmed, requestedLines: lines.length,
+    ...(added > 0 && added === lines.length ? { validUntil: Date.now() + CHECKOUT_CONFIRMATION_MS } : {}),
+    cartUrl, existingInStoreCart: null };
 }

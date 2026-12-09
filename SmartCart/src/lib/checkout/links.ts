@@ -1,5 +1,5 @@
 import type { ProductLink, StoreRetailer, TransferLine } from '@/lib/checkout/types';
-import { ramiLevyOnlineStock, shufersalOnlineStock, type OnlineStock } from '@/lib/checkout/stock';
+import { ramiLevyOnlineStock, shufersalOnlineStock, shufersalPurchaseLimit, type OnlineStock } from '@/lib/checkout/stock';
 
 // Product links on the stores' own websites, resolved with plain HTTP (no browser), so they work on
 // every host and every device. Checked against the live sites on 2026-11-25:
@@ -18,7 +18,7 @@ const REQUEST_TIMEOUT_MS = 15_000;
 
 type FetchLike = typeof fetch;
 
-type ShufersalOffer = { code: string | null; stock: OnlineStock };
+type ShufersalOffer = { code: string | null; stock: OnlineStock; purchaseLimit?: number };
 const shufersalOffers = new Map<string, ShufersalOffer & { at: number }>();
 
 /** Shufersal online code candidates for a price-list barcode, most likely first. */
@@ -71,15 +71,16 @@ async function resolveShufersalOffer(productCode: string, fetchImpl: FetchLike, 
     if (fresh && [301, 302].includes(response.status)) {
       const location = response.headers.get('location');
       const target = location && URL.parse(location, SHUFERSAL);
-      if (target && target.origin === new URL(SHUFERSAL).origin && target.pathname.startsWith('/online/') && target.pathname.includes('/p/')) {
+      if (target && target.origin === new URL(SHUFERSAL).origin && target.pathname.startsWith('/online/') && target.pathname.endsWith(`/p/${code}`)) {
         void response.body?.cancel().catch(() => {});
         response = await fetchImpl(target, init).catch(error => { lookupError = error; return null; });
         if (!response) continue;
       }
     }
     if (response.status === 200) {
-      const stock = shufersalOnlineStock(await response.text());
-      found = { code: stock === 'outOfStock' ? null : code, stock };
+      const html = await response.text();
+      const stock = shufersalOnlineStock(html);
+      found = { code: stock === 'outOfStock' ? null : code, stock, purchaseLimit: shufersalPurchaseLimit(html) };
       lookupError = undefined;
       break;
     }
@@ -143,7 +144,8 @@ export async function resolveProductLinks(
       const line = lines[index]!;
       const offer = await resolveShufersalOffer(line.productCode, fetchImpl, options.fresh ?? false).catch(() => undefined);
       const code = offer?.code;
-      links[index] = { ...line, onlineCode: code ?? null, availableOnline: Boolean(code), stock: offer?.stock, lookupFailed: !offer,
+      links[index] = { ...line, onlineCode: code ?? null, availableOnline: Boolean(code), stock: offer?.stock,
+        purchaseLimit: offer?.purchaseLimit, lookupFailed: !offer,
         url: code ? shufersalProductUrl(code) : shufersalSearchUrl(line.name) };
     }
   };

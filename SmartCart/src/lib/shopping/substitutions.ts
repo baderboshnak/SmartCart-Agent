@@ -7,7 +7,7 @@ import { corroborateRequirement, corroborateSizeRequirement, isKnownBrand } from
 import { tokenize } from '@engine/smartcart-search.mjs';
 import { storeDisplayName, storeKeyOf } from '@/lib/catalog/normalize';
 import { isStoreRetailer } from '@/lib/checkout/types';
-import { supplierProducts } from '@/lib/catalog/supplier-products';
+import { checkConnectedStock } from '@/lib/checkout/service';
 import { isActiveStore } from '@/lib/catalog/production-stores';
 import { siteGroup, supplierRanking } from '@/lib/catalog/supplier-search';
 import { findProducts, findProductsByIds } from '@/lib/db/products.repository';
@@ -50,16 +50,18 @@ export interface SubstituteList {
 // Shufersal needs one request per product.
 const ONLINE_CHECKS = { rami_levy: 16, shufersal: 8 } as const;
 
-/** The substitutes the retailer's online store sells, in the same order. */
-async function soldOnline<T extends { id: string; current: boolean }>(
-  db: Db, storeKey: string, substitutes: T[]
+/** Keep substitutes confirmed in the customer's connected store, in the same order. */
+async function soldOnline<T extends StoreSubstitute>(
+  db: Db, ownerId: string, storeKey: string, substitutes: T[], byId: Map<string, CatalogRecord>
 ): Promise<T[]> {
   const retailer = storeKey.split(':')[0]!;
-  if (!isStoreRetailer(retailer)) return substitutes;
-  const pool = substitutes.filter(entry => !entry.current).slice(0, ONLINE_CHECKS[retailer]);
+  if (!isStoreRetailer(retailer)) return [];
+  const pool = substitutes.filter(entry => !entry.current && byId.get(entry.id)?.productCode).slice(0, ONLINE_CHECKS[retailer]);
   if (!pool.length) return [];
-  const offers = await supplierProducts(db, pool.map(entry => entry.id));
-  return pool.filter(entry => offers[entry.id]?.offer?.stock === 'inStock');
+  const offers = await checkConnectedStock(db, ownerId, retailer, pool.map(entry => ({
+    productCode: byId.get(entry.id)!.productCode, name: entry.name, packageCount: entry.packageCount
+  }))).catch(() => null);
+  return pool.filter(entry => offers?.get(byId.get(entry.id)!.productCode)?.status === 'inStock');
 }
 
 const MILK = /(?<!\p{L})(?:חלב|(?:משקה|משקאות)\s+(?:סויה|שיבולת שועל|שקדים|אורז)|milk|حليب|لبن|молок\p{L}*)(?!\p{L})/iu;
@@ -230,7 +232,7 @@ async function candidates(db: Db, item: CartItem, storeKey: string, query: strin
 }
 
 /** Substitutes for one cart line in one store, optionally matching the customer's own words. */
-export async function itemSubstitutes(db: Db, cart: Cart, input: { itemId: string; storeKey?: string | null; query?: string | null; onlineOnly?: boolean }): Promise<SubstituteList> {
+export async function itemSubstitutes(db: Db, cart: Cart, input: { itemId: string; storeKey?: string | null; query?: string | null; onlineOnly?: boolean; checkoutOwnerId?: string }): Promise<SubstituteList> {
   const item = cart.items.find(entry => entry.id === input.itemId);
   if (!item) throw new ValidationError('That item is no longer in the cart.');
   const stores = await substituteStores(db, cart);
@@ -293,7 +295,9 @@ export async function itemSubstitutes(db: Db, cart: Cart, input: { itemId: strin
     a.totalPriceIls - b.totalPriceIls);
 
   const onlineOnly = Boolean(input.onlineOnly);
-  const offered = onlineOnly ? await soldOnline(db, storeKey, substitutes) : substitutes;
+  const offered = onlineOnly
+    ? input.checkoutOwnerId ? await soldOnline(db, input.checkoutOwnerId, storeKey, substitutes, byId) : []
+    : substitutes;
   return {
     itemId: item.id,
     storeKey,

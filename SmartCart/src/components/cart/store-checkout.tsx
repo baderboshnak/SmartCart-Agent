@@ -8,7 +8,7 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { checkoutBarcode, isStoreRetailer, STORE_CART_URLS } from '@/lib/checkout/types';
 import { api, type CartEditHandler, type CartView } from '@/lib/client/api';
-import { CheckoutSyncContext } from '@/lib/client/checkout-sync';
+import { CheckoutSyncContext, useCheckoutConfirmation } from '@/lib/client/checkout-sync';
 import { fill } from '@/lib/client/format';
 import { localizedError, localizedStore, useMessages } from '@/lib/i18n/locale';
 import type { CartLineView } from '@/lib/shopping/cart-view';
@@ -16,7 +16,7 @@ import { cn } from '@/lib/utils';
 
 type Working = null | 'login' | 'code' | 'verify' | 'unlink';
 
-export function StoreCheckout({ storeKey, storeName, revision, disabled, isSplit, lines, cartItems, onEdit, onAsk, manual, onToggleManual }: {
+export function StoreCheckout({ storeKey, storeName, revision, disabled, isSplit, lines, cartItems, onEdit, onAsk, manual, onToggleManual, verifyOnly = false }: {
   storeKey: string;
   storeName: string;
   revision: number;
@@ -27,7 +27,8 @@ export function StoreCheckout({ storeKey, storeName, revision, disabled, isSplit
   onAsk?: (text: string) => void;
   isSplit: boolean;
   manual: boolean;
-  onToggleManual: () => void;
+  onToggleManual?: () => void;
+  verifyOnly?: boolean;
 }) {
   const t = useMessages();
   const retailer = storeKey.split(':')[0]!;
@@ -39,35 +40,35 @@ export function StoreCheckout({ storeKey, storeName, revision, disabled, isSplit
   const [code, setCode] = useState('');
   const [codeSent, setCodeSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const entry = checkout.orders[storeKey];
+  const current = !verifyOnly && entry?.revision === revision ? entry : null;
+  const transfer = current?.state === 'saved' ? current.transfer : null;
+  const confirmed = useCheckoutConfirmation(transfer?.validUntil);
 
   if (!isStoreRetailer(retailer)) return null;
   const store = isSplit ? localizedStore(t, storeName) : t.retailerNames[retailer];
   const connection = status?.connections.find(entry => entry.retailer === retailer);
   const canSignIn = Boolean(status?.enabled && connection);
   const linked = canSignIn && Boolean(connection?.connected);
-  const entry = checkout.orders[storeKey];
-  const current = entry?.revision === revision ? entry : null;
-  const transfer = current?.state === 'saved' ? current.transfer : null;
   const busy = disabled || working !== null;
   const statusLoading = !status && !statusError;
   const syncPending = linked && (disabled || !current || current.state === 'syncing');
   const linkEntry = checkout.productLinks[storeKey];
   const links = linkEntry?.revision === revision ? linkEntry.links : [];
   const notAdded = transfer?.lines.filter(line => line.status !== 'ADDED') ?? [];
-  const stockUnconfirmed = notAdded.some(line => line.status === 'STOCK_UNCONFIRMED');
   const notOnlineCodes = new Set([
-    ...links.filter(link => !link.availableOnline && !link.lookupFailed).map(link => checkoutBarcode(link.productCode)),
+    ...(!linked && !verifyOnly ? links.filter(link => !link.availableOnline && !link.lookupFailed).map(link => checkoutBarcode(link.productCode)) : []),
     ...notAdded.filter(line => line.status === 'NOT_FOUND_ONLINE').map(line => checkoutBarcode(line.productCode))
   ].filter(Boolean));
   const notOnline = lines
     .filter(line => line.products.some(product => !product.isWeighted && notOnlineCodes.has(checkoutBarcode(product.productId.split(':').at(-1)))))
     .map(line => ({ itemId: line.itemId, product: line.product, reason: t.itemUnavailable }));
-  const unconfirmedCodes = new Set(notAdded.filter(line => line.status === 'STOCK_UNCONFIRMED')
+  const unconfirmedCodes = new Set(notAdded.filter(line => line.status !== 'NOT_FOUND_ONLINE')
     .map(line => checkoutBarcode(line.productCode)).filter(Boolean));
   const unconfirmedLines = lines
     .filter(line => line.products.some(product => !product.isWeighted && unconfirmedCodes.has(checkoutBarcode(product.productId.split(':').at(-1)))))
     .map(line => ({ itemId: line.itemId, product: line.product, reason: t.checkoutStockUnconfirmed }));
-  const cartLinkLabel = fill(notOnline.length ? t.checkoutOpenAnyway : t.checkoutOpenCart, { store });
+  const cartLinkLabel = fill(t.checkoutOpenCart, { store });
 
   async function run(kind: Working, action: () => Promise<void>) {
     setWorking(kind);
@@ -118,7 +119,7 @@ export function StoreCheckout({ storeKey, storeName, revision, disabled, isSplit
         </div>
       )}
 
-      {current?.state === 'choice' ? (
+      {!verifyOnly && (current?.state === 'choice' ? (
         <div className="space-y-2.5 rounded-xl border border-gold/50 bg-gold-soft/60 p-3 text-xs">
           <p role="alert" className="flex items-start gap-1.5 font-semibold text-gold-foreground">
             <AlertCircle className="mt-0.5 size-3.5 shrink-0" />{fill(t.existingCartQuestion, { store, count: current.count })}
@@ -133,11 +134,16 @@ export function StoreCheckout({ storeKey, storeName, revision, disabled, isSplit
         <Button className="min-h-11 w-full" disabled aria-busy>
           <Loader2 className="animate-spin" />{fill(t.checkoutWaitSync, { store })}
         </Button>
-      ) : linked ? (
+      ) : linked && confirmed ? (
         <Button asChild variant={notOnline.length || isSplit ? 'outline' : 'default'} className="min-h-11 w-full whitespace-normal text-center">
-          <RetailerCartLink href={STORE_CART_URLS[retailer]}><ExternalLink />{cartLinkLabel}</RetailerCartLink>
+          <RetailerCartLink href={STORE_CART_URLS[retailer]} onClick={event => {
+            if ((transfer?.validUntil ?? 0) <= Date.now()) {
+              event.preventDefault();
+              checkout.retry(storeKey);
+            }
+          }}><ExternalLink />{cartLinkLabel}</RetailerCartLink>
         </Button>
-      ) : null}
+      ) : null)}
 
       {statusError && (
         <div role="alert" className="space-y-1 text-xs text-destructive">
@@ -155,16 +161,16 @@ export function StoreCheckout({ storeKey, storeName, revision, disabled, isSplit
 
       {transfer && (
         <div role="status" className="space-y-0.5 px-1 text-xs text-muted-foreground">
-          <p>{fill(t.checkoutResult, { added: transfer.added, total: transfer.lines.length, store })}</p>
+          <p>{fill(t.checkoutResult, { added: transfer.added, total: transfer.requestedLines ?? transfer.lines.length, store })}</p>
           {notAdded.length > 0 && <p className="text-gold-foreground">{t.checkoutReviewItems}</p>}
-          {stockUnconfirmed && (
+          {unconfirmedLines.length > 0 && (
             <>
               <p className="text-gold-foreground">{t.checkoutStockUnconfirmed}</p>
               <StoreSubstitutes key={revision} storeKey={storeKey} items={unconfirmedLines} cartItems={cartItems} revision={revision}
                 busy={disabled} onEdit={onEdit} onAsk={onAsk} onlineOnly />
-              {linked && <Button size="sm" variant="ghost" disabled={busy} onClick={() => checkout.retry(storeKey)}>{t.checkoutRetry}</Button>}
             </>
           )}
+          {linked && !confirmed && <Button size="sm" variant="ghost" disabled={busy} onClick={() => checkout.retry(storeKey)}>{t.checkoutRetry}</Button>}
           {transfer.removed > 0 && <p>{fill(t.checkoutRemoved, { count: transfer.removed })}</p>}
         </div>
       )}
@@ -236,7 +242,7 @@ export function StoreCheckout({ storeKey, storeName, revision, disabled, isSplit
         </details>
       )}
 
-      {!statusLoading && (
+      {!verifyOnly && !statusLoading && (
         <div className={cn('flex flex-wrap items-center gap-1.5', !canSignIn && 'w-full')}>
           <Button type="button" size={canSignIn ? 'sm' : 'default'} variant={canSignIn ? 'ghost' : isSplit ? 'outline' : 'default'}
             className={cn('whitespace-normal', !canSignIn && 'min-h-11 w-full', manual && 'ring-2 ring-primary/35')}

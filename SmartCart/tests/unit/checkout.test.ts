@@ -3,13 +3,14 @@ import { randomBytes } from 'node:crypto';
 import { test } from 'node:test';
 import type { Page } from 'playwright';
 import { decryptJson, encryptJson, parseSessionKey } from '@/lib/checkout/crypto';
-import { prepareWizStoreHandoff } from '@/lib/checkout/wizstore-handoff';
+import { basketStockIssues, prepareWizStoreHandoff, shufersalReviewMatches } from '@/lib/checkout/wizstore-handoff';
 import { ramiLevyBasketUrl, resolveProductLinks, shufersalCodeCandidates } from '@/lib/checkout/links';
 import { basketTransferLines } from '@/lib/checkout/service';
 import { transferToShufersal } from '@/lib/checkout/shufersal';
+import { transferToRamiLevy } from '@/lib/checkout/rami-levy';
 import type { ProductLink } from '@/lib/checkout/types';
 import type { Cart } from '@/lib/shared/types';
-import type { BasketResult } from '@engine/smartcart-basket-optimizer.mjs';
+import type { Basket, BasketResult } from '@engine/smartcart-basket-optimizer.mjs';
 import type { QuantityPriceOptions } from '@engine/smartcart-quantity-price.mjs';
 import { applyBasketStock } from '@/lib/shopping/basket-stock';
 
@@ -84,27 +85,36 @@ test('WizStore uses the selected retail chain and permits its own storefront onl
   assert.equal(result.url, url);
 });
 
-test('Shufersal review list excludes known unavailable products and keeps the requested quantities', async () => {
+test('checkout reports missing, unchecked and quantity-limited products against their original cart lines', () => {
   const milk = { ...product('7290004131074', 2), productId: 'milk', package: { isWeighted: false } };
   const bread = { ...product('7290000041445', 1), productId: 'bread', package: { isWeighted: false } };
-  const cart = cartWithBasket('shufersal', [{ products: [milk, bread] }]);
-  cart.revision = 7;
-  const store = 'shufersal:1:001:039';
-  const url = 'https://www.shufersal.co.il/online/he/partner/list?items=fixture';
-  const provider: typeof fetch = async input => {
-    const request = new URL(String(input));
-    assert.equal(request.searchParams.get('chain'), 'שופרסל');
-    assert.equal(request.searchParams.get('items'), '2 7290004131074');
-    return Response.json({ data: { url } });
-  };
-  assert.deepEqual(await prepareWizStoreHandoff(cart, 7, store, 'fixture-key', provider, new Set(['bread'])), {
-    url, addManually: [], outOfStock: [bread.productName], replacesExistingCart: false
-  });
-  const allUnavailable = await prepareWizStoreHandoff(cart, 7, store, 'fixture-key', async () => {
-    assert.fail('Do not request a link for an empty list');
-  }, new Set(['milk', 'bread']));
-  assert.equal(allUnavailable.url, null);
-  assert.deepEqual(allUnavailable.outOfStock, [milk.productName, bread.productName]);
+  const eggs = { ...product('7290000066134', 1), productId: 'eggs', package: { isWeighted: false } };
+  const basket = { items: [{ itemIndex: 0, products: [milk, bread] }, { itemIndex: 1, products: [eggs] }] } as unknown as Basket;
+  assert.deepEqual(basketStockIssues(basket, ['breakfast', 'eggs'], new Map([
+    [milk.productCode!, { status: 'quantityUnavailable' }], [bread.productCode!, { status: 'outOfStock' }]
+  ])), [
+    { itemId: 'breakfast', product: milk.productName, status: 'quantityUnavailable' },
+    { itemId: 'breakfast', product: bread.productName, status: 'outOfStock' },
+    { itemId: 'eggs', product: eggs.productName, status: 'unknown' }
+  ]);
+  assert.deepEqual(basketStockIssues(basket, ['breakfast', 'eggs'], new Map([
+    [milk.productCode!, { status: 'inStock' }], [bread.productCode!, { status: 'inStock' }], [eggs.productCode!, { status: 'inStock' }]
+  ])), []);
+});
+
+test('checkout rejects a Shufersal list that drops or changes a checked product or quantity', () => {
+  const lines = [
+    { productCode: '7290000066318', name: 'Bamba', packageCount: 2 },
+    { productCode: '7290110115845', name: 'Coca Cola', packageCount: 1 }
+  ];
+  const stock = new Map(lines.map((line, index) => [line.productCode, {
+    status: 'inStock' as const, onlineCode: index ? 'P_7290110115845' : 'P_66318'
+  }]));
+  const base = 'https://www.shufersal.co.il/online/he/affiliate?items=';
+  assert.equal(shufersalReviewMatches(base + 'P_7290110115845:1:true,P_66318:2:true', lines, stock), true);
+  assert.equal(shufersalReviewMatches(base + 'P_66318:2:true', lines, stock), false);
+  assert.equal(shufersalReviewMatches(base + 'P_66318:1:true,P_7290110115845:1:true', lines, stock), false);
+  assert.equal(shufersalReviewMatches(base + 'P_66318:2:true,P_66318:2:true', lines, stock), false);
 });
 
 test('retailer links exclude products reported out of stock', async () => {
@@ -171,6 +181,9 @@ test('Shufersal skips unconfirmed stock and preserves the previously managed lin
   const products: ProductLink[] = [{
     productCode: '1', onlineCode: 'P_1', name: 'Product 1', packageCount: 2,
     availableOnline: true, stock: 'unknown', url: 'https://www.shufersal.co.il/online/he/p/P_1'
+  }, {
+    productCode: '2', onlineCode: 'P_2', name: 'Product 2', packageCount: 1,
+    availableOnline: true, stock: 'inStock', url: 'https://www.shufersal.co.il/online/he/p/P_2'
   }];
   const managed = { P_1: { quantity: 1, productCode: '1' } };
   const cart = { P_1: { entryNumber: '0', quantity: 1 } };
@@ -188,6 +201,28 @@ test('Shufersal skips unconfirmed stock and preserves the previously managed lin
   assert.deepEqual(updates, []);
   assert.deepEqual(outcome.managed, managed);
   assert.equal(outcome.lines[0]?.status, 'STOCK_UNCONFIRMED');
+});
+
+test('Rami Levy does not write or replace a cart if any requested barcode lacks stock confirmation', async () => {
+  const lines = [
+    { productCode: '7290004131074', name: 'Milk', packageCount: 2 },
+    { productCode: '7290000041445', name: 'Cheese', packageCount: 1 }
+  ];
+  const managed = { '8': { quantity: 3, productCode: '1234' } };
+  let calls = 0;
+  const page = {
+    url: () => 'https://www.rami-levy.co.il/he',
+    waitForFunction: async () => true,
+    waitForLoadState: async () => {},
+    evaluate: async () => {
+      assert.equal(++calls, 1, 'only the stock lookup can run for a blocked basket');
+      return { found: [[lines[0]!.productCode, { id: '3', branches: [331] }]], store: 331 };
+    }
+  } as unknown as Page;
+  const outcome = await transferToRamiLevy(page, lines, 331, { managed, existing: 'replace' });
+  assert.deepEqual(outcome.managed, managed);
+  assert.equal(outcome.removed, 0);
+  assert.deepEqual(outcome.lines.map(line => [line.productCode, line.status]), [[lines[1]!.productCode, 'STOCK_UNCONFIRMED']]);
 });
 
 test('Shufersal removes what an earlier basket added, but not products the customer changed or another order keeps', async () => {
@@ -302,11 +337,12 @@ test('Shufersal checkout reads the current canonical product page even with a ca
   const [guest] = await resolveProductLinks('shufersal', lines, { ramiLevyStore: 331, fetch: async () => redirect() });
   const [checkout] = await resolveProductLinks('shufersal', lines, {
     ramiLevyStore: 331, fresh: true, fetch: async url => String(url).endsWith(canonical)
-      ? new Response('<link itemprop="availability" href="https://schema.org/InStock">')
+      ? new Response('<link itemprop="availability" href="https://schema.org/InStock"><input data-max-qty = "5">')
       : redirect()
   });
   assert.equal(guest?.stock, 'unknown');
   assert.equal(checkout?.stock, 'inStock');
+  assert.equal(checkout?.purchaseLimit, 5);
 });
 
 test('Rami Levy links come from one barcode lookup in the online store', async () => {

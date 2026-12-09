@@ -1,4 +1,15 @@
 export type OnlineStock = 'inStock' | 'outOfStock' | 'unknown';
+export type CheckoutStock = OnlineStock | 'quantityUnavailable';
+export interface CheckoutStockOffer {
+  status: CheckoutStock;
+  onlineCode?: string;
+}
+export const CHECKOUT_CONFIRMATION_MS = 60_000;
+
+export function shufersalPurchaseLimit(html: string): number | undefined {
+  const limit = Number(html.match(/\bdata-max-qty\s*=\s*["'](\d+)["']/iu)?.[1]);
+  return Number.isSafeInteger(limit) && limit > 0 ? limit : undefined;
+}
 
 export function shufersalOnlineStock(html: string): OnlineStock {
   const tag = html.match(/<(?:meta|span|link)\b[^>]*\bitemprop\s*=\s*["']availability["'][^>]*>/iu)?.[0];

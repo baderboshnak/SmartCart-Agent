@@ -240,7 +240,7 @@ export function SubstitutePicker({ target, revision, busy, onEdit, onSaved, onAs
             {options.map(option => {
               const info = supplier[option.id];
               const name = info?.name ?? option.name;
-              const unavailable = info?.offer?.stock === 'outOfStock';
+              const unavailable = !onlineOnly && info?.offer?.stock === 'outOfStock';
               const onlinePrice = info?.offer?.priceIls;
               const total = onlinePrice == null ? option.totalPriceIls : Math.round(onlinePrice * 100) * option.packageCount / 100;
               return (
@@ -299,7 +299,7 @@ export function SubstitutePicker({ target, revision, busy, onEdit, onSaved, onAs
           {allowSkip && (
             <Button variant="ghost" disabled={working} onClick={() => void apply({ op: 'remove_item', itemId: target.itemId })}>{t.skipMissingProduct}</Button>
           )}
-          <Button disabled={!selected || working || supplier[selected]?.offer?.stock === 'outOfStock'} onClick={() => selected && void apply({ op: 'replace_catalog_product', itemId: target.itemId, productId: selected })}>
+          <Button disabled={!selected || working || (!onlineOnly && supplier[selected]?.offer?.stock === 'outOfStock')} onClick={() => selected && void apply({ op: 'replace_catalog_product', itemId: target.itemId, productId: selected })}>
             {saving && <Loader2 className="animate-spin" />}{t.confirmSubstitute}
           </Button>
         </div>

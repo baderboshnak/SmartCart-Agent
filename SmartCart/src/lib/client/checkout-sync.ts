@@ -16,6 +16,16 @@ type LinkEntry = { revision: number; links: ProductLink[] };
 
 export const CheckoutSyncContext = createContext<ReturnType<typeof useCheckoutSync> | null>(null);
 
+export function useCheckoutConfirmation(validUntil?: number): boolean {
+  const [lastExpiry, setLastExpiry] = useState(0);
+  useEffect(() => {
+    if (!validUntil || validUntil <= Date.now()) return;
+    const timer = setTimeout(() => setLastExpiry(validUntil), validUntil - Date.now());
+    return () => clearTimeout(timer);
+  }, [validUntil]);
+  return Boolean(validUntil && validUntil !== lastExpiry && validUntil > Date.now());
+}
+
 /** One background sync per store order and revision, shared by desktop and mobile cart views. */
 export function useCheckoutSync(cart: CartView | null, busy: boolean) {
   const [status, setStatus] = useState<CheckoutStatus | null>(null);

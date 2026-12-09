@@ -175,17 +175,87 @@ export async function transferToRamiLevy(
   page: Page, lines: TransferLine[], fallbackStore: number, options: StoreTransferOptions = {}
 ): Promise<StoreTransferOutcome> {
   const { managed = {}, keep = [] } = options;
-  await waitForSite(page);
-  const restored = await page.waitForFunction(() => Boolean((window as unknown as {
-    $nuxt?: { $store?: { getters: Record<string, unknown> } }
-  }).$nuxt?.$store?.getters['authuser/loggedInUser']), null, { timeout: 10_000 }).then(() => true, () => false);
-  if (!restored) throw new StoreError('Log in to Rami Levy first.', 'STORE_NOT_LOGGED_IN');
-
   const wanted: Record<string, number> = Object.create(null);
   for (const line of lines) {
     const barcode = stripZeros(line.productCode);
     wanted[barcode] = (wanted[barcode] ?? 0) + line.packageCount;
   }
+  const { stock, ids, store } = await checkRamiLevyStock(page, Object.keys(wanted), fallbackStore);
+  const blocked = lines.flatMap(line => {
+    const availability = stock.get(stripZeros(line.productCode));
+    if (availability === 'inStock') return [];
+    return [{
+      ...line, url: ramiLevySearchUrl(line.name),
+      status: availability === 'outOfStock' ? 'NOT_FOUND_ONLINE' as const : 'STOCK_UNCONFIRMED' as const,
+      detail: 'The retailer did not confirm availability for this delivery branch.'
+    }];
+  });
+  if (blocked.length) return { lines: blocked, managed, removed: 0, keptExisting: options.keptExisting ?? [], existing: null };
+
+  const original = await readAccountCart(page);
+  if (!original) {
+    if (!(await isLoggedIn(page))) throw new StoreError('Your Rami Levy login has expired. Link it again to fill your cart.', 'STORE_NOT_LOGGED_IN');
+    throw new StoreError('Rami Levy did not return your saved cart. Try filling it again in a moment.', 'STORE_TRANSFER_FAILED');
+  }
+
+  // Keep unrelated items in the account cart unless the customer chooses to replace them.
+  const kept = new Set(ids.values());
+  const keptCodes = new Set(keep.map(stripZeros));
+  const stale = Object.entries(managed)
+    .filter(([id, entry]) => !kept.has(id) && !keptCodes.has(stripZeros(entry.productCode)) && original.get(id) === entry.quantity)
+    .map(([id]) => id);
+  const ownedBySmartCart = new Set([...kept, ...stale, ...Object.entries(managed)
+    .filter(([, entry]) => keptCodes.has(stripZeros(entry.productCode))).map(([id]) => id)]);
+  const existing = existingProducts(original.keys(), ownedBySmartCart, options);
+  if (existing.ask) return { lines: [], managed, removed: 0, keptExisting: existing.keptExisting, existing: existing.ask };
+  stale.push(...existing.remove);
+  const quantities = new Map(original);
+  for (const id of stale) quantities.delete(id);
+  for (const [barcode, id] of ids) quantities.set(id, wanted[barcode]!);
+  const needsWrite = stale.length > 0 || [...ids].some(([barcode, id]) => original.get(id) !== wanted[barcode]);
+  if (needsWrite) await options.beforeWrite?.();
+  const submitted = needsWrite ? await writeAccountCart(page, store, quantities) : new Map<string, number>();
+
+  const confirmed = (cart: Map<string, number> | null) =>
+    [...ids].every(([barcode, id]) => cart?.get(id) === wanted[barcode]) && stale.every(id => cart && !cart.has(id));
+  let saved: Map<string, number> | null = needsWrite ? null : original;
+  for (let attempt = 0; needsWrite && attempt < 4; attempt++) {
+    if (attempt) await page.waitForTimeout(800);
+    saved = await readAccountCart(page) ?? saved;
+    if (confirmed(saved)) break;
+  }
+  if (!(await isLoggedIn(page))) throw new StoreError('Your Rami Levy login has expired. Link it again to fill your cart.', 'STORE_NOT_LOGGED_IN');
+
+  const removed = saved ? stale.filter(id => !saved!.has(id)) : [];
+  const nextManaged: ManagedItems = Object.fromEntries(Object.entries(managed).filter(([id, entry]) =>
+    (stale.includes(id) && !removed.includes(id)) || (!kept.has(id) && keptCodes.has(stripZeros(entry.productCode)))));
+  for (const [barcode, id] of ids) {
+    const quantity = saved?.get(id) ?? submitted.get(id);
+    if (quantity === wanted[barcode]) nextManaged[id] = { quantity, productCode: barcode };
+  }
+  const result = lines.map(line => {
+    const barcode = stripZeros(line.productCode);
+    const id = ids.get(barcode)!;
+    const url = ramiLevySearchUrl(line.productCode);
+    const expected = wanted[barcode]!;
+    const quantity = saved?.get(id) ?? 0;
+    if (quantity === expected) return { ...line, url, status: 'ADDED' as const, detail: null };
+    const detail = saved
+      ? `Rami Levy saved ${quantity} of ${expected} requested packages.`
+      : 'Rami Levy has not confirmed the quantity in your account cart.';
+    return { ...line, url, status: submitted.get(id) === expected ? 'SENT_UNCONFIRMED' as const : 'FAILED' as const, detail,
+      ...(saved ? { savedQuantity: quantity } : {}) };
+  });
+  return { lines: result, managed: nextManaged, removed: removed.length, keptExisting: existing.keptExisting, existing: null };
+}
+
+/** Read catalog availability in the connected customer's delivery branch without writing a cart. */
+export async function checkRamiLevyStock(page: Page, barcodes: string[], fallbackStore: number) {
+  await waitForSite(page);
+  const restored = await page.waitForFunction(() => Boolean((window as unknown as {
+    $nuxt?: { $store?: { getters: Record<string, unknown> } }
+  }).$nuxt?.$store?.getters['authuser/loggedInUser']), null, { timeout: 10_000 }).then(() => true, () => false);
+  if (!restored) throw new StoreError('Log in to Rami Levy first.', 'STORE_NOT_LOGGED_IN');
 
   // Let the site's own reload after start-up pass before calling its API.
   await page.waitForLoadState('load').catch(() => {});
@@ -202,7 +272,7 @@ export async function transferToRamiLevy(
     const response = await fetch('/api/catalog', {
       method: 'POST',
       credentials: 'include',
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(6_000),
       headers: { 'Content-Type': 'application/json;charset=UTF-8', Accept: 'application/json', Locale: 'he' },
       body: JSON.stringify({ store, items: barcodes.join(','), itemsBy: 'barcode', size: barcodes.length + 20 })
     });
@@ -215,72 +285,11 @@ export async function transferToRamiLevy(
       found.set(barcode, { id: String(item.id), branches: item.available_in });
     }
     return { found: [...found], store };
-  }, { barcodes: Object.keys(wanted), fallbackStore }));
+  }, { barcodes, fallbackStore }));
 
-  const original = await readAccountCart(page);
-  if (!original) {
-    if (!(await isLoggedIn(page))) throw new StoreError('Your Rami Levy login has expired. Link it again to fill your cart.', 'STORE_NOT_LOGGED_IN');
-    throw new StoreError('Rami Levy did not return your saved cart. Try filling it again in a moment.', 'STORE_TRANSFER_FAILED');
-  }
-
-  // Set the requested quantities and take out what an earlier transfer added that the basket no
-  // longer has. Everything else the customer keeps in the account cart stays.
   const stock = new Map(found.map(([barcode, offer]) => [barcode, ramiLevyOnlineStock(offer.branches, store)]));
   const ids = new Map(found.flatMap(([barcode, offer]) => stock.get(barcode) === 'inStock' ? [[barcode, offer.id] as const] : []));
-  const kept = new Set(ids.values());
-  const keptCodes = new Set([...keep.map(stripZeros), ...Object.keys(wanted).filter(code => (stock.get(code) ?? 'unknown') === 'unknown')]);
-  const stale = Object.entries(managed)
-    .filter(([id, entry]) => !kept.has(id) && !keptCodes.has(stripZeros(entry.productCode)) && original.get(id) === entry.quantity)
-    .map(([id]) => id);
-  // The rest of the cart is the customer's own: ask once whether to keep it or replace it with the basket.
-  const ownedBySmartCart = new Set([...kept, ...stale, ...Object.entries(managed)
-    .filter(([, entry]) => keptCodes.has(stripZeros(entry.productCode))).map(([id]) => id)]);
-  const existing = existingProducts(original.keys(), ownedBySmartCart, options);
-  if (existing.ask) return { lines: [], managed, removed: 0, keptExisting: existing.keptExisting, existing: existing.ask };
-  if (ids.size === Object.keys(wanted).length) stale.push(...existing.remove);
-  const quantities = new Map(original);
-  for (const id of stale) quantities.delete(id);
-  for (const [barcode, id] of ids) quantities.set(id, wanted[barcode]!);
-  const needsWrite = stale.length > 0 || [...ids].some(([barcode, id]) => original.get(id) !== wanted[barcode]);
-  const submitted = needsWrite ? await writeAccountCart(page, store, quantities) : new Map<string, number>();
-
-  const confirmed = (cart: Map<string, number> | null) =>
-    [...ids].every(([barcode, id]) => cart?.get(id) === wanted[barcode]) && stale.every(id => cart && !cart.has(id));
-  let saved: Map<string, number> | null = needsWrite ? null : original;
-  for (let attempt = 0; needsWrite && attempt < 4; attempt++) {
-    if (attempt) await page.waitForTimeout(800);
-    saved = await readAccountCart(page) ?? saved;
-    if (confirmed(saved)) break;
-  }
-  if (!(await isLoggedIn(page))) throw new StoreError('Your Rami Levy login has expired. Link it again to fill your cart.', 'STORE_NOT_LOGGED_IN');
-
-  const removed = saved ? stale.filter(id => !saved!.has(id)) : [];
-  // Still remember what could not be removed (the next transfer tries again) and what another order keeps.
-  const nextManaged: ManagedItems = Object.fromEntries(Object.entries(managed).filter(([id, entry]) =>
-    (stale.includes(id) && !removed.includes(id)) || (!kept.has(id) && keptCodes.has(stripZeros(entry.productCode)))));
-  for (const [barcode, id] of ids) {
-    const quantity = saved?.get(id) ?? submitted.get(id);
-    if (quantity === wanted[barcode]) nextManaged[id] = { quantity, productCode: barcode };
-  }
-
-  const result = lines.map(line => {
-    const barcode = stripZeros(line.productCode);
-    const id = ids.get(barcode);
-    const url = ramiLevySearchUrl(id ? line.productCode : line.name);
-    if ((stock.get(barcode) ?? 'unknown') === 'unknown') {
-      return { ...line, url, status: 'STOCK_UNCONFIRMED' as const, detail: 'Rami Levy did not confirm live stock for this product and delivery branch.' };
-    }
-    if (!id) return { ...line, url, status: 'NOT_FOUND_ONLINE' as const, detail: `No fixed package found in Rami Levy online store ${store}` };
-    const expected = wanted[barcode]!;
-    const quantity = saved?.get(id) ?? 0;
-    if (quantity === expected) return { ...line, url, status: 'ADDED' as const, detail: null };
-    const detail = saved
-      ? `Rami Levy saved ${quantity} of ${expected} requested packages.`
-      : 'Rami Levy has not confirmed the quantity in your account cart.';
-    return { ...line, url, status: submitted.get(id) === expected ? 'SENT_UNCONFIRMED' as const : 'FAILED' as const, detail,
-      ...(saved ? { savedQuantity: quantity } : {}) };
-  });
-  return { lines: result, managed: nextManaged, removed: removed.length, keptExisting: existing.keptExisting, existing: null };
+  return { stock, ids, store };
 }
 
 /** The retailer expects one write containing the whole cart, including unrelated items. */

@@ -27,7 +27,10 @@ export async function GET(request: Request): Promise<Response> {
     const session = await requireSession(db, request);
     const cart = await getOrCreateCart(db, session._id);
     if (cart.revision !== query.revision) throw new ConflictError();
-    return json(await itemSubstitutes(db, cart, { itemId: query.itemId, storeKey: query.storeKey, query: query.q, onlineOnly: query.online === '1' }));
+    return json(await itemSubstitutes(db, cart, {
+      itemId: query.itemId, storeKey: query.storeKey, query: query.q, onlineOnly: query.online === '1',
+      checkoutOwnerId: session.checkoutOwnerId ?? session._id
+    }));
   } catch (error) {
     return errorResponse(error);
   }

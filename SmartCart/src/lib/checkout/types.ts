@@ -31,6 +31,7 @@ export interface ProductLink extends Omit<TransferLine, 'productCode'> {
   url: string;
   availableOnline: boolean;
   stock?: OnlineStock;
+  purchaseLimit?: number;
   /** The store's own product code, when known (Shufersal "P_…", Rami Levy item id). */
   onlineCode: string | null;
   lookupFailed?: boolean;
@@ -62,6 +63,8 @@ export interface StoreTransferOptions {
   keptExisting?: string[];
   /** The customer's answer, when the store cart holds products the basket does not have. */
   existing?: ExistingCartChoice;
+  /** Verify the SmartCart revision again immediately before writing to the supplier. */
+  beforeWrite?: () => Promise<void>;
 }
 
 /** What one store transfer did: its lines, what SmartCart now manages there, and what it took out. */
@@ -103,6 +106,8 @@ export interface TransferResult {
   existingInStoreCart: number | null;
   unconfirmed: number;
   failed: number;
+  validUntil?: number;
+  requestedLines?: number;
   /** Open this on any device, signed in to the same store account, to see the filled cart. */
   cartUrl: string;
 }

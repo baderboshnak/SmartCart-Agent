@@ -5,9 +5,11 @@ import { retailerLabel, storeKeyOf } from '@/lib/catalog/normalize';
 import { manufacturerName } from '@engine/smartcart-requirement-evidence.mjs';
 import { tokenize } from '@engine/smartcart-search.mjs';
 import { siteGroup, supplierRanking } from '@/lib/catalog/supplier-search';
+import { productionStoreKeys } from '@/lib/catalog/production-stores';
 
 /** Candidates per requested item sent to matching. Larger result sets are reported as truncated. */
 export const ITEM_CANDIDATE_LIMIT = 800;
+const PRODUCTION_MATCH_LIMIT = 160;
 
 export interface SearchOutcome {
   terms: string[];
@@ -52,16 +54,37 @@ export async function searchItemCandidates(db: Db, item: EngineItem, options: { 
   const found = byCode
     ? { products: byCode, totalMatched: byCode.length, truncated: false }
     : await findProducts(db, { terms: item.searchTerms, storeKeys: options.storeKeys, limit: options.limit ?? ITEM_CANDIDATE_LIMIT, balanceByStore: true });
+  let candidates = found.products;
+  if (!byCode && productionStoreKeys() && candidates.length > PRODUCTION_MATCH_LIMIT) {
+    const wanted = [...new Set(item.searchTerms.flatMap(tokenize))];
+    const ranked = candidates.map(record => ({ record, score: nameRelevance(record.name, wanted) }))
+      .sort((left, right) => right.score - left.score);
+    const buckets = new Map<string, CatalogRecord[]>();
+    for (const { record } of ranked) {
+      const key = storeKeyOf(record);
+      const bucket = buckets.get(key) ?? [];
+      bucket.push(record);
+      buckets.set(key, bucket);
+    }
+    candidates = [];
+    const lists = [...buckets.values()];
+    for (let index = 0; candidates.length < PRODUCTION_MATCH_LIMIT; index++) {
+      for (const list of lists) {
+        const record = list[index];
+        if (record && candidates.length < PRODUCTION_MATCH_LIMIT) candidates.push(record);
+      }
+    }
+  }
   const perStore: Record<string, number> = {};
-  for (const record of found.products) {
+  for (const record of candidates) {
     const label = `${retailerLabel(record.retailer)} ${record.storeId}`;
     perStore[label] = (perStore[label] ?? 0) + 1;
   }
   return {
     terms: item.searchTerms,
-    candidates: found.products,
+    candidates,
     totalMatched: found.totalMatched,
-    truncated: found.truncated,
+    truncated: found.truncated || candidates.length < found.products.length,
     perStore,
     durationMs: Date.now() - started
   };

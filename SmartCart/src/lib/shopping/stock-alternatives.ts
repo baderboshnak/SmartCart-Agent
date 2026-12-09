@@ -44,7 +44,7 @@ export async function stockAlternatives(db: Db, cart: Cart, lookup = supplierPro
       ...need,
       alternatives: shortlisted.flatMap(option => {
         const online = offers[option.id]?.offer;
-        if (online?.stock === 'outOfStock') return [];
+        if (online?.stock === 'outOfStock' || need.reason === 'outOfStock' && online?.stock !== 'inStock') return [];
         return [{ ...option, onlineStock: online?.stock ?? 'unknown', websiteUrl: offers[option.id]?.url }];
       }).sort((left, right) => Number(right.onlineStock === 'inStock') - Number(left.onlineStock === 'inStock')).slice(0, 3)
     })),

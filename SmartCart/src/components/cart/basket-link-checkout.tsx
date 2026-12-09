@@ -3,24 +3,32 @@
 import { ExternalLink, Loader2, ShoppingCart } from 'lucide-react';
 import { useState } from 'react';
 import { RetailerCartLink } from '@/components/cart/retailer-cart-link';
+import { StoreSubstitutes } from '@/components/stores/store-substitutes';
 import { Button } from '@/components/ui/button';
 import type { WizStoreHandoff } from '@/lib/checkout/wizstore-handoff';
-import { api } from '@/lib/client/api';
+import { api, type CartEditHandler, type CartView } from '@/lib/client/api';
 import { fill } from '@/lib/client/format';
 import { localizedError, useMessages } from '@/lib/i18n/locale';
 
-export function BasketLinkCheckout({ storeKey, store, revision, storefront, available, disabled }: {
+export function BasketLinkCheckout({ storeKey, store, revision, storefront, available, disabled, lines, cartItems, onEdit, onAsk }: {
   storeKey: string;
   store: string;
   revision: number;
   storefront: string;
   available: boolean;
   disabled: boolean;
+  lines: NonNullable<CartView['basket']>['lines'];
+  cartItems: CartView['items'];
+  onEdit: CartEditHandler;
+  onAsk?: (text: string) => void;
 }) {
   const t = useMessages();
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<WizStoreHandoff | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const omitted = result?.addManually ?? [];
+  const omittedLines = lines.filter(line => line.products.some(product => omitted.some(item =>
+    item.includes(product.name) || item.includes(product.productId.split(':').at(-1) ?? product.name))));
 
   async function prepare() {
     setBusy(true);
@@ -48,6 +56,10 @@ export function BasketLinkCheckout({ storeKey, store, revision, storefront, avai
         <div className="text-xs text-muted-foreground">
           <p>{t.basketLinkAddManually}</p>
           <ul className="list-disc ps-5">{result.addManually.map(item => <li key={item}><bdi>{item}</bdi></li>)}</ul>
+          <StoreSubstitutes storeKey={storeKey} revision={revision} busy={disabled} cartItems={cartItems}
+            onEdit={onEdit} onAsk={onAsk} items={(omittedLines.length ? omittedLines : lines).map(line => ({
+              itemId: line.itemId, product: line.product, reason: t.itemUnavailable
+            }))} />
         </div>
       )}
       {result?.url && (

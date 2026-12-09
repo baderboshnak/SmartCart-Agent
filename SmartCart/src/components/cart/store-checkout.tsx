@@ -238,7 +238,7 @@ export function StoreCheckout({ storeKey, storeName, revision, disabled, ramiLev
         </div>
       )}
 
-      {manual && ramiLevyBasketUrl && (
+      {manual && ramiLevyBasketUrl && notOnline.length === 0 && (
         <details className="rounded-xl border border-border/70 p-3">
           <summary className="cursor-pointer text-sm font-medium">{t.checkoutRamiLevyLoad}</summary>
           <p className="my-2 text-xs text-muted-foreground">{t.checkoutRamiLevyLoadHint}</p>

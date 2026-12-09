@@ -4,6 +4,7 @@ import type { CatalogRecord } from '@engine/engine-types.mjs';
 import { collections } from '@/lib/db/mongodb';
 import { CATALOG_RECORD_PROJECTION, type ProductDocument } from '@/lib/catalog/normalize';
 import { ValidationError } from '@/lib/shared/errors';
+import { isActiveStore, productionStoreKeys } from '@/lib/catalog/production-stores';
 
 export const MAX_SEARCH_LIMIT = 2000;
 const MAX_PHRASES = 12;
@@ -56,7 +57,9 @@ export interface ProductSearchResult {
 /** Bounded, projected search. Results are original catalog records in a stable order. */
 export async function findProducts(db: Db, options: { terms: string[]; storeKeys?: string[]; limit: number; balanceByStore?: boolean }): Promise<ProductSearchResult> {
   const limit = Math.max(1, Math.min(options.limit, MAX_SEARCH_LIMIT));
-  const filter = buildSearchFilter(searchPhrases(options.terms), options.storeKeys);
+  const storeKeys = options.storeKeys?.length ? options.storeKeys.filter(isActiveStore) : productionStoreKeys();
+  if (storeKeys?.length === 0) return { products: [], totalMatched: 0, truncated: false };
+  const filter = buildSearchFilter(searchPhrases(options.terms), storeKeys && [...storeKeys]);
   const products = collections.products(db);
   const [totalMatched, firstRows] = await Promise.all([
     products.countDocuments(filter),
@@ -64,7 +67,7 @@ export async function findProducts(db: Db, options: { terms: string[]; storeKeys
   ]);
   // Keep the candidate limit while giving each matching branch a chance to
   // contribute. A global _id sort otherwise fills the limit with early chains.
-  const rows = options.balanceByStore && totalMatched > firstRows.length && options.storeKeys?.length !== 1
+  const rows = options.balanceByStore && totalMatched > firstRows.length && storeKeys?.length !== 1
     ? await products.aggregate<ProductDocument>([
       { $match: filter },
       { $setWindowFields: { partitionBy: '$storeKey', sortBy: { _id: 1 }, output: { storePosition: { $documentNumber: {} } } } },
@@ -99,7 +102,10 @@ export async function findProductsByStore(db: Db, storeKey: string, options: { l
 }
 
 export async function findProductByCode(db: Db, productCode: string, storeKey?: string): Promise<CatalogRecord[]> {
-  const filter: Filter<ProductDocument> = storeKey ? { storeKey, productCode } : { productCode };
+  if (storeKey && !isActiveStore(storeKey)) return [];
+  const active = productionStoreKeys();
+  const filter: Filter<ProductDocument> = storeKey ? { storeKey, productCode } :
+    active ? { productCode, storeKey: { $in: active } } : { productCode };
   const rows = await collections.products(db).find(filter, { projection: CATALOG_RECORD_PROJECTION }).limit(50).toArray();
   return rows as unknown as CatalogRecord[];
 }

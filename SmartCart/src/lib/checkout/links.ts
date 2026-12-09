@@ -1,4 +1,5 @@
 import type { ProductLink, StoreRetailer, TransferLine } from '@/lib/checkout/types';
+import { ramiLevyOnlineStock, shufersalOnlineStock } from '@/lib/checkout/stock';
 
 // Product links on the stores' own websites, resolved with plain HTTP (no browser), so they work on
 // every host and every device. Checked against the live sites on 2026-11-25:
@@ -11,7 +12,7 @@ import type { ProductLink, StoreRetailer, TransferLine } from '@/lib/checkout/ty
 const SHUFERSAL = 'https://www.shufersal.co.il/online/he';
 const RAMI_LEVY = 'https://www.rami-levy.co.il';
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
-const CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+const CACHE_TTL_MS = 3 * 60 * 1000;
 const SHUFERSAL_CONCURRENCY = 4;
 const REQUEST_TIMEOUT_MS = 15_000;
 
@@ -66,10 +67,15 @@ export async function resolveShufersalCode(productCode: string, fetchImpl: Fetch
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     }).catch(error => { lookupError = error; return null; });
     if (!response) continue;
-    // Only the status matters. Never await this: inside Next.js route handlers the response body
-    // can be a tee'd copy whose cancel() waits forever for the other branch.
+    if (response.status === 200) {
+      const stock = shufersalOnlineStock(await response.text());
+      if (stock !== 'outOfStock') found = code;
+      lookupError = undefined;
+      break;
+    }
+    // A redirect does not include the offer. Never await cancellation of a teed body.
     void response.body?.cancel().catch(() => {});
-    if (response.status === 200 || response.status === 301 || response.status === 302) {
+    if (response.status === 301 || response.status === 302) {
       found = code;
       break;
     }
@@ -92,11 +98,13 @@ export async function lookupRamiLevyItems(barcodes: string[], store: number, fet
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
   });
   if (!response.ok) throw new Error(`Rami Levy answered HTTP ${response.status}.`);
-  const data = await response.json() as { data?: Array<{ id: number | string; barcode: number | string }> };
+  const data = await response.json() as { data?: Array<{ id: number | string; barcode: number | string; available_in?: unknown }> };
   const ids = new Map<string, string>();
   for (const item of data.data ?? []) {
     const barcode = String(item.barcode).replace(/^0+/u, '');
-    if (wanted.includes(barcode) && !ids.has(barcode)) ids.set(barcode, String(item.id));
+    if (wanted.includes(barcode) && !ids.has(barcode) && ramiLevyOnlineStock(item.available_in, store) !== 'outOfStock') {
+      ids.set(barcode, String(item.id));
+    }
   }
   return ids;
 }

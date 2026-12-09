@@ -279,7 +279,7 @@ export function CartPanel({ cart, busy, onEdit, onAsk }: {
         if (part.basketLink) {
           return <BasketLinkCheckout key={`${part.storeKey}:${cart.revision}`} storeKey={part.storeKey} revision={cart.revision}
             store={localizedStore(t, part.storeName)} storefront={part.basketLink.storefront}
-            available={part.basketLink.available} disabled={busy} />;
+            available={part.basketLink.available} disabled={busy} lines={orderLines} cartItems={cart.items} onEdit={onEdit} onAsk={onAsk} />;
         }
         return (
           <StoreCheckout key={part.storeKey} storeKey={part.storeKey} storeName={part.storeName} revision={cart.revision} disabled={busy}

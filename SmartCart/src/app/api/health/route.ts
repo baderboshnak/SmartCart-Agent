@@ -1,6 +1,7 @@
 import { countProducts } from '@/lib/db/products.repository';
 import { getDb, pingDatabase } from '@/lib/db/mongodb';
 import { findStores } from '@/lib/db/stores.repository';
+import { productionStoreKeys } from '@/lib/catalog/production-stores';
 import { errorResponse, json } from '@/lib/server/http';
 import { geminiConfigured } from '@/lib/server/services';
 
@@ -12,7 +13,8 @@ export async function GET(): Promise<Response> {
   try {
     const db = await getDb();
     await pingDatabase(db);
-    const [products, stores] = await Promise.all([countProducts(db), findStores(db)]);
+    const keys = productionStoreKeys();
+    const [products, stores] = await Promise.all([countProducts(db, keys ? { storeKey: { $in: keys } } : {}), findStores(db)]);
     return json({
       ok: true,
       database: 'connected',

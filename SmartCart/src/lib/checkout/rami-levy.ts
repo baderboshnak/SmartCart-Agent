@@ -1,5 +1,6 @@
 import type { Page, Response } from 'playwright';
 import { ramiLevySearchUrl } from '@/lib/checkout/links';
+import { ramiLevyOnlineStock } from '@/lib/checkout/stock';
 import { existingProducts, StoreError, type ManagedItems, type StoreTransferOptions, type StoreTransferOutcome, type TransferLine } from '@/lib/checkout/types';
 
 const HOME = 'https://www.rami-levy.co.il/he';
@@ -195,7 +196,7 @@ export async function transferToRamiLevy(
     const nuxt = (window as unknown as { $nuxt: { $store: { state: { cart: { storeId: number | null } } } } }).$nuxt;
     const store = Number(nuxt.$store.state.cart.storeId) || fallbackStore;
     // Only removals: nothing to look up.
-    if (!barcodes.length) return { found: [] as Array<[string, string]>, store };
+    if (!barcodes.length) return { found: [] as Array<[string, { id: string; branches: unknown }]>, store };
     const response = await fetch('/api/catalog', {
       method: 'POST',
       credentials: 'include',
@@ -205,11 +206,11 @@ export async function transferToRamiLevy(
     });
     if (!response.ok) throw new Error(`Rami Levy catalog lookup failed (HTTP ${response.status}).`);
     const data = await response.json();
-    const found = new Map<string, string>();
-    for (const item of (data?.data ?? []) as Array<{ id: number; barcode: number | string; prop?: { by_kilo?: number | boolean | string } }>) {
+    const found = new Map<string, { id: string; branches: unknown }>();
+    for (const item of (data?.data ?? []) as Array<{ id: number; barcode: number | string; available_in?: unknown; prop?: { by_kilo?: number | boolean | string } }>) {
       const barcode = String(item.barcode).replace(/^0+/u, '');
       if (!barcodes.includes(barcode) || Number(item.prop?.by_kilo) > 0 || found.has(barcode)) continue;
-      found.set(barcode, String(item.id));
+      found.set(barcode, { id: String(item.id), branches: item.available_in });
     }
     return { found: [...found], store };
   }, { barcodes: Object.keys(wanted), fallbackStore }));
@@ -222,7 +223,8 @@ export async function transferToRamiLevy(
 
   // Set the requested quantities and take out what an earlier transfer added that the basket no
   // longer has. Everything else the customer keeps in the account cart stays.
-  const ids = new Map(found);
+  const ids = new Map(found.flatMap(([barcode, offer]) =>
+    ramiLevyOnlineStock(offer.branches, store) === 'outOfStock' ? [] : [[barcode, offer.id] as const]));
   const kept = new Set(ids.values());
   const keptCodes = new Set(keep.map(stripZeros));
   const stale = Object.entries(managed)
@@ -236,12 +238,12 @@ export async function transferToRamiLevy(
   stale.push(...existing.remove);
   const quantities = new Map(original);
   for (const id of stale) quantities.delete(id);
-  for (const [barcode, id] of found) quantities.set(id, wanted[barcode]!);
-  const needsWrite = stale.length > 0 || found.some(([barcode, id]) => original.get(id) !== wanted[barcode]);
+  for (const [barcode, id] of ids) quantities.set(id, wanted[barcode]!);
+  const needsWrite = stale.length > 0 || [...ids].some(([barcode, id]) => original.get(id) !== wanted[barcode]);
   const submitted = needsWrite ? await writeAccountCart(page, store, quantities) : new Map<string, number>();
 
   const confirmed = (cart: Map<string, number> | null) =>
-    found.every(([barcode, id]) => cart?.get(id) === wanted[barcode]) && stale.every(id => cart && !cart.has(id));
+    [...ids].every(([barcode, id]) => cart?.get(id) === wanted[barcode]) && stale.every(id => cart && !cart.has(id));
   let saved: Map<string, number> | null = needsWrite ? null : original;
   for (let attempt = 0; needsWrite && attempt < 4; attempt++) {
     if (attempt) await page.waitForTimeout(800);
@@ -254,7 +256,7 @@ export async function transferToRamiLevy(
   // Still remember what could not be removed (the next transfer tries again) and what another order keeps.
   const nextManaged: ManagedItems = Object.fromEntries(Object.entries(managed).filter(([id, entry]) =>
     (stale.includes(id) && !removed.includes(id)) || (!kept.has(id) && keptCodes.has(stripZeros(entry.productCode)))));
-  for (const [barcode, id] of found) {
+  for (const [barcode, id] of ids) {
     const quantity = saved?.get(id) ?? submitted.get(id);
     if (quantity === wanted[barcode]) nextManaged[id] = { quantity, productCode: barcode };
   }

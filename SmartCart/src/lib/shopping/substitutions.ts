@@ -6,9 +6,9 @@ import { containerType, normalizeAmount, normalizeRequestedQuantity } from '@eng
 import { corroborateRequirement, corroborateSizeRequirement, isKnownBrand } from '@engine/smartcart-requirement-evidence.mjs';
 import { tokenize } from '@engine/smartcart-search.mjs';
 import { storeDisplayName, storeKeyOf } from '@/lib/catalog/normalize';
-import { resolveProductLinks } from '@/lib/checkout/links';
 import { isStoreRetailer } from '@/lib/checkout/types';
-import { getCheckoutConfig } from '@/lib/env';
+import { supplierProducts } from '@/lib/catalog/supplier-products';
+import { isActiveStore } from '@/lib/catalog/production-stores';
 import { siteGroup, supplierRanking } from '@/lib/catalog/supplier-search';
 import { findProducts, findProductsByIds } from '@/lib/db/products.repository';
 import { findStores } from '@/lib/db/stores.repository';
@@ -48,21 +48,18 @@ export interface SubstituteList {
 
 // Checking a product on the store's website: Rami Levy answers for many barcodes at once,
 // Shufersal needs one request per product.
-const ONLINE_CHECKS = { rami_levy: 60, shufersal: 16 } as const;
+const ONLINE_CHECKS = { rami_levy: 16, shufersal: 8 } as const;
 
 /** The substitutes the retailer's online store sells, in the same order. */
-async function soldOnline<T extends { id: string; name: string; packageCount: number; current: boolean }>(
-  storeKey: string, substitutes: T[], records: Map<string, CatalogRecord>
+async function soldOnline<T extends { id: string; current: boolean }>(
+  db: Db, storeKey: string, substitutes: T[]
 ): Promise<T[]> {
   const retailer = storeKey.split(':')[0]!;
   if (!isStoreRetailer(retailer)) return substitutes;
-  const pool = substitutes.filter(entry => !entry.current && records.get(entry.id)?.productCode).slice(0, ONLINE_CHECKS[retailer]);
+  const pool = substitutes.filter(entry => !entry.current).slice(0, ONLINE_CHECKS[retailer]);
   if (!pool.length) return [];
-  const links = await resolveProductLinks(retailer,
-    pool.map(entry => ({ productCode: records.get(entry.id)!.productCode, name: entry.name, packageCount: entry.packageCount })),
-    { ramiLevyStore: getCheckoutConfig().ramiLevyDefaultStoreId });
-  if (links.every(link => link.lookupFailed)) throw new ValidationError('The store website did not answer, so SmartCart cannot tell which products it sells online. Try again in a minute.');
-  return pool.filter((_, index) => links[index]!.availableOnline);
+  const offers = await supplierProducts(db, pool.map(entry => entry.id));
+  return pool.filter(entry => offers[entry.id]?.offer?.stock === 'inStock');
 }
 
 const MILK = /(?<!\p{L})(?:חלב|(?:משקה|משקאות)\s+(?:סויה|שיבולת שועל|שקדים|אורז)|milk|حليب|لبن|молок\p{L}*)(?!\p{L})/iu;
@@ -293,7 +290,7 @@ export async function itemSubstitutes(db: Db, cart: Cart, input: { itemId: strin
     a.totalPriceIls - b.totalPriceIls);
 
   const onlineOnly = Boolean(input.onlineOnly);
-  const offered = onlineOnly ? await soldOnline(storeKey, substitutes, byId) : substitutes;
+  const offered = onlineOnly ? await soldOnline(db, storeKey, substitutes) : substitutes;
   return {
     itemId: item.id,
     storeKey,
@@ -318,6 +315,7 @@ export async function substituteChoice(db: Db, cart: Cart, itemId: string, produ
   const item = cart.items.find(entry => entry.id === itemId);
   if (!item) throw new ValidationError('That item is no longer in the cart.');
   const product = (await findProductsByIds(db, [productId])).get(productId);
+  if (product && !isActiveStore(storeKeyOf(product))) throw new ValidationError('That product is outside the current store comparison.');
   if (!product) throw new ValidationError('This product is no longer in the catalog.');
   const stores = await substituteStores(db, cart);
   if (!stores.includes(storeKeyOf(product))) throw new ValidationError('This product is from a store SmartCart does not compare.');

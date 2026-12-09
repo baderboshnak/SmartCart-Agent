@@ -81,6 +81,18 @@ test('WizStore uses the selected retail chain and permits its own storefront onl
   assert.equal(result.url, url);
 });
 
+test('retailer links exclude products reported out of stock', async () => {
+  const lines = [{ productCode: '7290000041445', name: 'Cottage cheese', packageCount: 1 }];
+  const shufersal = await resolveProductLinks('shufersal', lines, {
+    ramiLevyStore: 331, fetch: async () => new Response('<link itemprop="availability" href="https://schema.org/OutOfStock">')
+  });
+  const ramiLevy = await resolveProductLinks('rami_levy', lines, {
+    ramiLevyStore: 331, fetch: async () => Response.json({ data: [{ id: 4, barcode: lines[0]!.productCode, available_in: [332] }] })
+  });
+  assert.equal(shufersal[0]?.availableOnline, false);
+  assert.equal(ramiLevy[0]?.availableOnline, false);
+});
+
 test('a stale calculation cannot be sent', () => {
   const cart = cartWithBasket('shufersal', [{ products: [product('1', 1)] }]);
   cart.itemsVersion = 4;

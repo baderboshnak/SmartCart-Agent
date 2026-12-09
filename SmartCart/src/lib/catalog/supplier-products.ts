@@ -1,6 +1,7 @@
 import type { Db } from 'mongodb';
 import type { CatalogRecord } from '@engine/engine-types.mjs';
 import { ramiLevySearchUrl, shufersalCodeCandidates, shufersalProductUrl, shufersalSearchUrl } from '@/lib/checkout/links';
+import { ramiLevyOnlineStock, shufersalOnlineStock } from '@/lib/checkout/stock';
 import { collections } from '@/lib/db/mongodb';
 import { findProductsByIds } from '@/lib/db/products.repository';
 import { getCheckoutConfig } from '@/lib/env';
@@ -114,20 +115,16 @@ export function parseShufersalOffer(html: string): Pick<NonNullable<SupplierProd
     const tag = html.match(new RegExp(`<(?:meta|span|link)\\b[^>]*\\bitemprop\\s*=\\s*["']${property}["'][^>]*>`, 'iu'))?.[0];
     return tag?.match(new RegExp(`\\b${attribute}\\s*=\\s*["']([^"']+)["']`, 'iu'))?.[1];
   };
-  const availability = tagValue('availability', 'href')?.split('/').at(-1)?.toLowerCase();
   return {
     priceIls: tagValue('priceCurrency', 'content') === 'ILS' ? offerPrice(tagValue('price', 'content')) : null,
-    stock: availability === 'instock' ? 'inStock' : availability === 'outofstock' || availability === 'soldout' ? 'outOfStock' : 'unknown'
+    stock: shufersalOnlineStock(html)
   };
 }
 
 export function parseRamiLevyOffer(item: { price?: { price?: unknown }; available_in?: unknown }, store: number): Pick<NonNullable<SupplierProduct['offer']>, 'priceIls' | 'stock'> {
-  const branches = item.available_in;
-  const known = Array.isArray(branches) && branches.length > 0 && branches.every(branch =>
-    (typeof branch === 'number' || (typeof branch === 'string' && /^\d+$/u.test(branch))) && Number.isInteger(Number(branch)));
   return {
     priceIls: offerPrice(item.price?.price),
-    stock: known ? branches.some(branch => Number(branch) === store) ? 'inStock' : 'outOfStock' : 'unknown'
+    stock: ramiLevyOnlineStock(item.available_in, store)
   };
 }
 

@@ -1,7 +1,7 @@
 import type { Db } from 'mongodb';
 import type { CatalogRecord } from '@engine/engine-types.mjs';
 import { ramiLevySearchUrl, shufersalCodeCandidates, shufersalProductUrl, shufersalSearchUrl } from '@/lib/checkout/links';
-import { ramiLevyOnlineStock, shufersalOnlineStock } from '@/lib/checkout/stock';
+import { ramiLevyOnlineStock, shufersalOnlineStock, shufersalPurchaseLimit } from '@/lib/checkout/stock';
 import { collections } from '@/lib/db/mongodb';
 import { findProductsByIds } from '@/lib/db/products.repository';
 import { getCheckoutConfig } from '@/lib/env';
@@ -30,6 +30,7 @@ export interface SupplierProduct {
     priceIls: number | null;
     stock: 'inStock' | 'outOfStock' | 'unknown';
     checkedAt: string;
+    purchaseLimit?: number;
     bundles?: BundlePromotion[];
   };
 }
@@ -144,7 +145,8 @@ async function fetchShufersal(record: CatalogRecord, signal?: AbortSignal): Prom
     }
     const html = await response.text();
     const { name, imageUrl } = parseShufersalProductPage(html);
-    const offer = { ...parseShufersalOffer(html), checkedAt: new Date().toISOString() };
+    const limit = shufersalPurchaseLimit(html);
+    const offer = { ...parseShufersalOffer(html), checkedAt: new Date().toISOString(), ...(limit !== undefined && { purchaseLimit: limit }) };
     return { name, imageUrl, url: page.href, online: true, offer, expiresAt: Date.now() + FOUND_TTL_MS };
   }
   return { name: null, imageUrl: null, url: shufersalSearchUrl(record.name), online: false, expiresAt: Date.now() + MISSING_TTL_MS };

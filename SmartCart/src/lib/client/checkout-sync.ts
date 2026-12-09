@@ -38,6 +38,7 @@ export function useCheckoutSync(cart: CartView | null, busy: boolean) {
   /** The customer's answer about products already in a store cart, sent with the next sync. */
   const choices = useRef<Record<string, 'keep' | 'replace'>>({});
   const eligible = cart?.status === 'COMPLETE' && Boolean(cart.basket?.parts.length);
+  const hasLinkedCheckout = eligible && cart?.basket?.parts.some(part => isStoreRetailer(part.retailer) && !part.basketLink);
 
   const refresh = useCallback(async () => {
     const request = ++statusRequest.current;
@@ -56,8 +57,8 @@ export function useCheckoutSync(cart: CartView | null, busy: boolean) {
   }, []);
 
   useEffect(() => {
-    if (eligible) void refresh();
-  }, [eligible, refresh]);
+    if (hasLinkedCheckout) void refresh();
+  }, [hasLinkedCheckout, refresh]);
 
   useEffect(() => {
     if (!eligible || !cart?.basket) return;
@@ -82,7 +83,7 @@ export function useCheckoutSync(cart: CartView | null, busy: boolean) {
     const revision = cart.revision;
     const session = generation.current;
     for (const { storeKey, retailer, basketLink } of cart.basket!.parts) {
-      if (basketLink?.reviewList || !isStoreRetailer(retailer) || active.current.has(retailer) || orders[storeKey]?.revision === revision ||
+      if (basketLink || !isStoreRetailer(retailer) || active.current.has(retailer) || orders[storeKey]?.revision === revision ||
           !status.connections.some(connection => connection.retailer === retailer && connection.connected)) continue;
 
       active.current.add(retailer);

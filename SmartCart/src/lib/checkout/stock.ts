@@ -1,9 +1,4 @@
 export type OnlineStock = 'inStock' | 'outOfStock' | 'unknown';
-export type CheckoutStock = OnlineStock | 'quantityUnavailable';
-export interface CheckoutStockOffer {
-  status: CheckoutStock;
-  onlineCode?: string;
-}
 export const CHECKOUT_CONFIRMATION_MS = 60_000;
 
 export function shufersalPurchaseLimit(html: string): number | undefined {

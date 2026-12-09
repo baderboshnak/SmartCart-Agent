@@ -4,13 +4,14 @@ import { AppError, ConflictError, ValidationError } from '@/lib/shared/errors';
 import type { Cart } from '@/lib/shared/types';
 import { shownBaskets } from '@/lib/shopping/optimizer';
 import { wizStoreRetailer } from '@/lib/checkout/wizstore-retailers';
-import type { CheckoutStock, CheckoutStockOffer } from '@/lib/checkout/stock';
-import type { TransferLine } from '@/lib/checkout/types';
+import { shufersalCodeCandidates } from '@/lib/checkout/links';
+import type { SupplierProduct } from '@/lib/catalog/supplier-products';
 
 export interface BasketStockIssue {
   itemId: string;
+  productId: string;
   product: string;
-  status: Exclude<CheckoutStock, 'inStock'>;
+  status: 'outOfStock' | 'quantityUnavailable';
 }
 
 const providerResponse = z.object({
@@ -30,26 +31,35 @@ export interface WizStoreHandoff {
 }
 
 /** Record every issue against the SmartCart item that needs a replacement. */
-export function basketStockIssues(basket: Basket, itemIds: string[], stock: ReadonlyMap<string, CheckoutStockOffer> | null): BasketStockIssue[] {
+export function basketStockIssues(basket: Basket, itemIds: string[], stock: Record<string, SupplierProduct>): BasketStockIssue[] {
+  const quantities = new Map<string, number>();
+  for (const product of basket.items.flatMap(line => line.products)) {
+    const code = product.productCode;
+    if (code && !product.package.isWeighted) quantities.set(code, (quantities.get(code) ?? 0) + product.packageCount);
+  }
   return basket.items.flatMap(line => line.products.flatMap((product): BasketStockIssue[] => {
-    const status = !product.package.isWeighted && product.productCode ? stock?.get(product.productCode)?.status ?? 'unknown' : 'unknown';
-    return status === 'inStock' ? [] : [{ itemId: itemIds[line.itemIndex] ?? '', product: product.productName, status }];
+    const offer = stock[product.productId]?.offer;
+    const issue = { itemId: itemIds[line.itemIndex] ?? '', productId: product.productId, product: product.productName };
+    if (offer?.stock === 'outOfStock') return [{ ...issue, status: 'outOfStock' }];
+    if (offer?.purchaseLimit !== undefined && product.productCode &&
+        (quantities.get(product.productCode) ?? 0) > offer.purchaseLimit) return [{ ...issue, status: 'quantityUnavailable' }];
+    return [];
   }));
 }
 
-/** The retailer's review link must carry exactly the codes and quantities we checked. */
-export function shufersalReviewMatches(link: string, lines: TransferLine[], stock: ReadonlyMap<string, CheckoutStockOffer>): boolean {
-  const target = URL.parse(link);
-  const items = target?.searchParams.get('items')?.split(',') ?? [];
-  if (target?.pathname !== '/online/he/affiliate' || items.length !== lines.length) return false;
-  const expected = new Map(lines.map(line => [stock.get(line.productCode)?.onlineCode, line.packageCount]));
-  if (expected.size !== lines.length || expected.has(undefined)) return false;
+/** Check the review URL against the actual request, including Shufersal's short SKU aliases. */
+function shufersalReviewMatches(target: URL, quantities: Map<string, number>, providerOmittedItems: boolean): boolean {
+  const items = target.searchParams.get('items')?.split(',') ?? [];
+  if (target.pathname !== '/online/he/affiliate' || !items.length || (!providerOmittedItems && items.length !== quantities.size)) return false;
+  const remaining = new Map(quantities);
   for (const item of items) {
     const match = item.match(/^(P_\d+):(\d+):(?:true|false)$/u);
-    if (!match || expected.get(match[1]) !== Number(match[2])) return false;
-    expected.delete(match[1]);
+    if (!match) return false;
+    const candidates = [...remaining].filter(([barcode]) => shufersalCodeCandidates(barcode).includes(match[1]!));
+    if (candidates.length !== 1 || candidates[0]![1] !== Number(match[2])) return false;
+    remaining.delete(candidates[0]![0]);
   }
-  return expected.size === 0;
+  return providerOmittedItems || remaining.size === 0;
 }
 
 export function wizStoreCartLinkKey(): string | undefined {
@@ -58,7 +68,7 @@ export function wizStoreCartLinkKey(): string | undefined {
 
 /** Build a link only for the verified basket shown to this customer. */
 export async function prepareWizStoreHandoff(cart: Cart, expectedRevision: number, storeKey: string,
-  key: string, fetchImpl = fetch): Promise<WizStoreHandoff> {
+  key: string, fetchImpl = fetch, excludedProductIds?: ReadonlySet<string>): Promise<WizStoreHandoff> {
   if (cart.revision !== expectedRevision) throw new ConflictError();
   const basket = shownBaskets(cart).parts.find(part => part.storeKey === storeKey);
   const retailer = basket && wizStoreRetailer(basket.retailer);
@@ -67,6 +77,7 @@ export async function prepareWizStoreHandoff(cart: Cart, expectedRevision: numbe
   const addManually = new Set<string>();
   const quantities = new Map<string, number>();
   for (const product of basket.items.flatMap(item => item.products)) {
+    if (excludedProductIds?.has(product.productId)) continue;
     const code = product.productCode;
     if (product.package.isWeighted || !code || !/^\d{1,18}$/u.test(code) ||
         !Number.isSafeInteger(product.packageCount) || product.packageCount < 1) {
@@ -101,7 +112,10 @@ export async function prepareWizStoreHandoff(cart: Cart, expectedRevision: numbe
       console.warn('[smartcart] WizStore returned an unrecognized storefront', basket.retailer, target?.hostname);
       throw unavailable();
     }
+    if (retailer.reviewList && (replaces_existing_cart || !shufersalReviewMatches(target, quantities, Boolean(add_manually?.length)))) {
+      throw unavailable();
+    }
   }
   for (const item of add_manually ?? []) addManually.add(item);
-  return { url, addManually: [...addManually], replacesExistingCart: replaces_existing_cart ?? false };
+  return { url, addManually: [...addManually], replacesExistingCart: Boolean(url && (retailer.replacesCart || replaces_existing_cart)) };
 }

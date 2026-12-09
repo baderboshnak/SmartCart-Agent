@@ -2,10 +2,12 @@ interface WizStoreRetailer {
   chain: string;
   storefront: string;
   reviewList?: true;
+  replacesCart?: true;
 }
 
 const retailers: Readonly<Record<string, WizStoreRetailer>> = {
   shufersal: { chain: 'שופרסל', storefront: 'www.shufersal.co.il', reviewList: true },
+  rami_levy: { chain: 'רמי לוי', storefront: 'www.rami-levy.co.il', replacesCart: true },
   keshet_teamim: { chain: 'קשת טעמים', storefront: 'www.keshet-teamim.co.il' },
   carrefour: { chain: 'קרפור', storefront: 'www.carrefour.co.il' },
   bitan: { chain: 'ביתן', storefront: 'www.ybitan.co.il' },

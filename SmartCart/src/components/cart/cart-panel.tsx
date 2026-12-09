@@ -278,17 +278,10 @@ export function CartPanel({ cart, busy, onEdit, onAsk }: {
       {checkoutParts.map(part => {
         const orderLines = basket?.lines.filter(line => line.storeKey === part.storeKey) ?? [];
         if (part.basketLink) {
-          return (
-            <div key={`${part.storeKey}:${cart.revision}`} className="space-y-2.5">
-              {part.basketLink.reviewList && <StoreCheckout storeKey={part.storeKey} storeName={part.storeName} revision={cart.revision}
-                disabled={busy} lines={orderLines} cartItems={cart.items} onEdit={onEdit} isSplit={isSplit}
-                manual={false} verifyOnly />}
-              <BasketLinkCheckout storeKey={part.storeKey} revision={cart.revision}
-                store={localizedStore(t, part.storeName)} storefront={part.basketLink.storefront}
-                available={part.basketLink.available} reviewList={part.basketLink.reviewList}
-                disabled={busy} lines={orderLines} cartItems={cart.items} onEdit={onEdit} onAsk={onAsk} />
-            </div>
-          );
+          return <BasketLinkCheckout key={`${part.storeKey}:${cart.revision}`} storeKey={part.storeKey} revision={cart.revision}
+            store={localizedStore(t, part.storeName)} storefront={part.basketLink.storefront}
+            available={part.basketLink.available} reviewList={part.basketLink.reviewList}
+            disabled={busy} lines={orderLines} cartItems={cart.items} onEdit={onEdit} onAsk={onAsk} />;
         }
         return (
           <StoreCheckout key={part.storeKey} storeKey={part.storeKey} storeName={part.storeName} revision={cart.revision} disabled={busy}

@@ -16,7 +16,7 @@ import { cn } from '@/lib/utils';
 
 type Working = null | 'login' | 'code' | 'verify' | 'unlink';
 
-export function StoreCheckout({ storeKey, storeName, revision, disabled, isSplit, lines, cartItems, onEdit, onAsk, manual, onToggleManual, verifyOnly = false }: {
+export function StoreCheckout({ storeKey, storeName, revision, disabled, isSplit, lines, cartItems, onEdit, onAsk, manual, onToggleManual }: {
   storeKey: string;
   storeName: string;
   revision: number;
@@ -28,7 +28,6 @@ export function StoreCheckout({ storeKey, storeName, revision, disabled, isSplit
   isSplit: boolean;
   manual: boolean;
   onToggleManual?: () => void;
-  verifyOnly?: boolean;
 }) {
   const t = useMessages();
   const retailer = storeKey.split(':')[0]!;
@@ -41,7 +40,7 @@ export function StoreCheckout({ storeKey, storeName, revision, disabled, isSplit
   const [codeSent, setCodeSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const entry = checkout.orders[storeKey];
-  const current = !verifyOnly && entry?.revision === revision ? entry : null;
+  const current = entry?.revision === revision ? entry : null;
   const transfer = current?.state === 'saved' ? current.transfer : null;
   const confirmed = useCheckoutConfirmation(transfer?.validUntil);
 
@@ -57,7 +56,7 @@ export function StoreCheckout({ storeKey, storeName, revision, disabled, isSplit
   const links = linkEntry?.revision === revision ? linkEntry.links : [];
   const notAdded = transfer?.lines.filter(line => line.status !== 'ADDED') ?? [];
   const notOnlineCodes = new Set([
-    ...(!linked && !verifyOnly ? links.filter(link => !link.availableOnline && !link.lookupFailed).map(link => checkoutBarcode(link.productCode)) : []),
+    ...(!linked ? links.filter(link => !link.availableOnline && !link.lookupFailed).map(link => checkoutBarcode(link.productCode)) : []),
     ...notAdded.filter(line => line.status === 'NOT_FOUND_ONLINE').map(line => checkoutBarcode(line.productCode))
   ].filter(Boolean));
   const notOnline = lines
@@ -119,7 +118,7 @@ export function StoreCheckout({ storeKey, storeName, revision, disabled, isSplit
         </div>
       )}
 
-      {!verifyOnly && (current?.state === 'choice' ? (
+      {current?.state === 'choice' ? (
         <div className="space-y-2.5 rounded-xl border border-gold/50 bg-gold-soft/60 p-3 text-xs">
           <p role="alert" className="flex items-start gap-1.5 font-semibold text-gold-foreground">
             <AlertCircle className="mt-0.5 size-3.5 shrink-0" />{fill(t.existingCartQuestion, { store, count: current.count })}
@@ -143,7 +142,7 @@ export function StoreCheckout({ storeKey, storeName, revision, disabled, isSplit
             }
           }}><ExternalLink />{cartLinkLabel}</RetailerCartLink>
         </Button>
-      ) : null)}
+      ) : null}
 
       {statusError && (
         <div role="alert" className="space-y-1 text-xs text-destructive">
@@ -242,7 +241,7 @@ export function StoreCheckout({ storeKey, storeName, revision, disabled, isSplit
         </details>
       )}
 
-      {!verifyOnly && !statusLoading && (
+      {!statusLoading && (
         <div className={cn('flex flex-wrap items-center gap-1.5', !canSignIn && 'w-full')}>
           <Button type="button" size={canSignIn ? 'sm' : 'default'} variant={canSignIn ? 'ghost' : isSplit ? 'outline' : 'default'}
             className={cn('whitespace-normal', !canSignIn && 'min-h-11 w-full', manual && 'ring-2 ring-primary/35')}

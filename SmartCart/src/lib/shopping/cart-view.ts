@@ -291,10 +291,8 @@ export function toCartView(cart: Cart): CartView {
       parts: shown.parts.map(part => {
         const retailer = wizStoreRetailer(part.retailer);
         const configured = Boolean(wizStoreCartLinkKey());
-        const available = configured && (retailer?.reviewList === true || hasConfirmedBasketStock(part, calculation));
-        const handoff = retailer && (!retailer.reviewList || configured)
-          ? { available, storefront: `https://${retailer.storefront}/`, reviewList: retailer.reviewList }
-          : undefined;
+        const available = configured && Boolean(retailer &&
+          (retailer.reviewList || retailer.replacesCart || hasConfirmedBasketStock(part, calculation)));
         return {
           storeKey: part.storeKey,
           storeName: storeNameOf(part.storeKey),
@@ -302,7 +300,7 @@ export function toCartView(cart: Cart): CartView {
           totalPriceIls: part.totalPriceIls,
           itemCount: part.items.length,
           ramiLevyBasketUrl: null,
-          ...(handoff && { basketLink: handoff }),
+          ...(retailer && { basketLink: { available, storefront: `https://${retailer.storefront}/`, reviewList: retailer.reviewList } }),
           ...(part.retailer === 'keshet_teamim' && { canLoadKeshetBasket: available })
         };
       }),

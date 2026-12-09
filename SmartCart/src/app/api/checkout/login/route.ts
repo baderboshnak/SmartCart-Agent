@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { after } from 'next/server';
-import { disconnectStore, loginToStore, requireCheckout } from '@/lib/checkout/service';
+import { disconnectStore, loginToStore } from '@/lib/checkout/service';
 import { STORE_RETAILERS } from '@/lib/checkout/types';
 import { getDb } from '@/lib/db/mongodb';
 import { assertSameOrigin, errorResponse, json, readJson } from '@/lib/server/http';
@@ -26,7 +26,6 @@ export async function POST(request: Request): Promise<Response> {
     assertSameOrigin(request);
     const db = await getDb();
     const session = await requireSession(db, request);
-    requireCheckout();
     const input = LoginSchema.parse(await readJson(request));
     return json(await loginToStore(db, session.checkoutOwnerId ?? session._id, input, { defer: work => after(() => work), signal: request.signal }));
   } catch (error) {

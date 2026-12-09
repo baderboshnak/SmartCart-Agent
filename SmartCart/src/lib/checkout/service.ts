@@ -4,12 +4,13 @@ import type { Page } from 'playwright';
 import { captureState, finishPendingLogin, hasPendingLogin, holdPendingLogin, withStoreContext, type StoreState } from '@/lib/checkout/browser';
 import { decryptJson, encryptJson, parseSessionKey } from '@/lib/checkout/crypto';
 import { ramiLevySearchUrl, resolveProductLinks, shufersalSearchUrl } from '@/lib/checkout/links';
-import { checkRamiLevyStock, completeRamiLevyLogin, startRamiLevyLogin, transferToRamiLevy } from '@/lib/checkout/rami-levy';
-import { loginShufersal, requireShufersalAccount, transferToShufersal } from '@/lib/checkout/shufersal';
-import { CHECKOUT_CONFIRMATION_MS, type CheckoutStockOffer } from '@/lib/checkout/stock';
+import { completeRamiLevyLogin, startRamiLevyLogin, transferToRamiLevy } from '@/lib/checkout/rami-levy';
+import { loginShufersal, transferToShufersal } from '@/lib/checkout/shufersal';
+import { CHECKOUT_CONFIRMATION_MS } from '@/lib/checkout/stock';
+import { wizStoreRetailer } from '@/lib/checkout/wizstore-retailers';
 import { cancelStoreSmsChallenge, serveSmsChallenge, submitStoreSmsCode } from '@/lib/checkout/sms-challenge';
 import {
-  checkoutBarcode, isStoreRetailer, STORE_CART_URLS, STORE_RETAILERS, StoreError,
+  isStoreRetailer, STORE_CART_URLS, STORE_RETAILERS, StoreError,
   type CheckoutStatus, type ExistingCartChoice, type LoginResult, type ManagedItems, type ProductLink, type StoreRetailer, type StoreTransferOutcome, type TransferLine, type TransferLineResult, type TransferResult
 } from '@/lib/checkout/types';
 import { deleteStoreSession, getStoreSession, listStoreSessions, refreshStoreSession, saveStoreSession, storeSessionId } from '@/lib/db/store-sessions.repository';
@@ -35,6 +36,18 @@ function checkoutKey(): Buffer | null {
 /** True when this server can fill store carts (a hidden browser and an encryption key). */
 export function checkoutEnabled(): boolean {
   return checkoutKey() !== null;
+}
+
+function usesWizStoreCheckout(retailer: StoreRetailer): boolean {
+  const handoff = wizStoreRetailer(retailer);
+  return Boolean(handoff?.reviewList || handoff?.replacesCart);
+}
+
+function requireLinkedCheckout(retailer: StoreRetailer): Buffer {
+  if (usesWizStoreCheckout(retailer)) {
+    throw new AppError('Open the basket through WizStore.', { status: 409, code: 'USE_WIZSTORE_CHECKOUT' });
+  }
+  return requireCheckout();
 }
 
 export function requireCheckout(): Buffer {
@@ -94,7 +107,7 @@ async function loadState(db: Db, key: Buffer, sessionId: string, retailer: Store
 export async function getCheckoutStatus(db: Db, sessionId: string): Promise<CheckoutStatus> {
   const saved = await listStoreSessions(db, sessionId);
   return {
-    enabled: checkoutEnabled(),
+    enabled: checkoutEnabled() && STORE_RETAILERS.some(retailer => !usesWizStoreCheckout(retailer)),
     connections: STORE_RETAILERS.map(retailer => {
       const session = saved.find(entry => entry.retailer === retailer);
       return {
@@ -115,8 +128,8 @@ export type LoginInput =
 /** Log in to the customer's own store account on the server. Only the resulting session is kept, encrypted. */
 export async function loginToStore(db: Db, sessionId: string, input: LoginInput,
   options: { defer?: (work: Promise<unknown>) => void; signal?: AbortSignal } = {}): Promise<LoginResult> {
-  const key = requireCheckout();
   const { retailer } = input;
+  const key = requireLinkedCheckout(retailer);
   const storeKey = storeSessionId(sessionId, retailer);
 
   if (input.retailer === 'shufersal') {
@@ -233,35 +246,6 @@ async function connectedShufersalProducts(page: Page, lines: TransferLine[]): Pr
   });
 }
 
-/** Check live offers in the customer's retail session without changing the supplier cart. */
-export async function checkConnectedStock(db: Db, ownerId: string, retailer: StoreRetailer, lines: TransferLine[]): Promise<Map<string, CheckoutStockOffer>> {
-  const key = checkoutKey();
-  const saved = key && await loadState(db, key, ownerId, retailer);
-  if (!saved) throw new StoreError(`Link your ${RETAILER_NAMES[retailer]} account first.`, 'STORE_NOT_LOGGED_IN');
-  if (!lines.length) return new Map();
-  try {
-    const { result } = await guard(retailer, 'stock check', () => withStoreContext<Map<string, CheckoutStockOffer>>(storeSessionId(ownerId, retailer), saved.state, async page => {
-      if (retailer === 'shufersal') {
-        await requireShufersalAccount(page);
-        const products = await connectedShufersalProducts(page, lines);
-        return new Map(products.flatMap(line => line.productCode ? [[line.productCode, {
-          status: line.stock === 'inStock' && line.purchaseLimit !== undefined && line.packageCount > line.purchaseLimit
-            ? 'quantityUnavailable' : line.stock ?? 'unknown',
-          ...(line.onlineCode ? { onlineCode: line.onlineCode } : {})
-        }] as const] : []));
-      }
-      const { stock } = await checkRamiLevyStock(page, [...new Set(lines.map(line => checkoutBarcode(line.productCode)))], getCheckoutConfig().ramiLevyDefaultStoreId);
-      return new Map(lines.map(line => [line.productCode, { status: stock.get(checkoutBarcode(line.productCode)) ?? 'unknown' }]));
-    }, 20_000));
-    return result;
-  } catch (error) {
-    if (error instanceof StoreError && error.code === 'STORE_NOT_LOGGED_IN') {
-      await deleteStoreSession(db, ownerId, retailer, saved.encryptedState);
-    }
-    throw error;
-  }
-}
-
 /**
  * Fill the customer's store cart with one order of the basket. When the store cart already holds
  * other products, nothing is written until the customer says whether to keep them (`existing`).
@@ -269,8 +253,8 @@ export async function checkConnectedStock(db: Db, ownerId: string, retailer: Sto
 export async function transferBasket(
   db: Db, sessionId: string, cart: Cart, partKey?: string | null, checkoutOwnerId = sessionId, existing?: ExistingCartChoice
 ): Promise<TransferResult> {
-  const key = requireCheckout();
   const { retailer, storeKey, lines, uncoded } = basketTransferLines(cart, partKey);
+  const key = requireLinkedCheckout(retailer);
   const notImportable = uncoded.map(({ productCode, name, packageCount, url, weighedGrams }): TransferLineResult => ({
     productCode, name, packageCount, url, status: 'FAILED',
     detail: weighedGrams ? `Sold by weight: add about ${weighedGrams} g on the store's website.` : 'No supplier code is available. Search the store by product name.'

@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { test } from 'node:test';
+import type { Db } from 'mongodb';
 import type { Page } from 'playwright';
 import { decryptJson, encryptJson, parseSessionKey } from '@/lib/checkout/crypto';
-import { basketStockIssues, prepareWizStoreHandoff, shufersalReviewMatches } from '@/lib/checkout/wizstore-handoff';
+import { basketStockIssues, prepareWizStoreHandoff } from '@/lib/checkout/wizstore-handoff';
+import type { SupplierProduct } from '@/lib/catalog/supplier-products';
 import { ramiLevyBasketUrl, resolveProductLinks, shufersalCodeCandidates } from '@/lib/checkout/links';
-import { basketTransferLines } from '@/lib/checkout/service';
+import { basketTransferLines, loginToStore, transferBasket } from '@/lib/checkout/service';
 import { transferToShufersal } from '@/lib/checkout/shufersal';
 import { transferToRamiLevy } from '@/lib/checkout/rami-levy';
 import type { ProductLink } from '@/lib/checkout/types';
@@ -85,36 +87,65 @@ test('WizStore uses the selected retail chain and permits its own storefront onl
   assert.equal(result.url, url);
 });
 
-test('checkout reports missing, unchecked and quantity-limited products against their original cart lines', () => {
+test('WizStore checkout identifies stock omissions without treating unchecked products as out of stock', () => {
   const milk = { ...product('7290004131074', 2), productId: 'milk', package: { isWeighted: false } };
   const bread = { ...product('7290000041445', 1), productId: 'bread', package: { isWeighted: false } };
   const eggs = { ...product('7290000066134', 1), productId: 'eggs', package: { isWeighted: false } };
   const basket = { items: [{ itemIndex: 0, products: [milk, bread] }, { itemIndex: 1, products: [eggs] }] } as unknown as Basket;
-  assert.deepEqual(basketStockIssues(basket, ['breakfast', 'eggs'], new Map([
-    [milk.productCode!, { status: 'quantityUnavailable' }], [bread.productCode!, { status: 'outOfStock' }]
-  ])), [
-    { itemId: 'breakfast', product: milk.productName, status: 'quantityUnavailable' },
-    { itemId: 'breakfast', product: bread.productName, status: 'outOfStock' },
-    { itemId: 'eggs', product: eggs.productName, status: 'unknown' }
+  const stock = (status: 'inStock' | 'outOfStock', purchaseLimit?: number): SupplierProduct => ({
+    name: null, imageUrl: null, url: null, online: true,
+    offer: { stock: status, purchaseLimit, priceIls: null, checkedAt: new Date().toISOString() }
+  });
+  assert.deepEqual(basketStockIssues(basket, ['breakfast', 'eggs'], { milk: stock('inStock', 1), bread: stock('outOfStock') }), [
+    { itemId: 'breakfast', productId: 'milk', product: milk.productName, status: 'quantityUnavailable' },
+    { itemId: 'breakfast', productId: 'bread', product: bread.productName, status: 'outOfStock' }
   ]);
-  assert.deepEqual(basketStockIssues(basket, ['breakfast', 'eggs'], new Map([
-    [milk.productCode!, { status: 'inStock' }], [bread.productCode!, { status: 'inStock' }], [eggs.productCode!, { status: 'inStock' }]
-  ])), []);
+  assert.deepEqual(basketStockIssues(basket, ['breakfast', 'eggs'], {}), []);
 });
 
-test('checkout rejects a Shufersal list that drops or changes a checked product or quantity', () => {
-  const lines = [
-    { productCode: '7290000066318', name: 'Bamba', packageCount: 2 },
-    { productCode: '7290110115845', name: 'Coca Cola', packageCount: 1 }
+test('Shufersal accepts WizStore SKU aliases and rejects a silently changed quantity', async () => {
+  const products = [
+    { ...product('7290000066318', 2), package: { isWeighted: false } },
+    { ...product('7290110115845', 1), package: { isWeighted: false } }
   ];
-  const stock = new Map(lines.map((line, index) => [line.productCode, {
-    status: 'inStock' as const, onlineCode: index ? 'P_7290110115845' : 'P_66318'
-  }]));
+  const cart = cartWithBasket('shufersal', [{ products }]);
+  const store = 'shufersal:1:001:039';
   const base = 'https://www.shufersal.co.il/online/he/affiliate?items=';
-  assert.equal(shufersalReviewMatches(base + 'P_7290110115845:1:true,P_66318:2:true', lines, stock), true);
-  assert.equal(shufersalReviewMatches(base + 'P_66318:2:true', lines, stock), false);
-  assert.equal(shufersalReviewMatches(base + 'P_66318:1:true,P_7290110115845:1:true', lines, stock), false);
-  assert.equal(shufersalReviewMatches(base + 'P_66318:2:true,P_66318:2:true', lines, stock), false);
+  const response = (items: string, add_manually: string[] = []) => async () => Response.json({ data: { url: base + items, add_manually } });
+  assert.ok((await prepareWizStoreHandoff(cart, cart.revision, store, 'fixture-key',
+    response('P_7290110115845:1:true,P_66318:2:true'))).url);
+  await assert.rejects(prepareWizStoreHandoff(cart, cart.revision, store, 'fixture-key', response('P_66318:2:true')), /Could not prepare/u);
+  await assert.rejects(prepareWizStoreHandoff(cart, cart.revision, store, 'fixture-key',
+    response('P_66318:1:true,P_7290110115845:1:true')), /Could not prepare/u);
+  const partial = await prepareWizStoreHandoff(cart, cart.revision, store, 'fixture-key',
+    response('P_66318:2:true', ['Coca-Cola']));
+  assert.deepEqual(partial.addManually, ['Coca-Cola']);
+});
+
+test('Rami Levy sends remaining exact quantities to WizStore and flags cart replacement', async () => {
+  const milk = { ...product('7290004131074', 2), productId: 'milk', package: { isWeighted: false } };
+  const bread = { ...product('7290000041445', 1), productId: 'bread', package: { isWeighted: false } };
+  const cart = cartWithBasket('rami_levy', [{ products: [milk, bread, milk] }]);
+  const store = 'rami_levy:1:001:039';
+  const url = 'https://www.rami-levy.co.il/he/basket?items=7290004131074,4';
+  const handoff = await prepareWizStoreHandoff(cart, cart.revision, store, 'fixture-key', async input => {
+    const request = new URL(String(input));
+    assert.equal(request.searchParams.get('chain'), 'רמי לוי');
+    assert.equal(request.searchParams.get('items'), '4 7290004131074');
+    return Response.json({ data: { url } });
+  }, new Set(['bread']));
+  assert.deepEqual(handoff, { url, addManually: [], replacesExistingCart: true });
+});
+
+test('the legacy store login and cart transfer paths cannot run for WizStore retailers', async () => {
+  const db = {} as Db;
+  for (const retailer of ['shufersal', 'rami_levy'] as const) {
+    const merchant = retailer === 'shufersal' ? { retailer, username: 'fixture@example.org', password: 'fixture' }
+      : { retailer, username: 'fixture@example.org' };
+    const cart = cartWithBasket(retailer, [{ products: [product('7290004131074', 2)] }]);
+    await assert.rejects(loginToStore(db, 'test-session', merchant), { code: 'USE_WIZSTORE_CHECKOUT' });
+    await assert.rejects(transferBasket(db, 'test-session', cart), { code: 'USE_WIZSTORE_CHECKOUT' });
+  }
 });
 
 test('retailer links exclude products reported out of stock', async () => {

@@ -1,4 +1,5 @@
 import type { Basket, SplitBasket } from '@engine/smartcart-basket-optimizer.mjs';
+import { normalizeAmount } from '@engine/smartcart-package.mjs';
 import { retailerLabel, storeDisplayName } from '@/lib/catalog/normalize';
 import { wizStoreCartLinkKey } from '@/lib/checkout/wizstore-handoff';
 import { retailerCartUrl, wizStoreRetailer } from '@/lib/checkout/wizstore-retailers';
@@ -26,6 +27,8 @@ export interface CartLineView {
     name: string;
     packageCount: number;
     isWeighted?: boolean;
+    /** Number of individual items inside a counted sale package. */
+    unitsPerPackage?: number;
     packageLabel: string;
     /** Weighed produce: what the listed unit price is for, for example "1 kg". */
     priceReferenceLabel?: string;
@@ -153,18 +156,22 @@ function lineView(basket: Basket, itemIds: string[]): CartLineView[] {
     totalPriceIls: line.totalPriceIls,
     preferencesSatisfied: line.preferencesSatisfied,
     preferencesMissed: line.preferencesMissed,
-    products: line.products.map(product => ({
-      productId: product.productId,
-      name: product.productName,
-      packageCount: product.packageCount,
-      isWeighted: product.package.isWeighted,
-      packageLabel: `${product.package.quantity} ${product.package.unit}`,
-      ...(product.priceReference ? { priceReferenceLabel: `${product.priceReference.quantity} ${product.priceReference.unit}` } : {}),
-      unitPriceIls: product.listedUnitPriceIls,
-      linePriceIls: product.linePriceIls,
-      preferencesMet: product.preferencesMet,
-      requirementChecks: product.requirementChecks.map(check => ({ requirement: check.requirement, result: check.result, evidence: check.evidence }))
-    }))
+    products: line.products.map(product => {
+      const size = normalizeAmount(product.package.quantity, product.package.unit);
+      return {
+        productId: product.productId,
+        name: product.productName,
+        packageCount: product.packageCount,
+        isWeighted: product.package.isWeighted,
+        ...(!product.package.isWeighted && size?.family === 'count' ? { unitsPerPackage: size.amountBase } : {}),
+        packageLabel: `${product.package.quantity} ${product.package.unit}`,
+        ...(product.priceReference ? { priceReferenceLabel: `${product.priceReference.quantity} ${product.priceReference.unit}` } : {}),
+        unitPriceIls: product.listedUnitPriceIls,
+        linePriceIls: product.linePriceIls,
+        preferencesMet: product.preferencesMet,
+        requirementChecks: product.requirementChecks.map(check => ({ requirement: check.requirement, result: check.result, evidence: check.evidence }))
+      };
+    })
   }));
 }
 

@@ -30,14 +30,23 @@ function findCheckoutProduct<T extends { productCode: string | null; name: strin
     entries.find(entry => !entry.productCode && entry.name === product.name);
 }
 
-function QuantityEditor({ item, onSave, onCancel, busy }: { item: Item; onSave: (amount: number, unit: QuantityUnit) => void; onCancel: () => void; busy: boolean }) {
+function QuantityEditor({ item, countedPackCount, onSave, onCancel, busy }: {
+  item: Item;
+  countedPackCount?: number;
+  onSave: (amount: number, unit: QuantityUnit) => void;
+  onCancel: () => void;
+  busy: boolean;
+}) {
   const t = useMessages();
-  const [amount, setAmount] = useState(String(item.quantity.amount || 1));
+  const editingRetailCount = countedPackCount !== undefined && item.origin.type === 'DIRECT' &&
+    (item.quantity.unit === 'units' || item.quantity.unit === 'unspecified');
+  const [amount, setAmount] = useState(String(editingRetailCount ? countedPackCount : item.quantity.amount || 1));
   const [unit, setUnit] = useState<QuantityUnit>(() =>
-    QUANTITY_UNITS.find(option => option !== 'unspecified' && option === item.quantity.unit) ?? 'pack'
+    editingRetailCount ? 'pack' : QUANTITY_UNITS.find(option => option !== 'unspecified' && option === item.quantity.unit) ?? 'pack'
   );
   const numeric = Number(amount);
-  const valid = unit === 'unspecified' || (Number.isFinite(numeric) && numeric > 0);
+  const valid = unit === 'unspecified' ||
+    (Number.isFinite(numeric) && numeric > 0 && (unit !== 'pack' || Number.isSafeInteger(numeric)));
   return (
     <form
       className="mt-3 flex flex-wrap items-center gap-2 rounded-xl bg-surface p-2.5"
@@ -51,7 +60,7 @@ function QuantityEditor({ item, onSave, onCancel, busy }: { item: Item; onSave: 
         type="number"
         inputMode="decimal"
         min="0"
-        step="any"
+        step={unit === 'pack' ? 1 : 'any'}
         value={unit === 'unspecified' ? '' : amount}
         disabled={unit === 'unspecified'}
         onChange={event => setAmount(event.target.value)}
@@ -66,7 +75,8 @@ function QuantityEditor({ item, onSave, onCancel, busy }: { item: Item; onSave: 
       >
         {QUANTITY_UNITS.map(option => (
           <option key={option} value={option}>
-            {option === 'unspecified' ? t.onePackage : t.units[option]}
+            {option === 'pack' ? t.storePackages : option === 'units' && countedPackCount !== undefined ? t.individualItems :
+              option === 'unspecified' ? t.onePackage : t.units[option]}
           </option>
         ))}
       </select>
@@ -132,6 +142,15 @@ export function CartItemRow({ item, line, basketComplete, isSplit, manual, missi
 }) {
   const t = useMessages();
   const [editing, setEditing] = useState(false);
+  const orderedProducts = line?.products ?? [];
+  const fixedPackages = orderedProducts.length > 0 && orderedProducts.every(product => !product.isWeighted && product.packageCount > 0);
+  const countedPackCount = fixedPackages && orderedProducts.every(product => (product.unitsPerPackage ?? 0) > 1)
+    ? orderedProducts.reduce((sum, product) => sum + product.packageCount, 0) : undefined;
+  const storeOrder = fixedPackages ? orderedProducts.map(product =>
+    `${product.packageCount} × ${localizedQuantity(t, friendlyAmount(product.packageLabel))}`).join(' + ') : null;
+  const quantityLabel = item.quantity.unit === 'pack'
+    ? item.quantityLabel.replace(/\bpack$/u, item.quantity.amount === 1 && item.quantity.maxAmount === undefined ? 'package' : 'packages')
+    : item.quantityLabel;
   const checkout = useContext(CheckoutSyncContext);
   const linkEntry = line ? checkout?.productLinks[line.storeKey] : undefined;
   const links = linkEntry?.revision === revision ? linkEntry.links : [];
@@ -231,9 +250,10 @@ export function CartItemRow({ item, line, basketComplete, isSplit, manual, missi
           <span className="min-w-0 flex-1">
             <bdi className="block text-sm font-semibold"><MixedText text={item.product} /></bdi>
             <span className="block text-xs text-muted-foreground">
-              {localizedQuantity(t, item.quantityLabel)}
+              {localizedQuantity(t, quantityLabel)}
               {isSplit && line && <> · {localizedStore(t, line.storeName)}</>}
             </span>
+            {storeOrder && <span className="block text-xs font-medium">{fill(t.storePackageSummary, { quantity: storeOrder })}</span>}
             {missingReason && <span role="status" className="block text-xs text-gold-foreground">{missingReason}</span>}
             {!missingReason && !manual && attention && <span className="block text-xs text-gold-foreground group-open:hidden">{attention}</span>}
           </span>
@@ -298,7 +318,7 @@ export function CartItemRow({ item, line, basketComplete, isSplit, manual, missi
       {manual && productDetails && <div className="px-3 pb-3 sm:px-4">{productDetails}</div>}
       {editing && (
         <div className="px-3 sm:px-4">
-          <QuantityEditor item={item} busy={busy} onCancel={() => setEditing(false)}
+          <QuantityEditor item={item} countedPackCount={countedPackCount} busy={busy} onCancel={() => setEditing(false)}
             onSave={async (amount, unit) => {
               if (await onEdit({ op: 'set_quantity', itemId: item.id, quantity: { amount, unit } })) setEditing(false);
             }} />

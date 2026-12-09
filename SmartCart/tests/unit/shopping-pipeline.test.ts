@@ -206,6 +206,20 @@ describe('quantities, packages and prices', () => {
     assert.equal(shufersal.totalPriceIls, 68.69);
   });
 
+  test('two Shufersal egg packages buy two cartons while two individual eggs need one carton', async () => {
+    const egg = referenceItems()[1]!;
+    for (const [unit, packageCount] of [['pack', 2], ['units', 1]] as const) {
+      const { result, verification } = await calculate([{ ...egg, quantity: { amount: 2, unit } }]);
+      assert.equal(verification.passed, true, verification.failures.join('\n'));
+      const basket = result.storeComparisons.find(store => store.storeKey === STORES.shufersal)!.cheapest;
+      const carton = basket.items[0]!.products[0]!;
+      assert.equal(carton.productCode, '7290001201572');
+      assert.equal(carton.packageCount, packageCount);
+      assert.equal(carton.package.quantity, 12);
+      assert.equal(Math.round(carton.linePriceIls * 100), 1581 * packageCount);
+    }
+  });
+
   test('19. no complete basket when an item exists in no store', async () => {
     const cereal = cartItem({ product: 'lunar pebble cereal', searchTerms: ['דגני ירח'], quantity: { amount: 0, unit: 'unspecified' } });
     const { result, verification } = await calculate([referenceItems()[1]!, cereal]);

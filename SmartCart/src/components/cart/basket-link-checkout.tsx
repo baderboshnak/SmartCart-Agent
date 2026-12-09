@@ -58,7 +58,7 @@ export function BasketLinkCheckout({ storeKey, store, revision, storefront, avai
       <p className="text-xs text-muted-foreground">
         {available ? isRamiLevy ? t.ramiLevySetupHelp : reviewList ? t.basketLinkReviewHelp : t.basketLinkBranchPrices : t.checkoutStockUnconfirmed}
       </p>
-      {available && isRamiLevy && (
+      {available && isRamiLevy && !canRecoverRamiCart && (
         <Button asChild size="sm" variant="outline">
           <RetailerCartLink href={STORE_CART_URLS.rami_levy}><Truck />{t.ramiLevySetupDelivery}</RetailerCartLink>
         </Button>
@@ -101,6 +101,14 @@ export function BasketLinkCheckout({ storeKey, store, revision, storefront, avai
               isRamiLevy ? t.ramiLevyImportBasket : reviewList ? t.basketLinkOpenList : t.checkoutOpenCart, { store })}
           </RetailerCartLink>
         </Button>
+      )}
+      {canRecoverRamiCart && (
+        <div className="space-y-1.5">
+          <Button asChild size="sm" variant="outline">
+            <RetailerCartLink href={STORE_CART_URLS.rami_levy}><ExternalLink />{t.ramiLevyEditCart}</RetailerCartLink>
+          </Button>
+          <p className="text-xs text-muted-foreground">{t.ramiLevyEditCartHelp}</p>
+        </div>
       )}
       {showUrl && (
         <p className="text-xs text-muted-foreground">

@@ -6,7 +6,8 @@ const PRODUCTION_STORES: readonly string[] = [
 ];
 
 export function productionStoreKeys(): readonly string[] | undefined {
-  return process.env.VERCEL_ENV === 'production' ? PRODUCTION_STORES : undefined;
+  const environment = process.env.VERCEL_ENV ?? process.env.NODE_ENV;
+  return environment === 'production' ? PRODUCTION_STORES : undefined;
 }
 
 export function isActiveStore(storeKey: string): boolean {

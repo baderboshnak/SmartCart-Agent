@@ -310,6 +310,10 @@ export const he = {
     "fresh_market": "פרשמרקט"
   },
   "basketLinkLoad": "טעינת סל ב־{store}",
+  "ramiLevySetupDelivery": "פתיחת החנות של רמי לוי",
+  "ramiLevySetupHelp": "באתר רמי לוי לחצו על סמל המשאית ובחרו עיר, רחוב ומועד למשלוח. אחר כך חזרו לכאן באותו דפדפן כדי לייבא את הסל.",
+  "ramiLevyImportBasket": "ייבוא הסל ל־{store}",
+  "ramiLevyEmptyCartHelp": "אחרי הייבוא רמי לוי עשויה לפתוח את מרכז המידע. בדקו שם את סכום העגלה. אם הוא נשאר 0 ₪ אחרי הגדרת המשלוח, בחרו תחליף ונסו שוב.",
   "basketLinkPrepareList": "הכנת רשימה ל־{store}",
   "basketLinkOpenList": "פתיחת הרשימה ב־{store}",
   "basketLinkReviewHelp": "את הזמינות למשלוח ואת ההוספה לסל מאשרים באתר הרשת.",

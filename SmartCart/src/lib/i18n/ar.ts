@@ -310,6 +310,10 @@ export const ar = {
     "fresh_market": "فريش ماركت"
   },
   "basketLinkLoad": "تحميل السلة في {store}",
+  "ramiLevySetupDelivery": "فتح متجر رامي ليفي",
+  "ramiLevySetupHelp": "اضغط على رمز شاحنة التوصيل في موقع رامي ليفي واختر المدينة والشارع وموعد التوصيل، ثم عد إلى هنا في المتصفح نفسه لاستيراد السلة.",
+  "ramiLevyImportBasket": "استيراد السلة إلى {store}",
+  "ramiLevyEmptyCartHelp": "قد يفتح رامي ليفي صفحة المعلومات بعد الاستيراد. تحقّق من إجمالي السلة هناك. إذا بقي صفرًا بعد إعداد التوصيل، اختر بديلًا وحاول مجددًا.",
   "basketLinkPrepareList": "إعداد قائمة لـ{store}",
   "basketLinkOpenList": "فتح القائمة في {store}",
   "basketLinkReviewHelp": "تحقّق من توفر المنتجات للتوصيل وأكّد إضافتها إلى السلة على موقع المتجر.",

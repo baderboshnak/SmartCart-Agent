@@ -6,6 +6,7 @@ import { wizStoreRetailer } from '@/lib/checkout/wizstore-retailers';
 import { BASKET_CHOICE_MODES, SPLIT_STORE_KEY, type BasketChoiceMode, type Budget, type Cart, type CartItem, type ItemDiagnostics, type Quantity, type ShoppingMode } from '@/lib/shared/types';
 import { formatQuantity } from '@/lib/shopping/cart-ops';
 import { availableSplit, isCalculationFresh, selectBasket, shownBaskets } from '@/lib/shopping/optimizer';
+import { hasConfirmedBasketStock } from '@/lib/shopping/basket-stock';
 
 export type CartStatus = 'EMPTY' | 'NEEDS_CALCULATION' | 'COMPLETE' | 'NO_COMPLETE_BASKET' | 'VERIFICATION_FAILED';
 
@@ -81,6 +82,7 @@ export interface CartView {
     preferencesPossible: number;
     packageCount: number;
     isRecommended: boolean;
+    stockConfirmed?: boolean;
     /** One order per store: a single part, or one per store of a split basket. */
     parts: Array<{
       storeKey: string;
@@ -286,6 +288,7 @@ export function toCartView(cart: Cart): CartView {
       preferencesPossible: shown.split?.preferencesPossible ?? shown.parts[0]!.preferencesPossible,
       packageCount: shown.split?.packageCount ?? shown.parts[0]!.packageCount,
       isRecommended: shown.isRecommended,
+      stockConfirmed: shown.parts.every(part => hasConfirmedBasketStock(part, calculation)),
       parts: shown.parts.map(part => {
         const retailer = wizStoreRetailer(part.retailer);
         const available = Boolean(wizStoreCartLinkKey());
@@ -400,6 +403,7 @@ export function summarizeCartForAgent(cart: Cart) {
     calculation: !cart.items.length ? 'EMPTY' : !calculation ? 'STALE_OR_MISSING: call optimizeBasket before quoting prices' : {
       status: calculation.status === 'VERIFICATION_FAILED' ? 'VERIFICATION_FAILED' : shown.parts.length ? 'COMPLETE' : 'NO_COMPLETE_BASKET',
       verificationPassed: calculation.verification.passed,
+      stockConfirmed: shown.parts.length > 0 && shown.parts.every(part => hasConfirmedBasketStock(part, calculation)),
       ...(shown.split
         ? {
             shownBasket: {
@@ -427,6 +431,7 @@ export function summarizeCalculationForAgent(cart: Cart) {
     status: calculation.status,
     mode: calculation.mode,
     verification: { passed: calculation.verification.passed, failures: calculation.verification.failures.slice(0, 3) },
+    stockConfirmed: Boolean(result.recommendedBasket && hasConfirmedBasketStock(result.recommendedBasket, calculation)),
     recommended: basketForAgent(result.recommendedBasket, itemIds),
     alternatives: {
       cheapest: totals(result.cheapestCompleteBasket),

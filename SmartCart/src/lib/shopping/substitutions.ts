@@ -247,7 +247,10 @@ export async function itemSubstitutes(db: Db, cart: Cart, input: { itemId: strin
     supplierRanking(db, storeKey, siteQuery(item, query))
   ]);
   const sitePosition = (id: string) => site.rank.get(id) ?? Number.POSITIVE_INFINITY;
-  const unique = [...new Map([...site.records, ...records].filter(record => !record.package?.isWeighted).map(record => [record._id, record])).values()];
+  const unavailable = new Set(item.unavailableProductIds);
+  const unique = [...new Map([...site.records, ...records]
+    .filter(record => !record.package?.isWeighted && !unavailable.has(record._id))
+    .map(record => [record._id, record])).values()];
   // Price only the most relevant candidates: pricing is cheap, but hundreds of names are not useful.
   const ranked = unique.map(record => ({ record, score: relevanceScore(record, relevance) }))
     .sort((a, b) => sitePosition(a.record._id) - sitePosition(b.record._id) || b.score - a.score)
@@ -315,6 +318,7 @@ export async function substituteChoice(db: Db, cart: Cart, itemId: string, produ
   const item = cart.items.find(entry => entry.id === itemId);
   if (!item) throw new ValidationError('That item is no longer in the cart.');
   const product = (await findProductsByIds(db, [productId])).get(productId);
+  if (item.unavailableProductIds?.includes(productId)) throw new ValidationError('That offer was reported out of stock.');
   if (product && !isActiveStore(storeKeyOf(product))) throw new ValidationError('That product is outside the current store comparison.');
   if (!product) throw new ValidationError('This product is no longer in the catalog.');
   const stores = await substituteStores(db, cart);

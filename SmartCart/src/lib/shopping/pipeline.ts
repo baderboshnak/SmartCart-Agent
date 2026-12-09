@@ -16,6 +16,8 @@ import { buildItemOptions, summarizeItemOptions } from '@/lib/shopping/quantity'
 import { searchItemCandidates, type SearchOutcome } from '@/lib/shopping/search';
 import { approvedCatalogMatches } from '@/lib/shopping/substitutions';
 import { productIdsIn, verifyBasketResult, verifySplitChoice } from '@/lib/shopping/validation';
+import { applyBasketStock, checkBasketStock } from '@/lib/shopping/basket-stock';
+import { productionStoreKeys } from '@/lib/catalog/production-stores';
 
 export interface PipelineProgress {
   stage: 'search' | 'match' | 'price' | 'optimize' | 'verify';
@@ -63,12 +65,16 @@ export class CartPipeline {
 
   search(item: CartItem): Promise<SearchOutcome> {
     const { db, trace } = this.deps;
-    const key = JSON.stringify([item.catalogProductCode, item.searchTerms]);
+    const key = JSON.stringify([item.catalogProductCode, item.searchTerms, item.unavailableProductIds]);
     let pending = this.searches.get(key);
     if (!pending) {
       trace?.('pipeline.search.started', { itemId: item.id });
       this.progress({ stage: 'search', itemId: item.id, message: `Looking for ${item.product} in the stores` });
-      pending = searchItemCandidates(db, engineItemCore(item));
+      pending = searchItemCandidates(db, engineItemCore(item)).then(outcome => {
+        if (!item.unavailableProductIds?.length) return outcome;
+        const excluded = new Set(item.unavailableProductIds);
+        return { ...outcome, candidates: outcome.candidates.filter(candidate => !excluded.has(candidate._id)) };
+      });
       pending.then(outcome => {
         trace?.('pipeline.search.completed', {
           itemId: item.id, candidates: outcome.candidates.length, totalMatches: outcome.totalMatched,
@@ -238,7 +244,13 @@ export class CartPipeline {
     trace?.('pipeline.optimize.started', { items: cart.items.length, mode: cart.mode });
     this.progress({ stage: 'optimize', message: 'Comparing complete baskets in each store' });
     const optimizeStarted = Date.now();
-    const result = optimizeCart(files, plan, cart.mode, cart.maxPremiumPct);
+    let result = optimizeCart(files, plan, cart.mode, cart.maxPremiumPct);
+    const stock = productionStoreKeys() ? await checkBasketStock(db, result, files) : null;
+    signal?.throwIfAborted();
+    if (stock?.unavailable.size) {
+      applyBasketStock(files, result, stock);
+      result = optimizeCart(files, plan, cart.mode, cart.maxPremiumPct);
+    }
     const split = optimizeSplit(files, plan, cart.mode, cart.maxPremiumPct);
     const splitAlternatives = split?.complete && !split.overBudget
       ? BASKET_CHOICE_MODES.map(mode => ({
@@ -290,6 +302,7 @@ export class CartPipeline {
       maxPremiumPct: cart.maxPremiumPct,
       itemIds: cart.items.map(item => item.id),
       result,
+      ...(stock && { confirmedStock: stock.confirmed }),
       split,
       ...(splitChoices ? { splitChoices } : {}),
       verification,

@@ -265,6 +265,8 @@ const defaults = {
     basketLinkLoad: 'Load basket at {store}',
     basketLinkOpenStore: 'Open {store}',
     basketLinkSource: 'Basket link from',
+    basketStockPending: 'Stock is unconfirmed for some items. The retailer checks availability for your delivery area.',
+    reportUnavailable: 'Mark out of stock',
     basketLinkError: 'Could not prepare the basket link. Try again.',
     basketLinkAddManually: 'Add these items on the store’s site',
     basketLinkReplacesCart: 'Opening this link replaces your existing retailer cart.',

@@ -28,6 +28,7 @@ export type CartOperation =
       constraintEvidence?: ConstraintEvidence[];
     }
   | { op: 'reset_catalog_product'; itemId: string }
+  | { op: 'mark_product_unavailable'; itemId: string; productId: string }
   | { op: 'set_constraints'; itemId: string; requirements: string[]; preferences: string[]; constraintEvidence: ConstraintEvidence[] }
   | { op: 'set_search_terms'; itemId: string; searchTerms: string[] }
   | { op: 'set_mode'; mode: ShoppingMode; maxPremiumPct?: number }
@@ -234,6 +235,15 @@ export function applyCartOperations(cart: Cart, operations: CartOperation[], now
         });
         changes.push(`Selected ${operation.product} instead of ${item.original?.product ?? item.product}${dropped.length ? ` (no longer required: ${dropped.join(', ')})` : ''}.`);
         calculationAffected = true;
+        break;
+      }
+      case 'mark_product_unavailable': {
+        const item = findItem(next, operation.itemId);
+        const unavailable = item.unavailableProductIds ?? [];
+        if (unavailable.includes(operation.productId)) break;
+        replaceItem(item.id, { unavailableProductIds: [...unavailable, operation.productId].slice(-40) });
+        calculationAffected = true;
+        changes.push(`Marked an offer for ${item.product} unavailable.`);
         break;
       }
       case 'reset_catalog_product': {

@@ -9,6 +9,9 @@ import { basketTransferLines } from '@/lib/checkout/service';
 import { transferToShufersal } from '@/lib/checkout/shufersal';
 import type { ProductLink } from '@/lib/checkout/types';
 import type { Cart } from '@/lib/shared/types';
+import type { BasketResult } from '@engine/smartcart-basket-optimizer.mjs';
+import type { QuantityPriceOptions } from '@engine/smartcart-quantity-price.mjs';
+import { applyBasketStock } from '@/lib/shopping/basket-stock';
 
 const product = (productCode: string | null, packageCount: number) => ({ productCode, productName: `name ${productCode}`, packageCount });
 
@@ -91,6 +94,22 @@ test('retailer links exclude products reported out of stock', async () => {
   });
   assert.equal(shufersal[0]?.availableOnline, false);
   assert.equal(ramiLevy[0]?.availableOnline, false);
+});
+
+test('pricing replaces an out-of-stock choice using only confirmed offers for the affected line', () => {
+  const storeKey = 'shufersal:1:001:039';
+  const unavailable = { productId: 'tara', status: 'CALCULATED_FIXED_PACKAGES' };
+  const unknown = { productId: 'unchecked', status: 'CALCULATED_FIXED_PACKAGES' };
+  const confirmed = { productId: 'confirmed', status: 'CALCULATED_FIXED_PACKAGES' };
+  const basket = { items: [{ itemIndex: 0, products: [unavailable] }] };
+  const result = { storeComparisons: [{ storeKey, cheapest: basket, preferencesFirst: basket }] } as unknown as BasketResult;
+  const affected = { storeKey, options: [unavailable, unknown, confirmed], bestFixedPackage: unavailable };
+  const unaffected = { storeKey, options: [unknown] };
+  const files = [{ stores: [affected] }, { stores: [unaffected] }] as unknown as QuantityPriceOptions[];
+  applyBasketStock(files, result, { unavailable: new Set([unavailable.productId]), confirmed: { confirmed: new Date().toISOString() } });
+  assert.deepEqual(affected.options, [confirmed]);
+  assert.equal(affected.bestFixedPackage, confirmed);
+  assert.deepEqual(unaffected.options, [unknown]);
 });
 
 test('a stale calculation cannot be sent', () => {

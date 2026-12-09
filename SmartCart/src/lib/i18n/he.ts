@@ -312,6 +312,8 @@ export const he = {
   "basketLinkLoad": "טעינת סל ב־{store}",
   "basketLinkOpenStore": "פתיחת האתר של {store}",
   "basketLinkSource": "מקור הקישור לסל",
+  "basketStockPending": "לא כל הפריטים בסל אומתו במלאי. הזמינות הסופית נקבעת באתר הרשת לפי אזור המשלוח.",
+  "reportUnavailable": "סימון כחסר במלאי",
   "basketLinkError": "לא הצלחנו להכין קישור לסל. נסו שוב.",
   "basketLinkAddManually": "את הפריטים הבאים אפשר להוסיף באתר הרשת",
   "basketLinkReplacesCart": "פתיחת הקישור תחליף את העגלה הקיימת באתר הרשת.",

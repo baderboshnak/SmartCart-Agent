@@ -203,6 +203,10 @@ export function CartItemRow({ item, line, basketComplete, isSplit, manual, missi
                 : offer?.priceIls != null && offer.priceIls !== product.unitPriceIls && !product.isWeighted && (
                   <p className="mt-0.5 text-xs text-muted-foreground">{t.onlinePrice} · {formatIls(offer.priceIls, t.lang)} {t.each}</p>
                 )}
+              <Button type="button" variant="ghost" size="sm" className="mt-1 px-2 text-xs" disabled={busy}
+                onClick={() => void onEdit({ op: 'mark_product_unavailable', itemId: item.id, productId: product.productId })}>
+                {t.reportUnavailable}
+              </Button>
             </div>
             {products.length > 1 && <span className="shrink-0 text-sm font-semibold tabular-nums">{formatIls(product.linePriceIls, t.lang)}</span>}
           </div>

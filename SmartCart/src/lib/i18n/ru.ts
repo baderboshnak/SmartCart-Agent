@@ -312,6 +312,8 @@ export const ru = {
   "basketLinkLoad": "Загрузить корзину в {store}",
   "basketLinkOpenStore": "Открыть сайт {store}",
   "basketLinkSource": "Источник ссылки на корзину",
+  "basketStockPending": "Наличие части товаров пока не подтверждено. Магазин проверит его для вашего района доставки.",
+  "reportUnavailable": "Отметить отсутствие",
   "basketLinkError": "Не удалось подготовить ссылку на корзину. Попробуйте ещё раз.",
   "basketLinkAddManually": "Добавьте эти товары на сайте магазина",
   "basketLinkReplacesCart": "При переходе по ссылке текущая корзина магазина будет заменена.",

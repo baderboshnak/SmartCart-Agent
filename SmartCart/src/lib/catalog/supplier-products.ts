@@ -128,11 +128,11 @@ export function parseRamiLevyOffer(item: { price?: { price?: unknown }; availabl
   };
 }
 
-async function fetchShufersal(record: CatalogRecord): Promise<Cached> {
+async function fetchShufersal(record: CatalogRecord, signal?: AbortSignal): Promise<Cached> {
   for (const code of shufersalCodeCandidates(record.productCode)) {
     const response = await fetch(shufersalProductUrl(encodeURIComponent(code)), {
       headers: { Accept: 'text/html', 'User-Agent': USER_AGENT },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       cache: 'no-store'
     });
     const page = new URL(response.url || shufersalProductUrl(code));
@@ -150,7 +150,7 @@ async function fetchShufersal(record: CatalogRecord): Promise<Cached> {
   return { name: null, imageUrl: null, url: shufersalSearchUrl(record.name), online: false, expiresAt: Date.now() + MISSING_TTL_MS };
 }
 
-async function fetchRamiLevy(records: CatalogRecord[]): Promise<Map<string, Cached>> {
+async function fetchRamiLevy(records: CatalogRecord[], signal?: AbortSignal): Promise<Map<string, Cached>> {
   const barcodes = [...new Set(records.map(record => record.productCode.replace(/^0+/u, '')).filter(code => /^\d{1,18}$/u.test(code)))];
   const found = new Map<string, { name: string; image: string | null; offer: NonNullable<SupplierProduct['offer']> }>();
   const store = getCheckoutConfig().ramiLevyDefaultStoreId;
@@ -159,7 +159,7 @@ async function fetchRamiLevy(records: CatalogRecord[]): Promise<Map<string, Cach
       method: 'POST',
       headers: { 'Content-Type': 'application/json;charset=UTF-8', Accept: 'application/json', Locale: 'he', 'User-Agent': USER_AGENT },
       body: JSON.stringify({ store, items: barcodes.join(','), itemsBy: 'barcode', size: barcodes.length + 20 }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       cache: 'no-store'
     });
     if (!response.ok) throw new Error(`Rami Levy answered HTTP ${response.status}.`);
@@ -194,28 +194,28 @@ async function fetchRamiLevy(records: CatalogRecord[]): Promise<Map<string, Cach
   return result;
 }
 
-async function fetchMissing(records: CatalogRecord[]): Promise<Map<string, Cached>> {
+async function fetchMissing(records: CatalogRecord[], signal?: AbortSignal): Promise<Map<string, Cached>> {
   const result = new Map<string, Cached>();
   const shufersal = records.filter(record => record.retailer === 'shufersal');
   const ramiLevy = records.filter(record => record.retailer === 'rami_levy');
   const jobs: Array<Promise<void>> = [];
   if (ramiLevy.length) {
-    jobs.push(fetchRamiLevy(ramiLevy).then(found => { for (const [key, value] of found) result.set(key, value); }));
+    jobs.push(fetchRamiLevy(ramiLevy, signal).then(found => { for (const [key, value] of found) result.set(key, value); }));
   }
   let next = 0;
   const worker = async () => {
-    while (next < shufersal.length) {
+    while (next < shufersal.length && !signal?.aborted) {
       const record = shufersal[next++]!;
       try {
-        result.set(keyOf(record), await fetchShufersal(record));
+        result.set(keyOf(record), await fetchShufersal(record, signal));
       } catch (error) {
-        console.warn('[catalog] Shufersal product page failed', errorMessage(error).slice(0, 120));
+        if (!signal?.aborted) console.warn('[catalog] Shufersal product page failed', errorMessage(error).slice(0, 120));
       }
     }
   };
   jobs.push(...Array.from({ length: Math.min(SHUFERSAL_CONCURRENCY, shufersal.length) }, worker));
   const settled = await Promise.allSettled(jobs);
-  for (const outcome of settled) if (outcome.status === 'rejected') console.warn('[catalog] Supplier lookup failed', errorMessage(outcome.reason).slice(0, 120));
+  for (const outcome of settled) if (outcome.status === 'rejected' && !signal?.aborted) console.warn('[catalog] Supplier lookup failed', errorMessage(outcome.reason).slice(0, 120));
   return result;
 }
 
@@ -224,7 +224,7 @@ const publicView = ({ name, imageUrl, imageFromSupplier, url, online, offer }: S
 });
 
 /** The store's own name, photo and page for catalog products, by product id. Unknown ids are left out. */
-export async function supplierProducts(db: Db, ids: string[]): Promise<Record<string, SupplierProduct>> {
+export async function supplierProducts(db: Db, ids: string[], options?: { signal?: AbortSignal }): Promise<Record<string, SupplierProduct>> {
   const records = [...(await findProductsByIds(db, ids)).values()];
   const now = Date.now();
   const byKey = new Map<string, Cached>();
@@ -249,7 +249,7 @@ export async function supplierProducts(db: Db, ids: string[]): Promise<Record<st
   // Fetch what is still missing; requests already running for the same products are shared.
   const toFetch = [...wanted.entries()].filter(([key]) => !inflight.has(key)).slice(0, MAX_FETCHES_PER_CALL);
   if (toFetch.length) {
-    const batch = fetchMissing(toFetch.map(([, record]) => record));
+    const batch = fetchMissing(toFetch.map(([, record]) => record), options?.signal);
     for (const [key] of toFetch) {
       const single = batch.then(found => {
         const value = found.get(key);

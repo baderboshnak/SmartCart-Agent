@@ -1,0 +1,71 @@
+import type { Db } from 'mongodb';
+import type { Basket, BasketResult } from '@engine/smartcart-basket-optimizer.mjs';
+import type { QuantityPriceOptions } from '@engine/smartcart-quantity-price.mjs';
+import { supplierProducts } from '@/lib/catalog/supplier-products';
+import type { CartCalculation } from '@/lib/shared/types';
+
+const MAX_CHECKS = { shufersal: 4, rami_levy: 16 } as const;
+const STOCK_CHECK_TIMEOUT_MS = 3_000;
+const CONFIRMATION_TTL_MS = 3 * 60_000;
+
+/** Prioritize products the optimizer would buy, then a short list of eligible replacements. */
+export async function checkBasketStock(db: Db, result: BasketResult, files: QuantityPriceOptions[], lookup = supplierProducts) {
+  const groups = Object.entries(MAX_CHECKS).map(async ([retailer, limit]) => {
+    const primary = result.storeComparisons.filter(store => store.retailer === retailer)
+      .flatMap(store => [store.cheapest, store.preferencesFirst])
+      .flatMap(basket => basket.items.flatMap(line => line.products.map(product => product.productId)));
+    const alternatives = files.flatMap(file => file.stores.filter(store => store.retailer === retailer)
+      .flatMap(store => store.options.slice(0, 3).map(option => option.productId)));
+    const ids = [...new Set([...primary, ...alternatives])].slice(0, limit);
+    if (!ids.length) return {};
+    const controller = new AbortController();
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        lookup(db, ids, { signal: controller.signal }).catch(() => ({})),
+        new Promise<Awaited<ReturnType<typeof lookup>>>(resolve => {
+          timeout = setTimeout(() => { controller.abort(); resolve({}); }, STOCK_CHECK_TIMEOUT_MS);
+        })
+      ]);
+    } finally {
+      clearTimeout(timeout);
+    }
+  });
+  const offers = Object.assign({}, ...await Promise.all(groups)) as Awaited<ReturnType<typeof lookup>>;
+  const now = Date.now();
+  const confirmed: Record<string, string> = {};
+  const unavailable = new Set<string>();
+  for (const [id, { offer }] of Object.entries(offers)) {
+    if (!offer || !(Date.parse(offer.checkedAt) + CONFIRMATION_TTL_MS > now)) continue;
+    if (offer.stock === 'outOfStock') unavailable.add(id);
+    if (offer.stock === 'inStock') confirmed[id] = offer.checkedAt;
+  }
+  return { confirmed, unavailable };
+}
+
+/** If the retailer rejects a selected product, use confirmed alternatives for that line in that store. */
+export function applyBasketStock(files: QuantityPriceOptions[], result: BasketResult, stock: Awaited<ReturnType<typeof checkBasketStock>>): void {
+  if (!stock.unavailable.size) return;
+  const affected = new Set(result.storeComparisons.flatMap(store => [store.cheapest, store.preferencesFirst]
+    .flatMap(basket => basket.items.filter(line => line.products.some(product => stock.unavailable.has(product.productId)))
+      .map(line => `${store.storeKey}:${line.itemIndex}`))));
+  files.forEach((file, index) => {
+    for (const store of file.stores) {
+      const needsConfirmedReplacement = affected.has(`${store.storeKey}:${index}`);
+      store.options = store.options.filter(option => !stock.unavailable.has(option.productId) &&
+        (!needsConfirmedReplacement || Object.hasOwn(stock.confirmed, option.productId)));
+      if (store.bestFixedPackage && !store.options.includes(store.bestFixedPackage)) {
+        store.bestFixedPackage = store.options.find(option => option.status === 'CALCULATED_FIXED_PACKAGES') ?? null;
+      }
+      if (store.bestWeightedEstimate && !store.options.includes(store.bestWeightedEstimate)) store.bestWeightedEstimate = null;
+    }
+    file.optionCount = file.stores.reduce((total, store) => total + store.options.length, 0);
+  });
+}
+
+export function hasConfirmedBasketStock(basket: Basket, calculation: CartCalculation | null): boolean {
+  const now = Date.now();
+  const checked = calculation?.confirmedStock;
+  return Boolean(checked && basket.items.length && basket.items.every(line => line.products.every(product =>
+    Date.parse(checked[product.productId] ?? '') + CONFIRMATION_TTL_MS > now)));
+}

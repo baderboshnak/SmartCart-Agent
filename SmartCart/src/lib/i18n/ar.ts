@@ -312,6 +312,8 @@ export const ar = {
   "basketLinkLoad": "تحميل السلة في {store}",
   "basketLinkOpenStore": "فتح موقع {store}",
   "basketLinkSource": "مصدر رابط السلة",
+  "basketStockPending": "لم يُؤكَّد مخزون بعض المنتجات. يتحقق المتجر من التوفر حسب منطقة التوصيل.",
+  "reportUnavailable": "تحديد كغير متوفر",
   "basketLinkError": "تعذر إعداد رابط السلة. حاول مرة أخرى.",
   "basketLinkAddManually": "أضف هذه المنتجات على موقع المتجر",
   "basketLinkReplacesCart": "فتح الرابط يستبدل السلة الحالية على موقع المتجر.",

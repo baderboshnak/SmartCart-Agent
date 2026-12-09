@@ -9,7 +9,7 @@ import { SHOPPING_MODES, type Cart, type ConstraintEvidence } from '@/lib/shared
 import { QuantitySchema } from '@/lib/agent/schemas';
 import type { TerminalTrace } from '@/lib/server/terminal-trace';
 import { applyCartOperations, type CartOperation } from '@/lib/shopping/cart-ops';
-import { selectableStoreKeys } from '@/lib/shopping/optimizer';
+import { selectableStoreKeys, shownBaskets } from '@/lib/shopping/optimizer';
 import { CartPipeline } from '@/lib/shopping/pipeline';
 import { substituteChoice } from '@/lib/shopping/substitutions';
 import { validateQuantity } from '@/lib/shopping/request-items';
@@ -22,6 +22,7 @@ export const UiCartOperationSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('set_quantity'), itemId, quantity: QuantitySchema }),
   z.object({ op: z.literal('replace_catalog_product'), itemId, productId: z.string().trim().min(1).max(180) }),
   z.object({ op: z.literal('reset_catalog_product'), itemId }),
+  z.object({ op: z.literal('mark_product_unavailable'), itemId, productId: z.string().trim().min(1).max(180) }),
   z.object({ op: z.literal('set_mode'), mode: z.enum(SHOPPING_MODES) }),
   z.object({ op: z.literal('select_store'), storeKey: z.string().trim().max(120).nullable() }),
   z.object({ op: z.literal('remove_constraint'), itemId, value: z.string().trim().min(1).max(60) }),
@@ -69,6 +70,13 @@ async function toOperations(db: Db, cart: Cart, operation: UiCartOperation): Pro
     }
     case 'reset_catalog_product':
       return [{ op: 'reset_catalog_product', itemId: operation.itemId }];
+    case 'mark_product_unavailable': {
+      const index = cart.calculation?.itemIds.indexOf(operation.itemId) ?? -1;
+      const inBasket = shownBaskets(cart).parts.some(part => part.items.some(line => line.itemIndex === index &&
+        line.products.some(product => product.productId === operation.productId)));
+      if (!inBasket) throw new ValidationError('That offer is no longer in the current basket.');
+      return [operation];
+    }
     case 'set_mode':
       return [{ op: 'set_mode', mode: operation.mode }];
     case 'select_store': {

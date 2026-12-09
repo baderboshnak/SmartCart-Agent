@@ -245,6 +245,7 @@ export function CartPanel({ cart, busy, onEdit, onAsk }: {
     <div className="space-y-4">
       {recentRemoval}
       {basket && <BasketSummary cart={cart} basket={basket} />}
+      {basket && !basket.stockConfirmed && <p role="status" className="text-xs text-muted-foreground">{t.basketStockPending}</p>}
 
       {cart.status === 'NEEDS_CALCULATION' && (
         <Notice tone="warning" icon={RefreshCw} title={t.needsCalculationTitle}>

@@ -23,6 +23,8 @@ export type ItemOrigin =
 
 /** A requested shopping line stored in the cart. MongoDB is the source of truth. */
 export interface CartItem {
+  /** Exact offers the shopper reported unavailable at this retailer branch. */
+  unavailableProductIds?: string[];
   id: string;
   product: string;
   catalogProductCode?: string;
@@ -97,6 +99,7 @@ export interface ItemDiagnostics {
 }
 
 export interface CartCalculation {
+  confirmedStock?: Record<string, string>;
   status: CalculationStatus;
   /** cart.itemsVersion at calculation time; a different value means the result is stale. */
   itemsVersion: number;

@@ -207,16 +207,18 @@ export function CartPanel({ cart, busy, onEdit, onAsk }: {
   };
 
   if (cart.status === 'EMPTY') {
+    const showRetailerCarts = cart.removedItems.length > 0;
     return (
       <div className="space-y-4">
         <EmptyCart />
         {recentRemoval}
+        {showRetailerCarts && <RetailerCartLinks />}
         <details className="group rounded-2xl border border-border/70">
           <CartOptionsSummary label={t.cartMoreOptions} />
           <div className="space-y-3 px-4 pb-4">
             <UndoButton cart={cart} busy={busy} onEdit={onEdit} />
             <RemovedItems cart={cart} busy={busy} onEdit={onEdit} />
-            <RetailerCartLinks />
+            {!showRetailerCarts && <RetailerCartLinks />}
           </div>
         </details>
       </div>

@@ -1,6 +1,7 @@
 import type { Basket, SplitBasket } from '@engine/smartcart-basket-optimizer.mjs';
 import { retailerLabel, storeDisplayName } from '@/lib/catalog/normalize';
 import { ramiLevyBasketUrl } from '@/lib/checkout/links';
+import { KESHET_RETAILER, keshetHandoffConfigured } from '@/lib/checkout/keshet-handoff';
 import { BASKET_CHOICE_MODES, SPLIT_STORE_KEY, type BasketChoiceMode, type Budget, type Cart, type CartItem, type ItemDiagnostics, type Quantity, type ShoppingMode } from '@/lib/shared/types';
 import { formatQuantity } from '@/lib/shopping/cart-ops';
 import { availableSplit, isCalculationFresh, selectBasket, shownBaskets } from '@/lib/shopping/optimizer';
@@ -87,6 +88,7 @@ export interface CartView {
       totalPriceIls: number;
       itemCount: number;
       ramiLevyBasketUrl: string | null;
+      canLoadKeshetBasket?: boolean;
     }>;
     lines: CartLineView[];
   };
@@ -288,7 +290,8 @@ export function toCartView(cart: Cart): CartView {
         retailer: part.retailer,
         totalPriceIls: part.totalPriceIls,
         itemCount: part.items.length,
-        ramiLevyBasketUrl: part.retailer === 'rami_levy' ? ramiLevyBasketUrl(part.items.flatMap(item => item.products.filter(product => !product.package.isWeighted))) : null
+        ramiLevyBasketUrl: part.retailer === 'rami_levy' ? ramiLevyBasketUrl(part.items.flatMap(item => item.products.filter(product => !product.package.isWeighted))) : null,
+        ...(part.retailer === KESHET_RETAILER && { canLoadKeshetBasket: keshetHandoffConfigured() })
       })),
       lines: shown.parts.flatMap(part => lineView(part, itemIds)).sort((a, b) => itemIds.indexOf(a.itemId) - itemIds.indexOf(b.itemId))
     } : null,

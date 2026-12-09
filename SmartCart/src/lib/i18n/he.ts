@@ -5,7 +5,7 @@ export const he = {
   "dir": "rtl",
   "appName": "SmartCart",
   "tagline": "עוזר הקניות האישי שלך",
-  "storesBadge": "שופרסל · רמי לוי",
+  "storesBadge": "השוואת סופרמרקטים",
   "loading": "עוד רגע…",
   "connectionErrorTitle": "לא ניתן להתחבר כרגע ל־SmartCart",
   "tryAgain": "ניסיון חוזר",
@@ -60,7 +60,7 @@ export const he = {
   },
   "welcomeEyebrow": "היי, אני SmartCart",
   "welcomeTitle": "מה תרצו לקנות? אמצא עבורכם את הסל המשתלם.",
-  "welcomeBody": "אשווה מחירים בשופרסל וברמי לוי, אבחר מוצרים וכמויות מתאימים ואציג את החנות הזולה ביותר שיש בה את כל מה שביקשתם.",
+  "welcomeBody": "אשווה מחירים בין רשתות, אבחר מוצרים וכמויות מתאימים ואציג את החנות הזולה ביותר שיש בה את כל מה שביקשתם.",
   "orType": "או כתבו למטה",
   "examplesTitle": "אפשר להתחיל מדוגמה",
   "suggestions": [
@@ -300,8 +300,15 @@ export const he = {
   "linksSearch": "חיפוש ב־{store}",
   "retailerNames": {
     "shufersal": "שופרסל",
-    "rami_levy": "רמי לוי"
+    "rami_levy": "רמי לוי",
+    "keshet_teamim": "קשת טעמים"
   },
+  "keshetLoadBasket": "טעינת סל בקשת טעמים",
+  "keshetOpenStore": "פתיחת אתר קשת טעמים",
+  "keshetHandoffError": "לא הצלחנו להכין קישור לסל. נסו שוב.",
+  "keshetAddManually": "את הפריטים הבאים אפשר להוסיף באתר הרשת",
+  "keshetReplacesCart": "פתיחת הקישור תחליף את העגלה הקיימת באתר הרשת.",
+  "keshetBranchPrices": "ההערכה מבוססת על המחירים שפרסם הסניף. את המחיר והזמינות באונליין אפשר לבדוק באתר הרשת.",
   "mobileCart": "הסל שלך",
   "pricesNeeded": "עדכון מחירים",
   "storesIntro": "בחרו חנות. אם חסרים מוצרים, אפשר לבחור תחליף או להמשיך בלעדיהם.",

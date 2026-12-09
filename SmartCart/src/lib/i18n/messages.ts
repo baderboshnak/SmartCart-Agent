@@ -11,7 +11,7 @@ const defaults = {
     dir: 'ltr' as 'ltr' | 'rtl',
     appName: 'SmartCart',
     tagline: 'Your personal grocery assistant',
-    storesBadge: 'Shufersal · Rami Levy',
+    storesBadge: 'Compare grocery stores',
     loading: 'Getting things ready…',
     connectionErrorTitle: 'We can’t reach SmartCart right now',
     tryAgain: 'Try again',
@@ -51,7 +51,7 @@ const defaults = {
     // Welcome screen
     welcomeEyebrow: 'Hi, I’m SmartCart',
     welcomeTitle: 'Tell me what you need. I’ll find the best basket.',
-    welcomeBody: 'I compare real prices at Shufersal and Rami Levy, pick the right products and package sizes, and show you the cheapest store that has everything on your list.',
+    welcomeBody: 'I compare prices across grocery stores, pick the right products and package sizes, and show you the cheapest store that has everything on your list.',
     orType: 'or type below',
     examplesTitle: 'Start with an example',
     suggestions: [
@@ -266,7 +266,13 @@ const defaults = {
     linksTitle: 'Add the products yourself',
     checkoutManual: 'Add manually at {store}',
     linksSearch: 'Search {store}',
-    retailerNames: { shufersal: 'Shufersal', rami_levy: 'Rami Levy' },
+    retailerNames: { shufersal: 'Shufersal', rami_levy: 'Rami Levy', keshet_teamim: 'Keshet Teamim' },
+    keshetLoadBasket: 'Load basket on Keshet Teamim',
+    keshetOpenStore: 'Open Keshet Teamim',
+    keshetHandoffError: 'Could not prepare the basket link. Try again.',
+    keshetAddManually: 'Add these items on the store’s site',
+    keshetReplacesCart: 'Opening this link replaces your existing retailer cart.',
+    keshetBranchPrices: 'Estimated from the branch’s published prices. Check online prices and availability at the store.',
     mobileCart: 'Your cart',
     pricesNeeded: 'Update prices',
 

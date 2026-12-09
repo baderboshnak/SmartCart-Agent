@@ -5,7 +5,7 @@ export const ar = {
   "dir": "rtl",
   "appName": "SmartCart",
   "tagline": "مساعدك الشخصي للتسوق",
-  "storesBadge": "شوفرسال · رامي ليفي",
+  "storesBadge": "مقارنة المتاجر",
   "loading": "لحظة من فضلك…",
   "connectionErrorTitle": "تعذّر الاتصال بـ SmartCart الآن",
   "tryAgain": "حاول مجددًا",
@@ -60,7 +60,7 @@ export const ar = {
   },
   "welcomeEyebrow": "مرحبًا، أنا SmartCart",
   "welcomeTitle": "ماذا تريد أن تشتري؟ سأجد لك السلة الأنسب.",
-  "welcomeBody": "أقارن الأسعار في شوفرسال ورامي ليفي وأختار المنتجات وأحجام العبوات المناسبة وأعرض أرخص متجر يضم كل المطلوب.",
+  "welcomeBody": "أقارن الأسعار بين المتاجر وأختار المنتجات وأحجام العبوات المناسبة وأعرض أرخص متجر يضم كل المطلوب.",
   "orType": "أو اكتب أدناه",
   "examplesTitle": "ابدأ بمثال",
   "suggestions": [
@@ -300,8 +300,15 @@ export const ar = {
   "linksSearch": "البحث في {store}",
   "retailerNames": {
     "shufersal": "شوفرسال",
-    "rami_levy": "رامي ليفي"
+    "rami_levy": "رامي ليفي",
+    "keshet_teamim": "كيشيت تعاميم"
   },
+  "keshetLoadBasket": "تحميل السلة في كيشيت تعاميم",
+  "keshetOpenStore": "فتح موقع كيشيت تعاميم",
+  "keshetHandoffError": "تعذر إعداد رابط السلة. حاول مرة أخرى.",
+  "keshetAddManually": "أضف هذه المنتجات على موقع المتجر",
+  "keshetReplacesCart": "فتح الرابط يستبدل السلة الحالية على موقع المتجر.",
+  "keshetBranchPrices": "التقدير مبني على الأسعار المنشورة للفرع. تحقق من أسعار الإنترنت والتوفر على موقع المتجر.",
   "mobileCart": "سلتك",
   "pricesNeeded": "تحديث الأسعار",
   "storesIntro": "اختر متجرًا. إذا نقصت منتجات، اختر بديلًا أو تابع من دونها.",

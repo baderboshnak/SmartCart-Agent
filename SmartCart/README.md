@@ -91,6 +91,17 @@ npm run catalog:audit -- --as-of 2026-11-19           # data-quality audit
 
 The migration validates every record, enforces the offer identity `retailer:chainId:subChainId:storeId:productCode`, and rejects conflicting duplicates instead of guessing. It skips unchanged offers by content hash, so a rerun writes nothing. Each run saves a report in `reports/`. `--prune` removes offers of the imported stores that the source no longer lists. Scripts refuse database names that do not start with `smartcart`.
 
+### Keshet Teamim
+
+Download a Keshet Teamim `PriceFull` snapshot for the branch you want to compare from its [public price transparency portal](https://url.publishedprices.co.il/login). Keep the original filename. The converter imports fixed-price packages and records the branch and snapshot date. The price at online checkout can vary with the delivery area and stock.
+
+```powershell
+npm run catalog:keshet -- --source .\PriceFull7290785400000-001-016-20261209-001015.gz --output .\keshet.json
+npm run db:migrate -- --source .\keshet.json
+```
+
+To enable the **Load basket on Keshet Teamim** button, set `SMARTCART_KESHET_CART_LINK_KEY` on the SmartCart web server to a WizStore API key licensed for SmartCart, then redeploy. [WizStore cart link documentation](https://wizstore.co.il/developers) and [plan terms](https://wizstore.co.il/api). SmartCart sends the selected barcodes and package counts when the user requests a link. The shopper confirms the items and checks out at Keshet Teamim.
+
 At runtime the application reads products only from MongoDB. If the database is unreachable, requests fail with `DATABASE_UNAVAILABLE`; there is no fallback to a local file.
 
 ### Collections and indexes

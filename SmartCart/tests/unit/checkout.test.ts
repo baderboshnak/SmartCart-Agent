@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { test } from 'node:test';
 import type { Page } from 'playwright';
 import { decryptJson, encryptJson, parseSessionKey } from '@/lib/checkout/crypto';
+import { prepareKeshetHandoff } from '@/lib/checkout/keshet-handoff';
 import { ramiLevyBasketUrl, resolveProductLinks, shufersalCodeCandidates } from '@/lib/checkout/links';
 import { basketTransferLines } from '@/lib/checkout/service';
 import { transferToShufersal } from '@/lib/checkout/shufersal';
@@ -35,6 +36,36 @@ test('basket lines merge equal products and retain products without a store code
 
 test('only Shufersal and Rami Levy baskets can be sent', () => {
   assert.throws(() => basketTransferLines(cartWithBasket('victory', [{ products: [product('1', 1)] }])), /not supported/u);
+});
+
+test('Keshet Teamim hands off the verified basket with exact quantities and lists products that need manual adding', async () => {
+  const packed = (code: string, quantity: number) => ({ ...product(code, quantity), package: { isWeighted: false } });
+  const weighted = { ...product('123', 1), productName: 'Apples', package: { isWeighted: true } };
+  const cart = cartWithBasket('keshet_teamim', [
+    { products: [packed('7290004131074', 2), weighted] },
+    { products: [packed('7290004131074', 1), packed('7290000066134', 2)] }
+  ]);
+  cart.revision = 7;
+  const store = 'keshet_teamim:1:001:039';
+  const url = 'https://www.keshet-teamim.co.il/?basket=fixture';
+  let requests = 0;
+  const provider: typeof fetch = async (input, init) => {
+    requests++;
+    const request = new URL(String(input));
+    assert.equal(request.origin, 'https://wizstore.co.il');
+    assert.equal(request.searchParams.get('chain'), 'קשת טעמים');
+    assert.equal(request.searchParams.get('items'), '3 7290004131074|2 7290000066134');
+    assert.equal(new Headers(init?.headers).get('x-api-key'), 'fixture-key');
+    return Response.json({ data: { url, add_manually: ['Eggs'] } });
+  };
+  await assert.rejects(prepareKeshetHandoff(cart, 6, store, 'fixture-key', provider), /cart changed/u);
+  await assert.rejects(prepareKeshetHandoff(cart, 7, 'keshet_teamim:1:001:020', 'fixture-key', provider), /complete basket/u);
+  assert.deepEqual(await prepareKeshetHandoff(cart, 7, store, 'fixture-key', provider), {
+    url, addManually: ['Apples', 'Eggs'], replacesExistingCart: false
+  });
+  assert.equal(requests, 1);
+  await assert.rejects(prepareKeshetHandoff(cart, 7, store, 'fixture-key', async () =>
+    Response.json({ data: { url: 'https://www.keshet-teamim.co.il.example.com/' } })), /Could not prepare/u);
 });
 
 test('a stale calculation cannot be sent', () => {

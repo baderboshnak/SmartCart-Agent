@@ -11,6 +11,7 @@ import { CartItemRow } from '@/components/cart/cart-item-row';
 import { newestFirst } from '@/lib/client/cart-order';
 import { RecentRemoval, RecordPurchase, RemovedItems, UndoButton } from '@/components/cart/cart-history';
 import { RetailerCartLink } from '@/components/cart/retailer-cart-link';
+import { KeshetCheckout } from '@/components/cart/keshet-checkout';
 import { StoreCheckout } from '@/components/cart/store-checkout';
 import { MixedText } from '@/components/ui/mixed-text';
 import { StoreSubstitutes } from '@/components/stores/store-substitutes';
@@ -275,6 +276,10 @@ export function CartPanel({ cart, busy, onEdit, onAsk }: {
 
       {checkoutParts.map(part => {
         const orderLines = basket?.lines.filter(line => line.storeKey === part.storeKey) ?? [];
+        if (part.retailer === 'keshet_teamim') {
+          return <KeshetCheckout key={`${part.storeKey}:${cart.revision}`} storeKey={part.storeKey} revision={cart.revision}
+            available={part.canLoadKeshetBasket ?? false} disabled={busy} />;
+        }
         return (
           <StoreCheckout key={part.storeKey} storeKey={part.storeKey} storeName={part.storeName} revision={cart.revision} disabled={busy}
             ramiLevyBasketUrl={part.ramiLevyBasketUrl} lines={orderLines} cartItems={cart.items}

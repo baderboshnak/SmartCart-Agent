@@ -9,6 +9,7 @@ import type { StoreSubstitute, SubstituteList } from '@/lib/shopping/substitutio
 import type { SupplierProduct } from '@/lib/catalog/supplier-products';
 import type { DeliveryFee } from '@/lib/catalog/delivery-fees';
 import type { CheckoutStatus, LoginResult, ProductLink, StoreRetailer, TransferResult } from '@/lib/checkout/types';
+import type { KeshetHandoff } from '@/lib/checkout/keshet-handoff';
 
 export type { AgentEvent, CartView, CheckoutStatus, LoginResult, ProductLink, StoreRetailer, TransferResult, UiCartOperation };
 
@@ -81,6 +82,9 @@ export const api = {
     return data as { text: string; searchText: string };
   },
   checkoutStatus: () => request<CheckoutStatus>('/api/checkout'),
+  prepareKeshetBasket: (expectedRevision: number, storeKey: string) => request<KeshetHandoff>('/api/checkout/keshet', {
+    method: 'POST', body: JSON.stringify({ expectedRevision, storeKey })
+  }),
   storeLogin: (body: { retailer: StoreRetailer; username?: string; password?: string; code?: string }) =>
     request<LoginResult>('/api/checkout/login', { method: 'POST', body: JSON.stringify(body) }),
   storeLogout: (retailer: StoreRetailer) =>

@@ -19,7 +19,7 @@ const DEFAULT_VOICE_LANGUAGE: Language = 'he';
 // Live models pick their reply language from the audio. Without limits they sometimes answer
 // Hebrew in English (the instructions are English) or in a language the customer never spoke.
 function voiceInstruction(unsure: Language, fromChat: boolean, preference?: Language): string {
-  return `You are the voice of SmartCart, a grocery shopping assistant for Israeli supermarkets (Shufersal and Rami Levy). You cannot see or change the cart yourself; ${VOICE_TOOL_NAME} does all shopping work.
+  return `You are the voice of SmartCart, a grocery shopping assistant for Israeli supermarkets. You cannot see or change the cart yourself; ${VOICE_TOOL_NAME} does all shopping work.
 
 # Language
 - Customers speak Hebrew, English, Arabic or Russian. Use only those four languages. Never treat the speech as Spanish, Portuguese or any other language.

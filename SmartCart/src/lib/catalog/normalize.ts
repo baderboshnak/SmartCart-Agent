@@ -53,7 +53,8 @@ export interface ProductDocument extends CatalogRecord {
 
 export const RETAILER_LABELS: Record<string, string> = {
   shufersal: 'Shufersal',
-  rami_levy: 'Rami Levy'
+  rami_levy: 'Rami Levy',
+  keshet_teamim: 'Keshet Teamim'
 };
 
 export function retailerLabel(retailer: string): string {

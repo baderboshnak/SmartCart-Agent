@@ -14,7 +14,7 @@ const arabic = Noto_Sans_Arabic({ subsets: ['arabic'], variable: '--font-arabic'
 
 export const metadata: Metadata = {
   title: 'SmartCart · Your grocery assistant',
-  description: 'Tell SmartCart what you need. It compares real Shufersal and Rami Levy prices and builds the best complete basket.'
+  description: 'Tell SmartCart what you need. It compares grocery prices and builds a complete basket.'
 };
 
 export const viewport: Viewport = {

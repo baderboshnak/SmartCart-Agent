@@ -35,6 +35,7 @@ export function BasketLinkCheckout({ storeKey, store, revision, storefront, avai
   const omitted = result?.addManually ?? [];
   const stockIssues = result?.stockIssues ?? [];
   const isPartial = stockIssues.length > 0 || omitted.length > 0;
+  const canRecoverRamiCart = isRamiLevy && Boolean(result?.url);
   const affectedItems = new Set(stockIssues.map(issue => issue.itemId));
   const omittedLines = lines.filter(line => affectedItems.has(line.itemId) || line.products.some(product => omitted.some(item =>
     item.includes(product.name) || item.includes(product.productId.split(':').at(-1) ?? product.name))));
@@ -106,9 +107,9 @@ export function BasketLinkCheckout({ storeKey, store, revision, storefront, avai
           {t.basketLinkSource}{' '}<RetailerCartLink href="https://wizstore.co.il/" className="underline">WizStore</RetailerCartLink>
         </p>
       )}
-      {(isPartial || (isRamiLevy && showUrl)) && (
+      {(isPartial || canRecoverRamiCart) && (
         <div className="space-y-2 text-xs text-muted-foreground">
-          {isRamiLevy && showUrl && <p>{t.ramiLevyEmptyCartHelp}</p>}
+          {canRecoverRamiCart && <p>{t.ramiLevyEmptyCartHelp}</p>}
           <StoreSubstitutes storeKey={storeKey} revision={revision} busy={disabled || busy} cartItems={cartItems}
             onEdit={onEdit} onAsk={onAsk} onlineOnly={reviewList} items={substituteLines.map(line => ({
               itemId: line.itemId, product: line.product, reason: t.itemUnavailable

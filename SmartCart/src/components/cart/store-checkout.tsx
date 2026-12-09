@@ -16,12 +16,11 @@ import { cn } from '@/lib/utils';
 
 type Working = null | 'login' | 'code' | 'verify' | 'unlink';
 
-export function StoreCheckout({ storeKey, storeName, revision, disabled, ramiLevyBasketUrl, isSplit, lines, cartItems, onEdit, onAsk, manual, onToggleManual }: {
+export function StoreCheckout({ storeKey, storeName, revision, disabled, isSplit, lines, cartItems, onEdit, onAsk, manual, onToggleManual }: {
   storeKey: string;
   storeName: string;
   revision: number;
   disabled: boolean;
-  ramiLevyBasketUrl: string | null;
   lines: CartLineView[];
   cartItems: CartView['items'];
   onEdit: CartEditHandler;
@@ -55,6 +54,7 @@ export function StoreCheckout({ storeKey, storeName, revision, disabled, ramiLev
   const linkEntry = checkout.productLinks[storeKey];
   const links = linkEntry?.revision === revision ? linkEntry.links : [];
   const notAdded = transfer?.lines.filter(line => line.status !== 'ADDED') ?? [];
+  const stockUnconfirmed = notAdded.some(line => line.status === 'STOCK_UNCONFIRMED');
   const notOnlineCodes = new Set([
     ...links.filter(link => !link.availableOnline && !link.lookupFailed).map(link => checkoutBarcode(link.productCode)),
     ...notAdded.filter(line => line.status === 'NOT_FOUND_ONLINE').map(line => checkoutBarcode(line.productCode))
@@ -62,6 +62,11 @@ export function StoreCheckout({ storeKey, storeName, revision, disabled, ramiLev
   const notOnline = lines
     .filter(line => line.products.some(product => !product.isWeighted && notOnlineCodes.has(checkoutBarcode(product.productId.split(':').at(-1)))))
     .map(line => ({ itemId: line.itemId, product: line.product, reason: t.itemUnavailable }));
+  const unconfirmedCodes = new Set(notAdded.filter(line => line.status === 'STOCK_UNCONFIRMED')
+    .map(line => checkoutBarcode(line.productCode)).filter(Boolean));
+  const unconfirmedLines = lines
+    .filter(line => line.products.some(product => !product.isWeighted && unconfirmedCodes.has(checkoutBarcode(product.productId.split(':').at(-1)))))
+    .map(line => ({ itemId: line.itemId, product: line.product, reason: t.checkoutStockUnconfirmed }));
   const cartLinkLabel = fill(notOnline.length ? t.checkoutOpenAnyway : t.checkoutOpenCart, { store });
 
   async function run(kind: Working, action: () => Promise<void>) {
@@ -152,6 +157,14 @@ export function StoreCheckout({ storeKey, storeName, revision, disabled, ramiLev
         <div role="status" className="space-y-0.5 px-1 text-xs text-muted-foreground">
           <p>{fill(t.checkoutResult, { added: transfer.added, total: transfer.lines.length, store })}</p>
           {notAdded.length > 0 && <p className="text-gold-foreground">{t.checkoutReviewItems}</p>}
+          {stockUnconfirmed && (
+            <>
+              <p className="text-gold-foreground">{t.checkoutStockUnconfirmed}</p>
+              <StoreSubstitutes key={revision} storeKey={storeKey} items={unconfirmedLines} cartItems={cartItems} revision={revision}
+                busy={disabled} onEdit={onEdit} onAsk={onAsk} onlineOnly />
+              {linked && <Button size="sm" variant="ghost" disabled={busy} onClick={() => checkout.retry(storeKey)}>{t.checkoutRetry}</Button>}
+            </>
+          )}
           {transfer.removed > 0 && <p>{fill(t.checkoutRemoved, { count: transfer.removed })}</p>}
         </div>
       )}
@@ -238,15 +251,6 @@ export function StoreCheckout({ storeKey, storeName, revision, disabled, ramiLev
         </div>
       )}
 
-      {manual && ramiLevyBasketUrl && notOnline.length === 0 && (
-        <details className="rounded-xl border border-border/70 p-3">
-          <summary className="cursor-pointer text-sm font-medium">{t.checkoutRamiLevyLoad}</summary>
-          <p className="my-2 text-xs text-muted-foreground">{t.checkoutRamiLevyLoadHint}</p>
-          <Button asChild size="sm" variant="outline">
-            <RetailerCartLink href={busy ? undefined : ramiLevyBasketUrl} aria-disabled={busy}><ExternalLink />{t.checkoutContinueToStore}</RetailerCartLink>
-          </Button>
-        </details>
-      )}
     </section>
   );
 }

@@ -1,5 +1,5 @@
 import type { ProductLink, StoreRetailer, TransferLine } from '@/lib/checkout/types';
-import { ramiLevyOnlineStock, shufersalOnlineStock } from '@/lib/checkout/stock';
+import { ramiLevyOnlineStock, shufersalOnlineStock, type OnlineStock } from '@/lib/checkout/stock';
 
 // Product links on the stores' own websites, resolved with plain HTTP (no browser), so they work on
 // every host and every device. Checked against the live sites on 2026-11-25:
@@ -18,8 +18,8 @@ const REQUEST_TIMEOUT_MS = 15_000;
 
 type FetchLike = typeof fetch;
 
-const globalStore = globalThis as typeof globalThis & { __smartcartShufersalCodes?: Map<string, { code: string | null; at: number }> };
-const shufersalCodes = (globalStore.__smartcartShufersalCodes ??= new Map());
+type ShufersalOffer = { code: string | null; stock: OnlineStock };
+const shufersalOffers = new Map<string, ShufersalOffer & { at: number }>();
 
 /** Shufersal online code candidates for a price-list barcode, most likely first. */
 export function shufersalCodeCandidates(productCode: string): string[] {
@@ -53,36 +53,47 @@ export function ramiLevyBasketUrl(products: ReadonlyArray<{ productCode: string 
 }
 
 /** The Shufersal online code of a barcode, or null when Shufersal does not sell it online. */
-export async function resolveShufersalCode(productCode: string, fetchImpl: FetchLike = fetch): Promise<string | null> {
-  const cached = shufersalCodes.get(productCode);
-  if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.code;
-  let found: string | null = null;
+async function resolveShufersalOffer(productCode: string, fetchImpl: FetchLike, fresh: boolean): Promise<ShufersalOffer> {
+  const cached = shufersalOffers.get(productCode);
+  if (!fresh && cached && Date.now() - cached.at < CACHE_TTL_MS) return cached;
+  let found: ShufersalOffer = { code: null, stock: 'unknown' };
   let lookupError: unknown;
   for (const code of shufersalCodeCandidates(productCode)) {
-    const response = await fetchImpl(shufersalProductUrl(code), {
+    const init = {
       method: 'GET',
-      redirect: 'manual',
-      cache: 'no-store',
+      redirect: 'manual' as const,
+      cache: 'no-store' as const,
       headers: { 'User-Agent': USER_AGENT },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
-    }).catch(error => { lookupError = error; return null; });
+    };
+    let response = await fetchImpl(shufersalProductUrl(code), init).catch(error => { lookupError = error; return null; });
     if (!response) continue;
+    if (fresh && [301, 302].includes(response.status)) {
+      const location = response.headers.get('location');
+      const target = location && URL.parse(location, SHUFERSAL);
+      if (target && target.origin === new URL(SHUFERSAL).origin && target.pathname.startsWith('/online/') && target.pathname.includes('/p/')) {
+        void response.body?.cancel().catch(() => {});
+        response = await fetchImpl(target, init).catch(error => { lookupError = error; return null; });
+        if (!response) continue;
+      }
+    }
     if (response.status === 200) {
       const stock = shufersalOnlineStock(await response.text());
-      if (stock !== 'outOfStock') found = code;
+      found = { code: stock === 'outOfStock' ? null : code, stock };
       lookupError = undefined;
       break;
     }
     // A redirect does not include the offer. Never await cancellation of a teed body.
     void response.body?.cancel().catch(() => {});
     if (response.status === 301 || response.status === 302) {
-      found = code;
+      found = { code, stock: 'unknown' };
+      lookupError = undefined;
       break;
     }
     if (response.status !== 404) lookupError = new Error(`Shufersal answered HTTP ${response.status}.`);
   }
-  if (!found && lookupError) throw lookupError;
-  shufersalCodes.set(productCode, { code: found, at: Date.now() });
+  if (!found.code && lookupError) throw lookupError;
+  if (!fresh) shufersalOffers.set(productCode, { ...found, at: Date.now() });
   return found;
 }
 
@@ -113,7 +124,7 @@ export async function lookupRamiLevyItems(barcodes: string[], store: number, fet
 export async function resolveProductLinks(
   retailer: StoreRetailer,
   lines: TransferLine[],
-  options: { ramiLevyStore: number; fetch?: FetchLike }
+  options: { ramiLevyStore: number; fetch?: FetchLike; fresh?: boolean }
 ): Promise<ProductLink[]> {
   const fetchImpl = options.fetch ?? fetch;
   if (retailer === 'rami_levy') {
@@ -130,8 +141,9 @@ export async function resolveProductLinks(
     while (next < lines.length) {
       const index = next++;
       const line = lines[index]!;
-      const code = await resolveShufersalCode(line.productCode, fetchImpl).catch(() => undefined);
-      links[index] = { ...line, onlineCode: code ?? null, availableOnline: Boolean(code), lookupFailed: code === undefined,
+      const offer = await resolveShufersalOffer(line.productCode, fetchImpl, options.fresh ?? false).catch(() => undefined);
+      const code = offer?.code;
+      links[index] = { ...line, onlineCode: code ?? null, availableOnline: Boolean(code), stock: offer?.stock, lookupFailed: !offer,
         url: code ? shufersalProductUrl(code) : shufersalSearchUrl(line.name) };
     }
   };

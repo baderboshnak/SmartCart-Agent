@@ -194,9 +194,11 @@ export async function transferToRamiLevy(
 
   const { found, store } = await settled(page, () => page.evaluate(async ({ barcodes, fallbackStore }) => {
     const nuxt = (window as unknown as { $nuxt: { $store: { state: { cart: { storeId: number | null } } } } }).$nuxt;
-    const store = Number(nuxt.$store.state.cart.storeId) || fallbackStore;
+    const selected = Number(nuxt.$store.state.cart.storeId);
+    const hasSelected = Number.isInteger(selected) && selected > 0;
+    const store = hasSelected ? selected : fallbackStore;
     // Only removals: nothing to look up.
-    if (!barcodes.length) return { found: [] as Array<[string, { id: string; branches: unknown }]>, store };
+    if (!barcodes.length || !hasSelected) return { found: [] as Array<[string, { id: string; branches: unknown }]>, store };
     const response = await fetch('/api/catalog', {
       method: 'POST',
       credentials: 'include',
@@ -223,10 +225,10 @@ export async function transferToRamiLevy(
 
   // Set the requested quantities and take out what an earlier transfer added that the basket no
   // longer has. Everything else the customer keeps in the account cart stays.
-  const ids = new Map(found.flatMap(([barcode, offer]) =>
-    ramiLevyOnlineStock(offer.branches, store) === 'outOfStock' ? [] : [[barcode, offer.id] as const]));
+  const stock = new Map(found.map(([barcode, offer]) => [barcode, ramiLevyOnlineStock(offer.branches, store)]));
+  const ids = new Map(found.flatMap(([barcode, offer]) => stock.get(barcode) === 'inStock' ? [[barcode, offer.id] as const] : []));
   const kept = new Set(ids.values());
-  const keptCodes = new Set(keep.map(stripZeros));
+  const keptCodes = new Set([...keep.map(stripZeros), ...Object.keys(wanted).filter(code => (stock.get(code) ?? 'unknown') === 'unknown')]);
   const stale = Object.entries(managed)
     .filter(([id, entry]) => !kept.has(id) && !keptCodes.has(stripZeros(entry.productCode)) && original.get(id) === entry.quantity)
     .map(([id]) => id);
@@ -235,7 +237,7 @@ export async function transferToRamiLevy(
     .filter(([, entry]) => keptCodes.has(stripZeros(entry.productCode))).map(([id]) => id)]);
   const existing = existingProducts(original.keys(), ownedBySmartCart, options);
   if (existing.ask) return { lines: [], managed, removed: 0, keptExisting: existing.keptExisting, existing: existing.ask };
-  stale.push(...existing.remove);
+  if (ids.size === Object.keys(wanted).length) stale.push(...existing.remove);
   const quantities = new Map(original);
   for (const id of stale) quantities.delete(id);
   for (const [barcode, id] of ids) quantities.set(id, wanted[barcode]!);
@@ -265,6 +267,9 @@ export async function transferToRamiLevy(
     const barcode = stripZeros(line.productCode);
     const id = ids.get(barcode);
     const url = ramiLevySearchUrl(id ? line.productCode : line.name);
+    if ((stock.get(barcode) ?? 'unknown') === 'unknown') {
+      return { ...line, url, status: 'STOCK_UNCONFIRMED' as const, detail: 'Rami Levy did not confirm live stock for this product and delivery branch.' };
+    }
     if (!id) return { ...line, url, status: 'NOT_FOUND_ONLINE' as const, detail: `No fixed package found in Rami Levy online store ${store}` };
     const expected = wanted[barcode]!;
     const quantity = saved?.get(id) ?? 0;

@@ -43,17 +43,20 @@ export async function checkBasketStock(db: Db, result: BasketResult, files: Quan
   return { confirmed, unavailable };
 }
 
-/** If the retailer rejects a selected product, use confirmed alternatives for that line in that store. */
-export function applyBasketStock(files: QuantityPriceOptions[], result: BasketResult, stock: Awaited<ReturnType<typeof checkBasketStock>>): void {
-  if (!stock.unavailable.size) return;
+/** Prefer stock-confirmed options when they can cover the same line in the same store. */
+export function applyBasketStock(files: QuantityPriceOptions[], result: BasketResult, stock: Awaited<ReturnType<typeof checkBasketStock>>): boolean {
   const affected = new Set(result.storeComparisons.flatMap(store => [store.cheapest, store.preferencesFirst]
     .flatMap(basket => basket.items.filter(line => line.products.some(product => stock.unavailable.has(product.productId)))
       .map(line => `${store.storeKey}:${line.itemIndex}`))));
+  let changed = false;
   files.forEach((file, index) => {
     for (const store of file.stores) {
-      const needsConfirmedReplacement = affected.has(`${store.storeKey}:${index}`);
-      store.options = store.options.filter(option => !stock.unavailable.has(option.productId) &&
-        (!needsConfirmedReplacement || Object.hasOwn(stock.confirmed, option.productId)));
+      const available = store.options.filter(option => !stock.unavailable.has(option.productId));
+      const confirmed = available.filter(option => Object.hasOwn(stock.confirmed, option.productId));
+      const options = confirmed.length || affected.has(`${store.storeKey}:${index}`) ? confirmed : available;
+      if (options.length === store.options.length) continue;
+      changed = true;
+      store.options = options;
       if (store.bestFixedPackage && !store.options.includes(store.bestFixedPackage)) {
         store.bestFixedPackage = store.options.find(option => option.status === 'CALCULATED_FIXED_PACKAGES') ?? null;
       }
@@ -61,6 +64,7 @@ export function applyBasketStock(files: QuantityPriceOptions[], result: BasketRe
     }
     file.optionCount = file.stores.reduce((total, store) => total + store.options.length, 0);
   });
+  return changed;
 }
 
 export function hasConfirmedBasketStock(basket: Basket, calculation: CartCalculation | null): boolean {

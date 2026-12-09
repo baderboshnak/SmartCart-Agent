@@ -224,8 +224,15 @@ const publicView = ({ name, imageUrl, imageFromSupplier, url, online, offer }: S
 });
 
 /** The store's own name, photo and page for catalog products, by product id. Unknown ids are left out. */
-export async function supplierProducts(db: Db, ids: string[], options?: { signal?: AbortSignal }): Promise<Record<string, SupplierProduct>> {
+export async function supplierProducts(db: Db, ids: string[], options?: { signal?: AbortSignal; fresh?: boolean }): Promise<Record<string, SupplierProduct>> {
   const records = [...(await findProductsByIds(db, ids)).values()];
+  if (options?.fresh) {
+    const offers = await fetchMissing(records.slice(0, MAX_FETCHES_PER_CALL), options.signal);
+    return Object.fromEntries(records.flatMap(record => {
+      const offer = offers.get(keyOf(record));
+      return offer ? [[record._id, publicView(offer)]] : [];
+    }));
+  }
   const now = Date.now();
   const byKey = new Map<string, Cached>();
   const wanted = new Map<string, CatalogRecord>();

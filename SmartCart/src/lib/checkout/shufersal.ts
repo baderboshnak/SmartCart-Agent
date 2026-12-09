@@ -93,6 +93,10 @@ export async function transferToShufersal(
   page: Page, products: ProductLink[], options: StoreTransferOptions = {}
 ): Promise<StoreTransferOutcome> {
   const { managed = {}, keep = [] } = options;
+  const verified = products.filter(product => product.onlineCode && product.stock === 'inStock');
+  const pending = products.filter(product => product.lookupFailed || (product.onlineCode && product.stock !== 'inStock'));
+  const pendingCodes = pending.flatMap(product => product.productCode ? [product.productCode] : []);
+  const unconfirmed = new Set(pending);
   // Any Shufersal page carries the session cookies and the CSRF meta tags the endpoints need.
   await page.goto(BASE, { waitUntil: 'domcontentloaded' });
   const signedIn = await page.evaluate(() => /\/logout/u.test(document.body.innerHTML)).catch(() => false) ||
@@ -100,8 +104,8 @@ export async function transferToShufersal(
   if (!signedIn) throw new StoreError('Your Shufersal login has expired. Log in again.', 'STORE_NOT_LOGGED_IN');
 
   const before = await readCart(page);
-  const kept = new Set(products.map(product => product.onlineCode).filter((code): code is string => Boolean(code)));
-  const keptCodes = new Set(keep);
+  const kept = new Set(verified.map(product => product.onlineCode).filter((code): code is string => Boolean(code)));
+  const keptCodes = new Set([...keep, ...pendingCodes]);
   const staleCodes = Object.entries(managed)
     .filter(([code, entry]) => !kept.has(code) && !keptCodes.has(entry.productCode) && before[code]?.quantity === entry.quantity)
     .map(([code]) => code);
@@ -110,10 +114,10 @@ export async function transferToShufersal(
     .filter(([, entry]) => keptCodes.has(entry.productCode)).map(([code]) => code)]);
   const existing = existingProducts(Object.keys(before), ownedBySmartCart, options);
   if (existing.ask) return { lines: [], managed, removed: 0, keptExisting: existing.keptExisting, existing: existing.ask };
-  staleCodes.push(...existing.remove);
+  if (verified.length === products.length) staleCodes.push(...existing.remove);
 
   const failedWrites = new Set<string>();
-  for (const product of products) {
+  for (const product of verified) {
     const code = product.onlineCode;
     if (!code || before[code]?.quantity === product.packageCount) continue;
     try {
@@ -135,11 +139,14 @@ export async function transferToShufersal(
   // Still remember what could not be removed (the next transfer tries again) and what another order keeps.
   const nextManaged: ManagedItems = Object.fromEntries(Object.entries(managed).filter(([code, entry]) =>
     stale.some(line => line.code === code && after[code]) || (!kept.has(code) && keptCodes.has(entry.productCode))));
-  for (const { onlineCode, packageCount, productCode } of products) {
+  for (const { onlineCode, packageCount, productCode } of verified) {
     if (onlineCode && productCode && after[onlineCode]?.quantity === packageCount) nextManaged[onlineCode] = { quantity: packageCount, productCode };
   }
-  const lines = products.map(({ onlineCode, availableOnline: _available, lookupFailed, ...line }) => {
-    if (lookupFailed) return { ...line, status: 'FAILED' as const, detail: 'Could not check this product on Shufersal Online.' };
+  const lines = products.map(product => {
+    const { onlineCode, availableOnline: _available, stock: _stock, lookupFailed: _lookupFailed, ...line } = product;
+    if (unconfirmed.has(product)) {
+      return { ...line, status: 'STOCK_UNCONFIRMED' as const, detail: 'Shufersal did not confirm live stock for this product.' };
+    }
     if (!onlineCode) return { ...line, status: 'NOT_FOUND_ONLINE' as const, detail: 'Not sold on Shufersal Online' };
     const quantity = after[onlineCode]?.quantity ?? 0;
     if (quantity === line.packageCount) return { ...line, status: 'ADDED' as const, detail: null };

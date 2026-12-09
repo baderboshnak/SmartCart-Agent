@@ -102,7 +102,7 @@ npm run db:migrate -- --source .\keshet.json
 
 For another chain use `npm run catalog:price-full -- --retailer <retailer-id> --source <PriceFull.gz> --output <catalog.json>`. Supported IDs are `carrefour`, `bitan`, `quik`, `victory`, `tiv_taam`, `mahsanei_hashuk`, `shuk_hayir`, `super_sapir`, `super_yuda`, `politzer`, `het_cohen`, `fresh_market`, and `keshet_teamim`.
 
-Set `SMARTCART_WIZSTORE_CART_LINK_KEY` on the SmartCart web server to a WizStore API key licensed for SmartCart, then redeploy. Existing deployments can use their `SMARTCART_KESHET_CART_LINK_KEY`. SmartCart sends the verified basket’s barcodes and package counts when the shopper requests a link. The shopper confirms the items and checks out on the retailer’s site. [WizStore cart link documentation](https://wizstore.co.il/developers) · [API terms](https://wizstore.co.il/api-terms).
+Set `SMARTCART_WIZSTORE_CART_LINK_KEY` on the SmartCart web server to a WizStore API key licensed for SmartCart, then redeploy. Existing deployments can use their `SMARTCART_KESHET_CART_LINK_KEY`. Before requesting a link, SmartCart requires fresh stock confirmation from the selected retailer for every line. WizStore provides the cart link, so chains without a live stock integration open their storefront directly. The shopper confirms the items and checks out on the retailer’s site. [WizStore cart link documentation](https://wizstore.co.il/developers) · [API terms](https://wizstore.co.il/api-terms).
 
 At runtime the application reads products only from MongoDB. If the database is unreachable, requests fail with `DATABASE_UNAVAILABLE`; there is no fallback to a local file.
 

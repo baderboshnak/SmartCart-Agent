@@ -247,8 +247,7 @@ export class CartPipeline {
     let result = optimizeCart(files, plan, cart.mode, cart.maxPremiumPct);
     const stock = productionStoreKeys() ? await checkBasketStock(db, result, files) : null;
     signal?.throwIfAborted();
-    if (stock?.unavailable.size) {
-      applyBasketStock(files, result, stock);
+    if (stock && (stock.unavailable.size || Object.keys(stock.confirmed).length) && applyBasketStock(files, result, stock)) {
       result = optimizeCart(files, plan, cart.mode, cart.maxPremiumPct);
     }
     const split = optimizeSplit(files, plan, cart.mode, cart.maxPremiumPct);

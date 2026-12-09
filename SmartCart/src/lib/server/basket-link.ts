@@ -1,10 +1,13 @@
 import { z } from 'zod';
 import { prepareWizStoreHandoff, wizStoreCartLinkKey } from '@/lib/checkout/wizstore-handoff';
+import { supplierProducts } from '@/lib/catalog/supplier-products';
+import { wizStoreRetailer } from '@/lib/checkout/wizstore-retailers';
 import { getOrCreateCart } from '@/lib/db/carts.repository';
 import { getDb } from '@/lib/db/mongodb';
 import { assertSameOrigin, errorResponse, json, readJson } from '@/lib/server/http';
 import { requireSession } from '@/lib/server/session-cookie';
-import { AppError, ValidationError } from '@/lib/shared/errors';
+import { AppError, ConflictError, ValidationError } from '@/lib/shared/errors';
+import { shownBaskets } from '@/lib/shopping/optimizer';
 
 const requestSchema = z.object({
   expectedRevision: z.number().int().nonnegative(),
@@ -23,7 +26,16 @@ export async function basketLinkResponse(request: Request, keshetOnly = false): 
       throw new ValidationError('Choose a complete basket from Keshet Teamim first.');
     }
     const cart = await getOrCreateCart(db, session._id);
-    const link = await prepareWizStoreHandoff(cart, expectedRevision, storeKey, key);
+    if (cart.revision !== expectedRevision) throw new ConflictError();
+    const basket = shownBaskets(cart).parts.find(part => part.storeKey === storeKey);
+    if (!basket || !wizStoreRetailer(basket.retailer)) throw new ValidationError('Choose a complete basket from a supported store first.');
+    const ids = [...new Set(basket.items.flatMap(item => item.products.map(product => product.productId)))];
+    const stock = await supplierProducts(db, ids, { fresh: true, signal: AbortSignal.timeout(5_000) });
+    if (!ids.length || !ids.every(id => stock[id]?.offer?.stock === 'inStock')) {
+      throw new AppError('The retailer did not confirm live stock. The basket was not sent.', { status: 409, code: 'CHECKOUT_STOCK_UNCONFIRMED' });
+    }
+    const latest = await getOrCreateCart(db, session._id);
+    const link = await prepareWizStoreHandoff(latest, expectedRevision, storeKey, key);
     return json(link);
   } catch (error) {
     if (keshetOnly && error instanceof AppError && error.code === 'BASKET_LINK_UNAVAILABLE') {

@@ -32,6 +32,7 @@ export function localizedError(t: Messages, error: unknown, fallback = t.generic
   switch (value?.code) {
     case 'KESHET_HANDOFF_UNAVAILABLE':
     case 'BASKET_LINK_UNAVAILABLE': return t.basketLinkError;
+    case 'CHECKOUT_STOCK_UNCONFIRMED': return t.checkoutStockUnconfirmed;
     case 'CART_CONFLICT': return t.conflict;
     case 'STORE_NOT_LOGGED_IN': return t.retailerExpired;
     case 'STORE_LOGIN_FAILED': return t.lang === 'en' ? value.message || t.retailerLoginError : t.retailerLoginError;

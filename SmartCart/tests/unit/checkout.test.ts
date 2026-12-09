@@ -105,11 +105,13 @@ test('pricing replaces an out-of-stock choice using only confirmed offers for th
   const result = { storeComparisons: [{ storeKey, cheapest: basket, preferencesFirst: basket }] } as unknown as BasketResult;
   const affected = { storeKey, options: [unavailable, unknown, confirmed], bestFixedPackage: unavailable };
   const unaffected = { storeKey, options: [unknown] };
-  const files = [{ stores: [affected] }, { stores: [unaffected] }] as unknown as QuantityPriceOptions[];
+  const unchecked = { storeKey, options: [unknown, confirmed], bestFixedPackage: unknown };
+  const files = [{ stores: [affected] }, { stores: [unaffected] }, { stores: [unchecked] }] as unknown as QuantityPriceOptions[];
   applyBasketStock(files, result, { unavailable: new Set([unavailable.productId]), confirmed: { confirmed: new Date().toISOString() } });
   assert.deepEqual(affected.options, [confirmed]);
   assert.equal(affected.bestFixedPackage, confirmed);
   assert.deepEqual(unaffected.options, [unknown]);
+  assert.deepEqual(unchecked.options, [confirmed]);
 });
 
 test('a stale calculation cannot be sent', () => {
@@ -121,7 +123,7 @@ test('a stale calculation cannot be sent', () => {
 test('Shufersal verifies each exact saved quantity even when one update fails', async () => {
   const products: ProductLink[] = [1, 2].map(code => ({
     productCode: String(code), onlineCode: `P_${code}`, name: `Product ${code}`, packageCount: 2,
-    availableOnline: true, url: `https://www.shufersal.co.il/online/he/p/P_${code}`
+    availableOnline: true, stock: 'inStock', url: `https://www.shufersal.co.il/online/he/p/P_${code}`
   }));
   const firstEntry = { entryNumber: '0', quantity: 3 };
   const reads = [true, { P_1: firstEntry }, { P_1: firstEntry, P_2: { entryNumber: '1', quantity: 2 } }];
@@ -142,9 +144,33 @@ test('Shufersal verifies each exact saved quantity even when one update fails', 
   assert.deepEqual(managed, { P_2: { quantity: 2, productCode: '2' } });
 });
 
+test('Shufersal skips unconfirmed stock and preserves the previously managed line', async () => {
+  const products: ProductLink[] = [{
+    productCode: '1', onlineCode: 'P_1', name: 'Product 1', packageCount: 2,
+    availableOnline: true, stock: 'unknown', url: 'https://www.shufersal.co.il/online/he/p/P_1'
+  }];
+  const managed = { P_1: { quantity: 1, productCode: '1' } };
+  const cart = { P_1: { entryNumber: '0', quantity: 1 } };
+  const reads: unknown[] = [true, cart, cart];
+  const updates: unknown[] = [];
+  const page = {
+    goto: async () => {},
+    evaluate: async (_fn: unknown, update?: unknown) => {
+      if (!update) return reads.shift();
+      updates.push(update);
+    }
+  } as unknown as Page;
+
+  const outcome = await transferToShufersal(page, products, { managed, existing: 'replace' });
+  assert.deepEqual(updates, []);
+  assert.deepEqual(outcome.managed, managed);
+  assert.equal(outcome.lines[0]?.status, 'STOCK_UNCONFIRMED');
+});
+
 test('Shufersal removes what an earlier basket added, but not products the customer changed or another order keeps', async () => {
   const products: ProductLink[] = [{
-    productCode: '1', onlineCode: 'P_1', name: 'Product 1', packageCount: 1, availableOnline: true, url: 'https://www.shufersal.co.il/online/he/p/P_1'
+    productCode: '1', onlineCode: 'P_1', name: 'Product 1', packageCount: 1,
+    availableOnline: true, stock: 'inStock', url: 'https://www.shufersal.co.il/online/he/p/P_1'
   }];
   const cart = {
     P_1: { entryNumber: '0', quantity: 1 },
@@ -177,7 +203,8 @@ test('Shufersal removes what an earlier basket added, but not products the custo
 
 test('products already in the store cart wait for the customer: keep them, or replace them with the basket', async () => {
   const products: ProductLink[] = [{
-    productCode: '1', onlineCode: 'P_1', name: 'Product 1', packageCount: 1, availableOnline: true, url: 'https://www.shufersal.co.il/online/he/p/P_1'
+    productCode: '1', onlineCode: 'P_1', name: 'Product 1', packageCount: 1,
+    availableOnline: true, stock: 'inStock', url: 'https://www.shufersal.co.il/online/he/p/P_1'
   }];
   const own = { P_5: { entryNumber: '0', quantity: 2 }, P_6: { entryNumber: '1', quantity: 1 } };
   const fakePage = (reads: unknown[], updates: unknown[]) => ({
@@ -243,6 +270,20 @@ test('Shufersal links use the code whose product page exists, and fall back to a
   assert.deepEqual(links.map(link => [link.onlineCode, link.availableOnline]), [['P_42015', true], ['P_7290012497889', true], [null, false]]);
   assert.equal(links[0]!.url, 'https://www.shufersal.co.il/online/he/p/P_42015');
   assert.match(links[2]!.url, /\/search\?text=/u);
+});
+
+test('Shufersal checkout reads the current canonical product page even with a cached product link', async () => {
+  const lines = [{ productCode: '800897255198', name: 'Product', packageCount: 1 }];
+  const canonical = '/online/he/Product/p/P_800897255198';
+  const redirect = () => new Response(null, { status: 301, headers: { Location: canonical } });
+  const [guest] = await resolveProductLinks('shufersal', lines, { ramiLevyStore: 331, fetch: async () => redirect() });
+  const [checkout] = await resolveProductLinks('shufersal', lines, {
+    ramiLevyStore: 331, fresh: true, fetch: async url => String(url).endsWith(canonical)
+      ? new Response('<link itemprop="availability" href="https://schema.org/InStock">')
+      : redirect()
+  });
+  assert.equal(guest?.stock, 'unknown');
+  assert.equal(checkout?.stock, 'inStock');
 });
 
 test('Rami Levy links come from one barcode lookup in the online store', async () => {

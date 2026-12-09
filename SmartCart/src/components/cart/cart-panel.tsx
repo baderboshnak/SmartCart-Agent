@@ -284,7 +284,7 @@ export function CartPanel({ cart, busy, onEdit, onAsk }: {
         }
         return (
           <StoreCheckout key={part.storeKey} storeKey={part.storeKey} storeName={part.storeName} revision={cart.revision} disabled={busy}
-            ramiLevyBasketUrl={part.ramiLevyBasketUrl} lines={orderLines} cartItems={cart.items}
+            lines={orderLines} cartItems={cart.items}
             onEdit={onEdit} onAsk={onAsk} isSplit={isSplit}
             manual={manualPart?.storeKey === part.storeKey} onToggleManual={() => toggleProductLinks(part.storeKey)} />
         );

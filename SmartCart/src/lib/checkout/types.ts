@@ -1,4 +1,5 @@
 import { AppError } from '@/lib/shared/errors';
+import type { OnlineStock } from './stock';
 
 export const STORE_RETAILERS = ['shufersal', 'rami_levy'] as const;
 export type StoreRetailer = (typeof STORE_RETAILERS)[number];
@@ -29,6 +30,7 @@ export interface ProductLink extends Omit<TransferLine, 'productCode'> {
   /** Product page when the store sells it online; otherwise a search on the store's site. */
   url: string;
   availableOnline: boolean;
+  stock?: OnlineStock;
   /** The store's own product code, when known (Shufersal "P_…", Rami Levy item id). */
   onlineCode: string | null;
   lookupFailed?: boolean;
@@ -36,7 +38,7 @@ export interface ProductLink extends Omit<TransferLine, 'productCode'> {
   weighedGrams?: number;
 }
 
-export type TransferLineStatus = 'ADDED' | 'SENT_UNCONFIRMED' | 'NOT_FOUND_ONLINE' | 'FAILED';
+export type TransferLineStatus = 'ADDED' | 'SENT_UNCONFIRMED' | 'NOT_FOUND_ONLINE' | 'STOCK_UNCONFIRMED' | 'FAILED';
 
 export interface TransferLineResult extends Omit<TransferLine, 'productCode'> {
   productCode: string | null;

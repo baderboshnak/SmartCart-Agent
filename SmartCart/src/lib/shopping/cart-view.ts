@@ -1,6 +1,5 @@
 import type { Basket, SplitBasket } from '@engine/smartcart-basket-optimizer.mjs';
 import { retailerLabel, storeDisplayName } from '@/lib/catalog/normalize';
-import { ramiLevyBasketUrl } from '@/lib/checkout/links';
 import { wizStoreCartLinkKey } from '@/lib/checkout/wizstore-handoff';
 import { wizStoreRetailer } from '@/lib/checkout/wizstore-retailers';
 import { BASKET_CHOICE_MODES, SPLIT_STORE_KEY, type BasketChoiceMode, type Budget, type Cart, type CartItem, type ItemDiagnostics, type Quantity, type ShoppingMode } from '@/lib/shared/types';
@@ -291,14 +290,14 @@ export function toCartView(cart: Cart): CartView {
       stockConfirmed: shown.parts.every(part => hasConfirmedBasketStock(part, calculation)),
       parts: shown.parts.map(part => {
         const retailer = wizStoreRetailer(part.retailer);
-        const available = Boolean(wizStoreCartLinkKey());
+        const available = Boolean(wizStoreCartLinkKey()) && hasConfirmedBasketStock(part, calculation);
         return {
           storeKey: part.storeKey,
           storeName: storeNameOf(part.storeKey),
           retailer: part.retailer,
           totalPriceIls: part.totalPriceIls,
           itemCount: part.items.length,
-          ramiLevyBasketUrl: part.retailer === 'rami_levy' ? ramiLevyBasketUrl(part.items.flatMap(item => item.products.filter(product => !product.package.isWeighted))) : null,
+          ramiLevyBasketUrl: null,
           ...(retailer && { basketLink: { available, storefront: `https://${retailer.storefront}/` } }),
           ...(part.retailer === 'keshet_teamim' && { canLoadKeshetBasket: available })
         };

@@ -44,7 +44,7 @@ export function BasketLinkCheckout({ storeKey, store, revision, storefront, avai
 
   return (
     <section className="space-y-2.5" aria-label={store}>
-      <p className="text-xs text-muted-foreground">{t.basketLinkBranchPrices}</p>
+      <p className="text-xs text-muted-foreground">{available ? t.basketLinkBranchPrices : t.checkoutStockUnconfirmed}</p>
       {available && !result && (
         <Button type="button" className="min-h-11 w-full" disabled={busy || disabled} onClick={() => void prepare()}>
           {busy ? <Loader2 className="animate-spin" /> : <ShoppingCart />}{fill(t.basketLinkLoad, { store })}

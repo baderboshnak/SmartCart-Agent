@@ -241,13 +241,25 @@ export async function transferBasket(
   const storeSession = storeSessionId(checkoutOwnerId, retailer);
 
   const config = getCheckoutConfig();
-  const products = retailer === 'shufersal'
-    ? await guard(retailer, 'links', () => resolveProductLinks(retailer, lines, { ramiLevyStore: config.ramiLevyDefaultStoreId }))
-    : null;
-
   let outcome: { result: StoreTransferOutcome; state: StoreState };
   try {
     outcome = await guard(retailer, 'transfer', () => withStoreContext(storeSession, saved.state, async page => {
+      // Use the connected customer's retailer session, not a cached guest listing.
+      const products = retailer === 'shufersal' ? await resolveProductLinks(retailer, lines, {
+        ramiLevyStore: config.ramiLevyDefaultStoreId,
+        fresh: true,
+        fetch: async input => {
+          const response = await page.request.get(String(input), { maxRedirects: 0, timeout: 6_000 });
+          try {
+            const location = response.headers().location;
+            return new Response(response.ok() && response.status() === 200 ? await response.text() : null, {
+              status: response.status(), headers: location ? { Location: location } : {}
+            });
+          } finally {
+            await response.dispose();
+          }
+        }
+      }) : null;
       const latest = await getOrCreateCart(db, sessionId);
       if (latest.revision !== cart.revision) throw new ConflictError();
       return products ? transferToShufersal(page, products, transferOptions) : transferToRamiLevy(page, lines, config.ramiLevyDefaultStoreId, transferOptions);

@@ -51,7 +51,7 @@ export async function searchItemCandidates(db: Db, item: EngineItem, options: { 
     : null;
   const found = byCode
     ? { products: byCode, totalMatched: byCode.length, truncated: false }
-    : await findProducts(db, { terms: item.searchTerms, storeKeys: options.storeKeys, limit: options.limit ?? ITEM_CANDIDATE_LIMIT });
+    : await findProducts(db, { terms: item.searchTerms, storeKeys: options.storeKeys, limit: options.limit ?? ITEM_CANDIDATE_LIMIT, balanceByStore: true });
   const perStore: Record<string, number> = {};
   for (const record of found.products) {
     const label = `${retailerLabel(record.retailer)} ${record.storeId}`;
@@ -85,7 +85,7 @@ const EXPLORE_POOL = 400;
  */
 export async function exploreProducts(db: Db, terms: string[], options: { storeKeys?: string[]; limit?: number } = {}): Promise<{ totalMatched: number; results: CompactProduct[] }> {
   const limit = Math.min(options.limit ?? 15, 30);
-  const found = await findProducts(db, { terms, storeKeys: options.storeKeys, limit: EXPLORE_POOL });
+  const found = await findProducts(db, { terms, storeKeys: options.storeKeys, limit: EXPLORE_POOL, balanceByStore: true });
   const storeKeys = options.storeKeys?.length ? options.storeKeys : [...new Set(found.products.map(storeKeyOf))];
   const query = terms.find(term => tokenize(term).length) ?? '';
   const rankings = await Promise.all(storeKeys.slice(0, 4).map(storeKey => supplierRanking(db, storeKey, query)));

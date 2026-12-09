@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { test } from 'node:test';
 import type { Page } from 'playwright';
 import { decryptJson, encryptJson, parseSessionKey } from '@/lib/checkout/crypto';
-import { prepareKeshetHandoff } from '@/lib/checkout/keshet-handoff';
+import { prepareWizStoreHandoff } from '@/lib/checkout/wizstore-handoff';
 import { ramiLevyBasketUrl, resolveProductLinks, shufersalCodeCandidates } from '@/lib/checkout/links';
 import { basketTransferLines } from '@/lib/checkout/service';
 import { transferToShufersal } from '@/lib/checkout/shufersal';
@@ -58,14 +58,27 @@ test('Keshet Teamim hands off the verified basket with exact quantities and list
     assert.equal(new Headers(init?.headers).get('x-api-key'), 'fixture-key');
     return Response.json({ data: { url, add_manually: ['Eggs'] } });
   };
-  await assert.rejects(prepareKeshetHandoff(cart, 6, store, 'fixture-key', provider), /cart changed/u);
-  await assert.rejects(prepareKeshetHandoff(cart, 7, 'keshet_teamim:1:001:020', 'fixture-key', provider), /complete basket/u);
-  assert.deepEqual(await prepareKeshetHandoff(cart, 7, store, 'fixture-key', provider), {
+  await assert.rejects(prepareWizStoreHandoff(cart, 6, store, 'fixture-key', provider), /cart changed/u);
+  await assert.rejects(prepareWizStoreHandoff(cart, 7, 'keshet_teamim:1:001:020', 'fixture-key', provider), /complete basket/u);
+  assert.deepEqual(await prepareWizStoreHandoff(cart, 7, store, 'fixture-key', provider), {
     url, addManually: ['Apples', 'Eggs'], replacesExistingCart: false
   });
   assert.equal(requests, 1);
-  await assert.rejects(prepareKeshetHandoff(cart, 7, store, 'fixture-key', async () =>
-    Response.json({ data: { url: 'https://www.keshet-teamim.co.il.example.com/' } })), /Could not prepare/u);
+  await assert.rejects(prepareWizStoreHandoff(cart, 7, store, 'fixture-key', async () =>
+    Response.json({ data: { url: 'https://www.victoryonline.co.il/' } })), /Could not prepare/u);
+});
+
+test('WizStore uses the selected retail chain and permits its own storefront only', async () => {
+  const packed = { ...product('7290000041445', 2), package: { isWeighted: false } };
+  const cart = cartWithBasket('victory', [{ products: [packed] }]);
+  const url = 'https://www.victoryonline.co.il/?cart=fixture';
+  const result = await prepareWizStoreHandoff(cart, cart.revision, 'victory:1:001:039', 'fixture-key', async input => {
+    const request = new URL(String(input));
+    assert.equal(request.searchParams.get('chain'), 'ויקטורי');
+    assert.equal(request.searchParams.get('items'), '2 7290000041445');
+    return Response.json({ data: { url } });
+  });
+  assert.equal(result.url, url);
 });
 
 test('a stale calculation cannot be sent', () => {

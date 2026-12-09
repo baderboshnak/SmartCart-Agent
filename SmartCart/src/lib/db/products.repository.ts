@@ -54,14 +54,25 @@ export interface ProductSearchResult {
 }
 
 /** Bounded, projected search. Results are original catalog records in a stable order. */
-export async function findProducts(db: Db, options: { terms: string[]; storeKeys?: string[]; limit: number }): Promise<ProductSearchResult> {
+export async function findProducts(db: Db, options: { terms: string[]; storeKeys?: string[]; limit: number; balanceByStore?: boolean }): Promise<ProductSearchResult> {
   const limit = Math.max(1, Math.min(options.limit, MAX_SEARCH_LIMIT));
   const filter = buildSearchFilter(searchPhrases(options.terms), options.storeKeys);
   const products = collections.products(db);
-  const [totalMatched, rows] = await Promise.all([
+  const [totalMatched, firstRows] = await Promise.all([
     products.countDocuments(filter),
     products.find(filter, { projection: CATALOG_RECORD_PROJECTION }).sort({ _id: 1 }).limit(limit).toArray()
   ]);
+  // Keep the candidate limit while giving each matching branch a chance to
+  // contribute. A global _id sort otherwise fills the limit with early chains.
+  const rows = options.balanceByStore && totalMatched > firstRows.length && options.storeKeys?.length !== 1
+    ? await products.aggregate<ProductDocument>([
+      { $match: filter },
+      { $setWindowFields: { partitionBy: '$storeKey', sortBy: { _id: 1 }, output: { storePosition: { $documentNumber: {} } } } },
+      { $sort: { storePosition: 1, _id: 1 } },
+      { $limit: limit },
+      { $project: { ...CATALOG_RECORD_PROJECTION, storePosition: 0 } }
+    ]).toArray()
+    : firstRows;
   return { products: rows as unknown as CatalogRecord[], totalMatched, truncated: totalMatched > rows.length };
 }
 

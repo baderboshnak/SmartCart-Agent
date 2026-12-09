@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { tokenize } from '@engine/smartcart-search.mjs';
 import type { CatalogRecord } from '@engine/engine-types.mjs';
+import { RETAILER_LABELS, type RetailerLabelKey } from './retailer-labels';
 
 const identifier = z.string().trim().min(1).max(64).refine(value => !value.includes(':'), 'must not contain ":"');
 const twoDecimals = (value: number) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-7;
@@ -51,14 +52,9 @@ export interface ProductDocument extends CatalogRecord {
   updatedAt: Date;
 }
 
-export const RETAILER_LABELS: Record<string, string> = {
-  shufersal: 'Shufersal',
-  rami_levy: 'Rami Levy',
-  keshet_teamim: 'Keshet Teamim'
-};
-
 export function retailerLabel(retailer: string): string {
-  return RETAILER_LABELS[retailer] ?? retailer.replace(/_/gu, ' ').replace(/\b\p{L}/gu, letter => letter.toUpperCase());
+  if (Object.hasOwn(RETAILER_LABELS, retailer)) return RETAILER_LABELS[retailer as RetailerLabelKey];
+  return retailer.replace(/_/gu, ' ').replace(/\b\p{L}/gu, letter => letter.toUpperCase());
 }
 
 /** Display names are derived from known identifiers. Addresses are never invented. */

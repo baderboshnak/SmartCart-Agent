@@ -2,10 +2,8 @@ import { z } from 'zod';
 import { AppError, ConflictError, ValidationError } from '@/lib/shared/errors';
 import type { Cart } from '@/lib/shared/types';
 import { shownBaskets } from '@/lib/shopping/optimizer';
+import { wizStoreRetailer } from '@/lib/checkout/wizstore-retailers';
 
-export const KESHET_RETAILER = 'keshet_teamim';
-const KESHET_CHAIN = 'קשת טעמים';
-const KESHET_ORIGINS = new Set(['https://www.keshet-teamim.co.il', 'https://keshet-teamim.co.il']);
 const providerResponse = z.object({
   data: z.object({
     url: z.string().nullable(),
@@ -14,22 +12,23 @@ const providerResponse = z.object({
   })
 });
 
-export interface KeshetHandoff {
+export interface WizStoreHandoff {
   url: string | null;
   addManually: string[];
   replacesExistingCart: boolean;
 }
 
-export function keshetHandoffConfigured(): boolean {
-  return Boolean(process.env.SMARTCART_KESHET_CART_LINK_KEY?.trim());
+export function wizStoreCartLinkKey(): string | undefined {
+  return process.env.SMARTCART_WIZSTORE_CART_LINK_KEY?.trim() || process.env.SMARTCART_KESHET_CART_LINK_KEY?.trim();
 }
 
 /** Build a link only for the verified basket shown to this customer. */
-export async function prepareKeshetHandoff(cart: Cart, expectedRevision: number, storeKey: string,
-  key: string, fetchImpl = fetch): Promise<KeshetHandoff> {
+export async function prepareWizStoreHandoff(cart: Cart, expectedRevision: number, storeKey: string,
+  key: string, fetchImpl = fetch): Promise<WizStoreHandoff> {
   if (cart.revision !== expectedRevision) throw new ConflictError();
-  const basket = shownBaskets(cart).parts.find(part => part.storeKey === storeKey && part.retailer === KESHET_RETAILER);
-  if (!basket) throw new ValidationError('Choose a complete basket from Keshet Teamim first.');
+  const basket = shownBaskets(cart).parts.find(part => part.storeKey === storeKey);
+  const retailer = basket && wizStoreRetailer(basket.retailer);
+  if (!basket || !retailer) throw new ValidationError('Choose a complete basket from a supported store first.');
 
   const addManually = new Set<string>();
   const quantities = new Map<string, number>();
@@ -41,17 +40,17 @@ export async function prepareKeshetHandoff(cart: Cart, expectedRevision: number,
       continue;
     }
     const count = (quantities.get(code) ?? 0) + product.packageCount;
-    if (!Number.isSafeInteger(count)) throw new ValidationError('The Keshet Teamim basket has an invalid quantity.');
+    if (!Number.isSafeInteger(count)) throw new ValidationError('The basket has an invalid quantity.');
     quantities.set(code, count);
   }
   if (!quantities.size) return { url: null, addManually: [...addManually], replacesExistingCart: false };
-  if (quantities.size > 120) throw new ValidationError('Keshet Teamim basket links support up to 120 different products.');
+  if (quantities.size > 120) throw new ValidationError('Basket links support up to 120 different products.');
 
   const endpoint = new URL('https://wizstore.co.il/api/v1/cart-link');
-  endpoint.searchParams.set('chain', KESHET_CHAIN);
+  endpoint.searchParams.set('chain', retailer.chain);
   endpoint.searchParams.set('items', [...quantities].map(([code, count]) => `${count} ${code}`).join('|'));
-  const unavailable = () => new AppError('Could not prepare the Keshet Teamim basket link.', {
-    status: 503, code: 'KESHET_HANDOFF_UNAVAILABLE'
+  const unavailable = () => new AppError('Could not prepare the basket link.', {
+    status: 503, code: 'BASKET_LINK_UNAVAILABLE'
   });
   const response = await fetchImpl(endpoint, {
     headers: { 'x-api-key': key, Accept: 'application/json' },
@@ -63,7 +62,11 @@ export async function prepareKeshetHandoff(cart: Cart, expectedRevision: number,
   const { url, add_manually, replaces_existing_cart } = result.data.data;
   if (url) {
     const target = URL.parse(url);
-    if (!target || target.username || target.password || !KESHET_ORIGINS.has(target.origin)) throw unavailable();
+    if (!target || target.protocol !== 'https:' || target.port || target.username || target.password ||
+        target.hostname.replace(/^www\./u, '') !== retailer.storefront.replace(/^www\./u, '')) {
+      console.warn('[smartcart] WizStore returned an unrecognized storefront', basket.retailer, target?.hostname);
+      throw unavailable();
+    }
   }
   for (const item of add_manually ?? []) addManually.add(item);
   return { url, addManually: [...addManually], replacesExistingCart: replaces_existing_cart ?? false };

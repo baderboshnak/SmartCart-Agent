@@ -1,13 +1,18 @@
 import { fill } from '@/lib/client/format';
 import type { Messages } from './messages';
+import { RETAILER_LABELS, type RetailerLabelKey } from '@/lib/catalog/retailer-labels';
+
+const retailerByLabel = new Map<string, RetailerLabelKey>(
+  Object.entries(RETAILER_LABELS).map(([retailer, label]) => [label, retailer as RetailerLabelKey])
+);
 
 export function localizedStore(t: Messages, name: string): string {
   return name.split(' + ').map(segment => {
-    const parts = /^(Shufersal|Rami Levy|Keshet Teamim)(?: · store (.+))?$/u.exec(segment);
-    if (!parts) return segment;
-    const retailer = parts[1] === 'Shufersal' ? 'shufersal' : parts[1] === 'Rami Levy' ? 'rami_levy' : 'keshet_teamim';
+    const [label, branch] = segment.split(' · store ');
+    const retailer = retailerByLabel.get(label ?? '');
+    if (!retailer) return segment;
     const store = t.retailerNames[retailer];
-    return parts[2] ? fill(t.storeBranch, { store, branch: parts[2] }) : store;
+    return branch ? fill(t.storeBranch, { store, branch }) : store;
   }).join(' + ');
 }
 
@@ -25,7 +30,8 @@ export function localizedStoreNote(t: Messages, note: string): string {
 export function localizedError(t: Messages, error: unknown, fallback = t.genericError): string {
   const value = error as { code?: string; message?: string } | null;
   switch (value?.code) {
-    case 'KESHET_HANDOFF_UNAVAILABLE': return t.keshetHandoffError;
+    case 'KESHET_HANDOFF_UNAVAILABLE':
+    case 'BASKET_LINK_UNAVAILABLE': return t.basketLinkError;
     case 'CART_CONFLICT': return t.conflict;
     case 'STORE_NOT_LOGGED_IN': return t.retailerExpired;
     case 'STORE_LOGIN_FAILED': return t.lang === 'en' ? value.message || t.retailerLoginError : t.retailerLoginError;

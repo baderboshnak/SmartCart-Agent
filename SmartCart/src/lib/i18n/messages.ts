@@ -1,4 +1,5 @@
 import type { Language } from './language';
+import { RETAILER_LABELS } from '@/lib/catalog/retailer-labels';
 import { he } from './he';
 import { ar } from './ar';
 import { ru } from './ru';
@@ -260,13 +261,14 @@ const defaults = {
     linksTitle: 'Add the products yourself',
     checkoutManual: 'Add manually at {store}',
     linksSearch: 'Search {store}',
-    retailerNames: { shufersal: 'Shufersal', rami_levy: 'Rami Levy', keshet_teamim: 'Keshet Teamim' },
-    keshetLoadBasket: 'Load basket on Keshet Teamim',
-    keshetOpenStore: 'Open Keshet Teamim',
-    keshetHandoffError: 'Could not prepare the basket link. Try again.',
-    keshetAddManually: 'Add these items on the store’s site',
-    keshetReplacesCart: 'Opening this link replaces your existing retailer cart.',
-    keshetBranchPrices: 'Estimated from the branch’s published prices. Check online prices and availability at the store.',
+    retailerNames: RETAILER_LABELS,
+    basketLinkLoad: 'Load basket at {store}',
+    basketLinkOpenStore: 'Open {store}',
+    basketLinkSource: 'Basket link from',
+    basketLinkError: 'Could not prepare the basket link. Try again.',
+    basketLinkAddManually: 'Add these items on the store’s site',
+    basketLinkReplacesCart: 'Opening this link replaces your existing retailer cart.',
+    basketLinkBranchPrices: 'Estimated from the branch’s published prices. Check online prices and availability at the store.',
     mobileCart: 'Your cart',
     pricesNeeded: 'Update prices',
 

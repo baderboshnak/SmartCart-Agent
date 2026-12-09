@@ -10,12 +10,13 @@ import { api, type CartEditHandler, type CartView } from '@/lib/client/api';
 import { fill } from '@/lib/client/format';
 import { localizedError, useMessages } from '@/lib/i18n/locale';
 
-export function BasketLinkCheckout({ storeKey, store, revision, storefront, available, disabled, lines, cartItems, onEdit, onAsk }: {
+export function BasketLinkCheckout({ storeKey, store, revision, storefront, available, reviewList, disabled, lines, cartItems, onEdit, onAsk }: {
   storeKey: string;
   store: string;
   revision: number;
   storefront: string;
   available: boolean;
+  reviewList?: boolean;
   disabled: boolean;
   lines: NonNullable<CartView['basket']>['lines'];
   cartItems: CartView['items'];
@@ -26,7 +27,8 @@ export function BasketLinkCheckout({ storeKey, store, revision, storefront, avai
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<WizStoreHandoff | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const omitted = result?.addManually ?? [];
+  const unavailable = result?.outOfStock ?? [];
+  const omitted = [...(result?.addManually ?? []), ...unavailable];
   const omittedLines = lines.filter(line => line.products.some(product => omitted.some(item =>
     item.includes(product.name) || item.includes(product.productId.split(':').at(-1) ?? product.name))));
 
@@ -44,20 +46,32 @@ export function BasketLinkCheckout({ storeKey, store, revision, storefront, avai
 
   return (
     <section className="space-y-2.5" aria-label={store}>
-      <p className="text-xs text-muted-foreground">{available ? t.basketLinkBranchPrices : t.checkoutStockUnconfirmed}</p>
+      <p className="text-xs text-muted-foreground">
+        {reviewList ? t.basketLinkReviewHelp : available ? t.basketLinkBranchPrices : t.checkoutStockUnconfirmed}
+      </p>
       {available && !result && (
         <Button type="button" className="min-h-11 w-full" disabled={busy || disabled} onClick={() => void prepare()}>
-          {busy ? <Loader2 className="animate-spin" /> : <ShoppingCart />}{fill(t.basketLinkLoad, { store })}
+          {busy ? <Loader2 className="animate-spin" /> : <ShoppingCart />}{fill(reviewList ? t.basketLinkPrepareList : t.basketLinkLoad, { store })}
         </Button>
       )}
       {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
       {result?.replacesExistingCart && <p className="text-xs text-gold-foreground">{t.basketLinkReplacesCart}</p>}
-      {!!result?.addManually.length && (
+      {!!omitted.length && (
         <div className="text-xs text-muted-foreground">
-          <p>{t.basketLinkAddManually}</p>
-          <ul className="list-disc ps-5">{result.addManually.map(item => <li key={item}><bdi>{item}</bdi></li>)}</ul>
+          {!!unavailable.length && (
+            <>
+              <p>{t.basketLinkOutOfStock}</p>
+              <ul className="list-disc ps-5">{unavailable.map(item => <li key={item}><bdi>{item}</bdi></li>)}</ul>
+            </>
+          )}
+          {!!result?.addManually.length && (
+            <>
+              <p>{t.basketLinkAddManually}</p>
+              <ul className="list-disc ps-5">{result.addManually.map(item => <li key={item}><bdi>{item}</bdi></li>)}</ul>
+            </>
+          )}
           <StoreSubstitutes storeKey={storeKey} revision={revision} busy={disabled} cartItems={cartItems}
-            onEdit={onEdit} onAsk={onAsk} items={(omittedLines.length ? omittedLines : lines).map(line => ({
+            onEdit={onEdit} onAsk={onAsk} onlineOnly={reviewList} items={(omittedLines.length ? omittedLines : lines).map(line => ({
               itemId: line.itemId, product: line.product, reason: t.itemUnavailable
             }))} />
         </div>
@@ -65,7 +79,7 @@ export function BasketLinkCheckout({ storeKey, store, revision, storefront, avai
       {result?.url && (
         <Button asChild className="min-h-11 w-full">
           <RetailerCartLink href={disabled ? undefined : result.url} aria-disabled={disabled}>
-            <ExternalLink />{t.checkoutContinueToStore}
+            <ExternalLink />{reviewList ? fill(t.basketLinkOpenList, { store }) : t.checkoutContinueToStore}
           </RetailerCartLink>
         </Button>
       )}

@@ -84,6 +84,29 @@ test('WizStore uses the selected retail chain and permits its own storefront onl
   assert.equal(result.url, url);
 });
 
+test('Shufersal review list excludes known unavailable products and keeps the requested quantities', async () => {
+  const milk = { ...product('7290004131074', 2), productId: 'milk', package: { isWeighted: false } };
+  const bread = { ...product('7290000041445', 1), productId: 'bread', package: { isWeighted: false } };
+  const cart = cartWithBasket('shufersal', [{ products: [milk, bread] }]);
+  cart.revision = 7;
+  const store = 'shufersal:1:001:039';
+  const url = 'https://www.shufersal.co.il/online/he/partner/list?items=fixture';
+  const provider: typeof fetch = async input => {
+    const request = new URL(String(input));
+    assert.equal(request.searchParams.get('chain'), 'שופרסל');
+    assert.equal(request.searchParams.get('items'), '2 7290004131074');
+    return Response.json({ data: { url } });
+  };
+  assert.deepEqual(await prepareWizStoreHandoff(cart, 7, store, 'fixture-key', provider, new Set(['bread'])), {
+    url, addManually: [], outOfStock: [bread.productName], replacesExistingCart: false
+  });
+  const allUnavailable = await prepareWizStoreHandoff(cart, 7, store, 'fixture-key', async () => {
+    assert.fail('Do not request a link for an empty list');
+  }, new Set(['milk', 'bread']));
+  assert.equal(allUnavailable.url, null);
+  assert.deepEqual(allUnavailable.outOfStock, [milk.productName, bread.productName]);
+});
+
 test('retailer links exclude products reported out of stock', async () => {
   const lines = [{ productCode: '7290000041445', name: 'Cottage cheese', packageCount: 1 }];
   const shufersal = await resolveProductLinks('shufersal', lines, {

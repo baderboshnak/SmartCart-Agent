@@ -310,6 +310,10 @@ export const he = {
     "fresh_market": "פרשמרקט"
   },
   "basketLinkLoad": "טעינת סל ב־{store}",
+  "basketLinkPrepareList": "הכנת רשימה ל־{store}",
+  "basketLinkOpenList": "פתיחת הרשימה ב־{store}",
+  "basketLinkReviewHelp": "באתר הרשת בודקים זמינות למשלוח ומסמנים את הפריטים להוספה לסל.",
+  "basketLinkOutOfStock": "הרשת דיווחה שהפריטים הבאים חסרים במלאי. הם לא נכללו ברשימה.",
   "basketLinkOpenStore": "פתיחת האתר של {store}",
   "basketLinkSource": "מקור הקישור לסל",
   "basketStockPending": "לא כל הפריטים בסל אומתו במלאי. הזמינות הסופית נקבעת באתר הרשת לפי אזור המשלוח.",

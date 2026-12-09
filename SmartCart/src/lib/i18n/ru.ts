@@ -310,6 +310,10 @@ export const ru = {
     "fresh_market": "Фрешмаркет"
   },
   "basketLinkLoad": "Загрузить корзину в {store}",
+  "basketLinkPrepareList": "Подготовить список для {store}",
+  "basketLinkOpenList": "Открыть список в {store}",
+  "basketLinkReviewHelp": "Проверьте доступность доставки и выберите товары для добавления в корзину на сайте магазина.",
+  "basketLinkOutOfStock": "Магазин сообщил, что этих товаров нет в наличии. Они исключены из списка.",
   "basketLinkOpenStore": "Открыть сайт {store}",
   "basketLinkSource": "Источник ссылки на корзину",
   "basketStockPending": "Наличие части товаров пока не подтверждено. Магазин проверит его для вашего района доставки.",

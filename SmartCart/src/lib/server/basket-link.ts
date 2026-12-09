@@ -28,14 +28,17 @@ export async function basketLinkResponse(request: Request, keshetOnly = false): 
     const cart = await getOrCreateCart(db, session._id);
     if (cart.revision !== expectedRevision) throw new ConflictError();
     const basket = shownBaskets(cart).parts.find(part => part.storeKey === storeKey);
-    if (!basket || !wizStoreRetailer(basket.retailer)) throw new ValidationError('Choose a complete basket from a supported store first.');
+    const retailer = basket && wizStoreRetailer(basket.retailer);
+    if (!basket || !retailer) throw new ValidationError('Choose a complete basket from a supported store first.');
     const ids = [...new Set(basket.items.flatMap(item => item.products.map(product => product.productId)))];
     const stock = await supplierProducts(db, ids, { fresh: true, signal: AbortSignal.timeout(5_000) });
-    if (!ids.length || !ids.every(id => stock[id]?.offer?.stock === 'inStock')) {
+    // Shufersal opens a review list, where the customer sees delivery availability before adding items.
+    if (!ids.length || (!retailer.reviewList && !ids.every(id => stock[id]?.offer?.stock === 'inStock'))) {
       throw new AppError('The retailer did not confirm live stock. The basket was not sent.', { status: 409, code: 'CHECKOUT_STOCK_UNCONFIRMED' });
     }
+    const unavailable = new Set(ids.filter(id => stock[id]?.offer?.stock === 'outOfStock'));
     const latest = await getOrCreateCart(db, session._id);
-    const link = await prepareWizStoreHandoff(latest, expectedRevision, storeKey, key);
+    const link = await prepareWizStoreHandoff(latest, expectedRevision, storeKey, key, fetch, unavailable);
     return json(link);
   } catch (error) {
     if (keshetOnly && error instanceof AppError && error.code === 'BASKET_LINK_UNAVAILABLE') {

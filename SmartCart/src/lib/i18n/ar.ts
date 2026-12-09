@@ -310,6 +310,10 @@ export const ar = {
     "fresh_market": "فريش ماركت"
   },
   "basketLinkLoad": "تحميل السلة في {store}",
+  "basketLinkPrepareList": "إعداد قائمة لـ{store}",
+  "basketLinkOpenList": "فتح القائمة في {store}",
+  "basketLinkReviewHelp": "تحقّق من توفر المنتجات للتوصيل واختر ما تريد إضافته إلى السلة على موقع المتجر.",
+  "basketLinkOutOfStock": "أفاد المتجر بأن هذه المنتجات نفدت، لذا لم تُدرج في القائمة.",
   "basketLinkOpenStore": "فتح موقع {store}",
   "basketLinkSource": "مصدر رابط السلة",
   "basketStockPending": "لم يُؤكَّد مخزون بعض المنتجات. يتحقق المتجر من التوفر حسب منطقة التوصيل.",

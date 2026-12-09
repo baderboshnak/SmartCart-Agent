@@ -1,9 +1,11 @@
 interface WizStoreRetailer {
   chain: string;
   storefront: string;
+  reviewList?: true;
 }
 
 const retailers: Readonly<Record<string, WizStoreRetailer>> = {
+  shufersal: { chain: 'שופרסל', storefront: 'www.shufersal.co.il', reviewList: true },
   keshet_teamim: { chain: 'קשת טעמים', storefront: 'www.keshet-teamim.co.il' },
   carrefour: { chain: 'קרפור', storefront: 'www.carrefour.co.il' },
   bitan: { chain: 'ביתן', storefront: 'www.ybitan.co.il' },

@@ -71,8 +71,8 @@ export function useCheckoutSync(cart: CartView | null, busy: boolean) {
     if (!cart || !eligible || busy || !status?.enabled) return;
     const revision = cart.revision;
     const session = generation.current;
-    for (const { storeKey, retailer } of cart.basket!.parts) {
-      if (!isStoreRetailer(retailer) || active.current.has(retailer) || orders[storeKey]?.revision === revision ||
+    for (const { storeKey, retailer, basketLink } of cart.basket!.parts) {
+      if (basketLink?.reviewList || !isStoreRetailer(retailer) || active.current.has(retailer) || orders[storeKey]?.revision === revision ||
           !status.connections.some(connection => connection.retailer === retailer && connection.connected)) continue;
 
       active.current.add(retailer);

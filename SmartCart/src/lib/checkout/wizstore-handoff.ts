@@ -16,6 +16,7 @@ export interface WizStoreHandoff {
   url: string | null;
   addManually: string[];
   replacesExistingCart: boolean;
+  outOfStock?: string[];
 }
 
 export function wizStoreCartLinkKey(): string | undefined {
@@ -24,15 +25,20 @@ export function wizStoreCartLinkKey(): string | undefined {
 
 /** Build a link only for the verified basket shown to this customer. */
 export async function prepareWizStoreHandoff(cart: Cart, expectedRevision: number, storeKey: string,
-  key: string, fetchImpl = fetch): Promise<WizStoreHandoff> {
+  key: string, fetchImpl = fetch, unavailableProductIds?: ReadonlySet<string>): Promise<WizStoreHandoff> {
   if (cart.revision !== expectedRevision) throw new ConflictError();
   const basket = shownBaskets(cart).parts.find(part => part.storeKey === storeKey);
   const retailer = basket && wizStoreRetailer(basket.retailer);
   if (!basket || !retailer) throw new ValidationError('Choose a complete basket from a supported store first.');
 
   const addManually = new Set<string>();
+  const outOfStock = new Set<string>();
   const quantities = new Map<string, number>();
   for (const product of basket.items.flatMap(item => item.products)) {
+    if (unavailableProductIds?.has(product.productId)) {
+      outOfStock.add(product.productName);
+      continue;
+    }
     const code = product.productCode;
     if (product.package.isWeighted || !code || !/^\d{1,18}$/u.test(code) ||
         !Number.isSafeInteger(product.packageCount) || product.packageCount < 1) {
@@ -43,7 +49,8 @@ export async function prepareWizStoreHandoff(cart: Cart, expectedRevision: numbe
     if (!Number.isSafeInteger(count)) throw new ValidationError('The basket has an invalid quantity.');
     quantities.set(code, count);
   }
-  if (!quantities.size) return { url: null, addManually: [...addManually], replacesExistingCart: false };
+  const excluded = outOfStock.size ? { outOfStock: [...outOfStock] } : {};
+  if (!quantities.size) return { url: null, addManually: [...addManually], replacesExistingCart: false, ...excluded };
   if (quantities.size > 120) throw new ValidationError('Basket links support up to 120 different products.');
 
   const endpoint = new URL('https://wizstore.co.il/api/v1/cart-link');
@@ -69,5 +76,5 @@ export async function prepareWizStoreHandoff(cart: Cart, expectedRevision: numbe
     }
   }
   for (const item of add_manually ?? []) addManually.add(item);
-  return { url, addManually: [...addManually], replacesExistingCart: replaces_existing_cart ?? false };
+  return { url, addManually: [...addManually], replacesExistingCart: replaces_existing_cart ?? false, ...excluded };
 }

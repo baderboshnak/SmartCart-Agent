@@ -16,7 +16,8 @@ import { MixedText } from '@/components/ui/mixed-text';
 import { fill, formatIls, friendlyAmount } from '@/lib/client/format';
 import { productEmoji } from '@/lib/client/product-emoji';
 import { localizedQuantity, localizedStore, useMessages } from '@/lib/i18n/locale';
-import { QUANTITY_UNITS, type QuantityUnit } from '@/lib/shared/types';
+import type { QuantityUnit } from '@/lib/shared/types';
+import { editableQuantityUnit, parseQuantityEdit, quantityEditorUnits, type EditedQuantity } from '@/lib/shopping/quantity-units';
 import { cn } from '@/lib/utils';
 
 type Item = CartView['items'][number];
@@ -33,26 +34,26 @@ function findCheckoutProduct<T extends { productCode: string | null; name: strin
 function QuantityEditor({ item, countedPackCount, onSave, onCancel, busy }: {
   item: Item;
   countedPackCount?: number;
-  onSave: (amount: number, unit: QuantityUnit) => void;
+  onSave: (quantity: EditedQuantity) => void;
   onCancel: () => void;
   busy: boolean;
 }) {
   const t = useMessages();
-  const editingRetailCount = countedPackCount !== undefined && item.origin.type === 'DIRECT' &&
-    (item.quantity.unit === 'units' || item.quantity.unit === 'unspecified');
-  const [amount, setAmount] = useState(String(editingRetailCount ? countedPackCount : item.quantity.amount || 1));
-  const [unit, setUnit] = useState<QuantityUnit>(() =>
-    editingRetailCount ? 'pack' : QUANTITY_UNITS.find(option => option !== 'unspecified' && option === item.quantity.unit) ?? 'pack'
-  );
-  const numeric = Number(amount);
-  const valid = unit === 'unspecified' ||
-    (Number.isFinite(numeric) && numeric > 0 && (unit !== 'pack' || Number.isSafeInteger(numeric)));
+  const options = item.quantityUnits ?? quantityEditorUnits(item);
+  const savedUnit = editableQuantityUnit(item.quantity.unit);
+  const fallbackUnit = options.includes('pack') ? 'pack' : options[0] ?? 'pack';
+  const startingUnit = savedUnit && options.includes(savedUnit) ? savedUnit : fallbackUnit;
+  const [amount, setAmount] = useState(String(item.quantity.amount || 1));
+  const [maximum, setMaximum] = useState(item.quantity.maxAmount?.toString() ?? '');
+  const [selectedUnit, setUnit] = useState<QuantityUnit>(startingUnit);
+  const unit = options.includes(selectedUnit) ? selectedUnit : startingUnit;
+  const quantity = parseQuantityEdit(amount, maximum, unit);
   return (
     <form
       className="mt-3 flex flex-wrap items-center gap-2 rounded-xl bg-surface p-2.5"
       onSubmit={event => {
         event.preventDefault();
-        if (valid && !busy) onSave(unit === 'unspecified' ? 0 : numeric, unit);
+        if (quantity && !busy) onSave(quantity);
       }}
     >
       <Input
@@ -73,14 +74,21 @@ function QuantityEditor({ item, countedPackCount, onSave, onCancel, busy }: {
         onChange={event => setUnit(event.target.value as QuantityUnit)}
         className="h-9 rounded-lg border border-input bg-card px-2.5 text-sm shadow-soft outline-none focus-visible:border-primary/50 focus-visible:ring-4 focus-visible:ring-ring/20"
       >
-        {QUANTITY_UNITS.map(option => (
+        {options.map(option => (
           <option key={option} value={option}>
             {option === 'pack' ? t.storePackages : option === 'units' && countedPackCount !== undefined ? t.individualItems :
               option === 'unspecified' ? t.onePackage : t.units[option]}
           </option>
         ))}
       </select>
-      <Button type="submit" size="sm" disabled={!valid || busy}><Check />{t.save}</Button>
+      {unit !== 'unspecified' && (
+        <label className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          {t.maximumAmount}
+          <Input type="number" inputMode="decimal" min="0" step={unit === 'pack' ? 1 : 'any'}
+            value={maximum} onChange={event => setMaximum(event.target.value)} className="h-9 w-24" />
+        </label>
+      )}
+      <Button type="submit" size="sm" disabled={!quantity || busy}><Check />{t.save}</Button>
       <Button type="button" size="sm" variant="ghost" onClick={onCancel}>{t.cancel}</Button>
     </form>
   );
@@ -319,8 +327,8 @@ export function CartItemRow({ item, line, basketComplete, isSplit, manual, missi
       {editing && (
         <div className="px-3 sm:px-4">
           <QuantityEditor item={item} countedPackCount={countedPackCount} busy={busy} onCancel={() => setEditing(false)}
-            onSave={async (amount, unit) => {
-              if (await onEdit({ op: 'set_quantity', itemId: item.id, quantity: { amount, unit } })) setEditing(false);
+            onSave={async quantity => {
+              if (await onEdit({ op: 'set_quantity', itemId: item.id, quantity })) setEditing(false);
             }} />
         </div>
       )}

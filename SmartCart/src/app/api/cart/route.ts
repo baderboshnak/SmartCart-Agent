@@ -1,6 +1,7 @@
 import { getOrCreateCart } from '@/lib/db/carts.repository';
 import { getDb } from '@/lib/db/mongodb';
 import { assertSameOrigin, errorResponse, json, readJson } from '@/lib/server/http';
+import { queuePublishedPriceRefresh } from '@/lib/server/published-price-refresh';
 import { getMatcher } from '@/lib/server/services';
 import { requireSession } from '@/lib/server/session-cookie';
 import { createTerminalTrace } from '@/lib/server/terminal-trace';
@@ -17,6 +18,7 @@ export async function GET(request: Request): Promise<Response> {
   try {
     const db = await getDb();
     const session = await requireSession(db, request);
+    queuePublishedPriceRefresh(db);
     const cart = toCartView(await getOrCreateCart(db, session._id));
     trace('read.completed', { revision: cart.revision, itemCount: cart.items.length, status: cart.status });
     return json({ cart });
@@ -36,6 +38,7 @@ export async function PATCH(request: Request): Promise<Response> {
     const session = await requireSession(db, request);
     trace('session.validated');
     const body = UiCartPatchSchema.parse(await readJson(request));
+    queuePublishedPriceRefresh(db);
     trace('edit.validated', { operation: body.operation.op, expectedRevision: body.expectedRevision });
     const { cart, recalculationError } = await applyUiCartEdit(db, session._id, body, {
       ownerId: session.checkoutOwnerId ?? session._id,

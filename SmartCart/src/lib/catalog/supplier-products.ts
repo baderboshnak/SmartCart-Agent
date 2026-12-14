@@ -21,7 +21,7 @@ export interface SupplierProduct {
   /** The store's own product name, or null when its site does not list the product. */
   name: string | null;
   imageUrl: string | null;
-  /** True when the supplier included this URL in its listing. */
+  /** True when a catalog listing provided this photo for the exact product. */
   imageFromSupplier?: boolean;
   /** The product's page (or a search) on the store's website. */
   url: string | null;
@@ -64,7 +64,15 @@ const memory = (globalStore.__smartcartSupplierProducts ??= new Map());
 const inflight = (globalStore.__smartcartSupplierInflight ??= new Map());
 
 const keyOf = (record: Pick<CatalogRecord, 'retailer' | 'productCode'>) =>
-  `offer-v1:${record.retailer}:${record.retailer === 'rami_levy' ? getCheckoutConfig().ramiLevyDefaultStoreId : 'web'}:${record.productCode}`;
+  `offer-v1:${record.retailer}:${record.retailer === 'shufersal' ? 'web' : getCheckoutConfig().ramiLevyDefaultStoreId}:${record.productCode}`;
+
+/** Cross-store photos are safe only for packaged products with a global barcode. */
+function canMatchPhotoAcrossStores(record: CatalogRecord): boolean {
+  if (record.package.isWeighted) return false;
+  const code = record.productCode.replace(/^0+/u, '').padStart(13, '0');
+  if (!/^\d{13}$/u.test(code) || /^(?:000|02|04|2)/u.test(code)) return false;
+  return [...code].reduce((sum, digit, index) => sum + Number(digit) * (index % 2 ? 3 : 1), 0) % 10 === 0;
+}
 
 function remember(key: string, value: Cached): void {
   memory.delete(key);
@@ -182,6 +190,12 @@ async function fetchRamiLevy(records: CatalogRecord[], signal?: AbortSignal): Pr
   for (const record of records) {
     const barcode = record.productCode.replace(/^0+/u, '');
     const hit = found.get(barcode);
+    if (record.retailer !== 'rami_levy') {
+      const imageUrl = hit?.image ?? null;
+      result.set(keyOf(record), { name: null, imageUrl, ...(imageUrl ? { imageFromSupplier: true } : {}),
+        url: null, online: false, expiresAt: Date.now() + (imageUrl ? FOUND_TTL_MS : missingTtl) });
+      continue;
+    }
     result.set(keyOf(record), hit
       ? { name: hit.name, imageUrl: hit.image ?? `${RAMI_LEVY_IMAGES}/product/${barcode}/small.jpg`, imageFromSupplier: Boolean(hit.image),
           url: ramiLevySearchUrl(barcode), online: true, offer: hit.offer, expiresAt: Date.now() + FOUND_TTL_MS }
@@ -199,7 +213,7 @@ async function fetchRamiLevy(records: CatalogRecord[], signal?: AbortSignal): Pr
 async function fetchMissing(records: CatalogRecord[], signal?: AbortSignal): Promise<Map<string, Cached>> {
   const result = new Map<string, Cached>();
   const shufersal = records.filter(record => record.retailer === 'shufersal');
-  const ramiLevy = records.filter(record => record.retailer === 'rami_levy');
+  const ramiLevy = records.filter(record => record.retailer !== 'shufersal');
   const jobs: Array<Promise<void>> = [];
   if (ramiLevy.length) {
     jobs.push(fetchRamiLevy(ramiLevy, signal).then(found => { for (const [key, value] of found) result.set(key, value); }));
@@ -225,9 +239,12 @@ const publicView = ({ name, imageUrl, imageFromSupplier, url, online, offer }: S
   name, imageUrl, url, online, ...(imageFromSupplier !== undefined ? { imageFromSupplier } : {}), ...(offer ? { offer } : {})
 });
 
-/** The store's own name, photo and page for catalog products, by product id. Unknown ids are left out. */
+/** Supplier details or a barcode-matched photo by catalog id. Unknown ids are left out. */
 export async function supplierProducts(db: Db, ids: string[], options?: { signal?: AbortSignal; fresh?: boolean }): Promise<Record<string, SupplierProduct>> {
-  const records = [...(await findProductsByIds(db, ids)).values()];
+  const records = [...(await findProductsByIds(db, ids)).values()].filter(record => {
+    if (record.retailer === 'shufersal' || record.retailer === 'rami_levy') return true;
+    return !options?.fresh && (record.retailer === 'carrefour' || record.retailer === 'keshet_teamim') && canMatchPhotoAcrossStores(record);
+  });
   if (options?.fresh) {
     const offers = await fetchMissing(records.slice(0, MAX_FETCHES_PER_CALL), options.signal);
     return Object.fromEntries(records.flatMap(record => {

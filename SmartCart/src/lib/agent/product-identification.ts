@@ -30,7 +30,8 @@ async function photos(db: Db, offers: CatalogRecord[], signal: AbortSignal): Pro
     const metadata = await supplierProducts(db, batch.map(offer => offer._id));
     for (const offer of batch) {
       const product = metadata[offer._id];
-      if (!product?.online || !product.imageUrl || (offer.retailer === 'rami_levy' && !product.imageFromSupplier) || seen.has(productCode(offer))) continue;
+      if (!product?.imageUrl || seen.has(productCode(offer))) continue;
+      if (!product.imageFromSupplier && (!product.online || offer.retailer === 'rami_levy')) continue;
       seen.add(productCode(offer));
       candidates.push({ productId: offer._id, name: product.name || offer.name });
       if (candidates.length === MAX_PHOTOS) break;

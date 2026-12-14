@@ -2,7 +2,7 @@ import { optimizeBaskets, optimizeSplitBasket, type Basket, type BasketResult, t
 import type { QuantityPriceOptions } from '@engine/smartcart-quantity-price.mjs';
 import { SPLIT_STORE_KEY, type Cart, type ShoppingMode } from '@/lib/shared/types';
 import type { EnginePlan } from '@/lib/shopping/engine-items';
-import { isActiveStore, productionStoreKeys } from '@/lib/catalog/production-stores';
+import { activeStoreKeys, isActiveStore } from '@/lib/catalog/production-stores';
 
 /** Complete single-store baskets in all modes (engine Step 5). */
 export function optimizeCart(files: QuantityPriceOptions[], plan: EnginePlan, mode: ShoppingMode, maxPremiumPct: number): BasketResult {
@@ -18,9 +18,10 @@ export function optimizeSplit(files: QuantityPriceOptions[], plan: EnginePlan, m
 export function isCalculationFresh(cart: Cart): boolean {
   const calculation = cart.calculation;
   if (!calculation || calculation.itemsVersion !== cart.itemsVersion || !cart.items.length) return false;
-  if (!productionStoreKeys()) return true;
+  const keys = activeStoreKeys();
+  if (!keys) return true;
   return [...calculation.result.storeComparisons, ...(calculation.result.excludedStores ?? [])]
-    .every(store => isActiveStore(store.storeKey));
+    .every(store => keys.includes(store.storeKey));
 }
 
 /** The split basket when it is current, verified and covers the whole list. */

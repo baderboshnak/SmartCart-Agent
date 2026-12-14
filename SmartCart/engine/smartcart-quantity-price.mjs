@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { containerType, countsPackages, interpretPackage, normalizeRequestedQuantity, parseUnit } from './smartcart-package.mjs';
 import { typicalUnitGrams } from './smartcart-produce-weights.mjs';
 import { assertItemContext, exactStoreKey, hasConfirmedRequirements, offerId } from './smartcart-pipeline-context.mjs';
-import { corroborateRequirement, corroborateSizeRequirement, isKnownBrand } from './smartcart-requirement-evidence.mjs';
+import { corroborateRequirement, corroborateSizeRequirement, isKnownBrand, productIdentityConflict } from './smartcart-requirement-evidence.mjs';
 
 const round = (n, digits = 3) => Number(n.toFixed(digits));
 const ils = cents => round(cents / 100, 2);
@@ -48,6 +48,8 @@ function evaluateMatch(match, item, requested, hasSpecifiedQuantity, bound) {
   if (!id) return { reason: 'Product has no stable identifier' };
   const skip = (reason, fields) => ({ productId: id, productName: p.name ?? '', reason, ...fields });
   if (typeof p.name !== 'string' || !p.name.trim()) return skip('Product has no name.');
+  const conflict = productIdentityConflict(item, p);
+  if (conflict) return skip(`Product identity conflicts with the request: ${conflict}.`);
   if (((bound || item.requirements?.length) && !hasConfirmedRequirements(match, item)) ||
       (match.identityStatus !== undefined && match.identityStatus !== 'MATCH')) {
     return skip('Product identity or mandatory requirements were not confirmed.');

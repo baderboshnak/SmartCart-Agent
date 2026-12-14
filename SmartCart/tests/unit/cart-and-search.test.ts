@@ -11,6 +11,7 @@ import type { Cart } from '@/lib/shared/types';
 import { applyCartOperations, formatQuantity } from '@/lib/shopping/cart-ops';
 import { toEngineItems } from '@/lib/shopping/engine-items';
 import { toCartView } from '@/lib/shopping/cart-view';
+import { parseQuantityEdit } from '@/lib/shopping/quantity-units';
 import { catalogFixture, cartItem } from '../helpers/fixtures';
 
 function emptyCart(): Cart {
@@ -19,6 +20,13 @@ function emptyCart(): Cart {
 }
 
 describe('cart operations', () => {
+  test('saving the edited quantity keeps the entered range and rejects reversed bounds', () => {
+    const quantity = parseQuantityEdit('2', '3', 'l');
+    assert.deepEqual(quantity, { amount: 2, maxAmount: 3, unit: 'l' });
+    assert.equal(parseQuantityEdit('4', '3', 'l'), null);
+    assert.deepEqual(parseQuantityEdit('2', '', 'l'), { amount: 2, unit: 'l' });
+  });
+
   test('adding, changing and removing items bumps itemsVersion and keeps ids stable', () => {
     const added = applyCartOperations(emptyCart(), [{
       op: 'add_items',

@@ -4,11 +4,13 @@ import type { CatalogRecord } from '@engine/engine-types.mjs';
 import { collections } from '@/lib/db/mongodb';
 import { CATALOG_RECORD_PROJECTION, type ProductDocument } from '@/lib/catalog/normalize';
 import { ValidationError } from '@/lib/shared/errors';
-import { isActiveStore, productionStoreKeys } from '@/lib/catalog/production-stores';
+import { activeStoreKeys, isActiveStore } from '@/lib/catalog/production-stores';
 
 export const MAX_SEARCH_LIMIT = 2000;
 const MAX_PHRASES = 12;
 const MAX_WORDS_PER_PHRASE = 6;
+
+const listedProduct = { 'catalog.inactive': null };
 
 const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
@@ -54,35 +56,59 @@ export interface ProductSearchResult {
   truncated: boolean;
 }
 
+function rankingWords(terms: string[]) {
+  const phrases = searchPhrases(terms);
+  return { words: [...new Set(phrases.flat())], heads: [...new Set(phrases.map(phrase => phrase[0]!))] };
+}
+
+/** Order a truncated search by title relevance, then by price. */
+export function rankCatalogResults(records: CatalogRecord[], terms: string[]): CatalogRecord[] {
+  const { words, heads } = rankingWords(terms);
+  return records.map(record => {
+    const tokens = [...new Set(tokenize(record.name))];
+    return { record, matched: words.filter(word => tokens.includes(word)).length, startsWithHead: heads.includes(tokens[0]!) };
+  }).sort((a, b) => b.matched - a.matched || Number(b.startsWithHead) - Number(a.startsWithHead) ||
+    Math.round(a.record.pricing.listedPriceIls * 100) - Math.round(b.record.pricing.listedPriceIls * 100) ||
+    (a.record._id < b.record._id ? -1 : a.record._id > b.record._id ? 1 : 0)).map(result => result.record);
+}
+
 /** Bounded, projected search. Results are original catalog records in a stable order. */
-export async function findProducts(db: Db, options: { terms: string[]; storeKeys?: string[]; limit: number; balanceByStore?: boolean }): Promise<ProductSearchResult> {
+export async function findProducts(db: Db, options: { terms: string[]; rankTerms?: string[]; storeKeys?: string[]; limit: number; balanceByStore?: boolean }): Promise<ProductSearchResult> {
   const limit = Math.max(1, Math.min(options.limit, MAX_SEARCH_LIMIT));
-  const storeKeys = options.storeKeys?.length ? options.storeKeys.filter(isActiveStore) : productionStoreKeys();
+  const storeKeys = options.storeKeys?.length ? options.storeKeys.filter(isActiveStore) : activeStoreKeys();
   if (storeKeys?.length === 0) return { products: [], totalMatched: 0, truncated: false };
-  const filter = buildSearchFilter(searchPhrases(options.terms), storeKeys && [...storeKeys]);
+  const filter = { ...buildSearchFilter(searchPhrases(options.terms), storeKeys && [...storeKeys]), ...listedProduct };
   const products = collections.products(db);
   const [totalMatched, firstRows] = await Promise.all([
     products.countDocuments(filter),
     products.find(filter, { projection: CATALOG_RECORD_PROJECTION }).sort({ _id: 1 }).limit(limit).toArray()
   ]);
-  // Keep the candidate limit while giving each matching branch a chance to
-  // contribute. A global _id sort otherwise fills the limit with early chains.
-  const rows = options.balanceByStore && totalMatched > firstRows.length && storeKeys?.length !== 1
-    ? await products.aggregate<ProductDocument>([
-      { $match: filter },
-      { $setWindowFields: { partitionBy: '$storeKey', sortBy: { _id: 1 }, output: { storePosition: { $documentNumber: {} } } } },
-      { $sort: { storePosition: 1, _id: 1 } },
-      { $limit: limit },
-      { $project: { ...CATALOG_RECORD_PROJECTION, storePosition: 0 } }
-    ]).toArray()
-    : firstRows;
-  return { products: rows as unknown as CatalogRecord[], totalMatched, truncated: totalMatched > rows.length };
+  if (totalMatched <= firstRows.length) return { products: firstRows, totalMatched, truncated: false };
+
+  const { words, heads } = rankingWords([...options.terms, ...(options.rankTerms ?? [])]);
+  const balanced = options.balanceByStore && storeKeys?.length !== 1;
+  const tokens = { $ifNull: ['$searchTokens', []] };
+  const rows = await products.aggregate<CatalogRecord>([
+    { $match: filter },
+    // $documentNumber accepts one sort field. A BSON object keeps the ordering of each criterion.
+    { $set: { searchOrder: {
+      matchingWords: { $multiply: [-1, { $size: { $setIntersection: [tokens, words] } }] },
+      headPosition: { $cond: [{ $in: [{ $arrayElemAt: [tokens, 0] }, heads] }, 0, 1] },
+      price: '$pricing.listedPriceCents',
+      id: '$_id'
+    } } },
+    ...(balanced ? [{ $setWindowFields: { partitionBy: '$storeKey', sortBy: { searchOrder: 1 }, output: { storePosition: { $documentNumber: {} } } } }] : []),
+    { $sort: balanced ? { storePosition: 1, searchOrder: 1 } : { searchOrder: 1 } },
+    { $limit: limit },
+    { $project: { ...CATALOG_RECORD_PROJECTION, searchOrder: 0, storePosition: 0 } }
+  ]).toArray();
+  return { products: rows, totalMatched, truncated: totalMatched > rows.length };
 }
 
 export async function findProductsByIds(db: Db, ids: string[]): Promise<Map<string, CatalogRecord>> {
   if (!ids.length) return new Map();
   const rows = await collections.products(db)
-    .find({ _id: { $in: [...new Set(ids)] } }, { projection: CATALOG_RECORD_PROJECTION })
+    .find({ _id: { $in: [...new Set(ids)] }, ...listedProduct }, { projection: CATALOG_RECORD_PROJECTION })
     .toArray();
   return new Map(rows.map(row => [row._id, row as unknown as CatalogRecord]));
 }
@@ -103,10 +129,10 @@ export async function findProductsByStore(db: Db, storeKey: string, options: { l
 
 export async function findProductByCode(db: Db, productCode: string, storeKey?: string): Promise<CatalogRecord[]> {
   if (storeKey && !isActiveStore(storeKey)) return [];
-  const active = productionStoreKeys();
+  const active = activeStoreKeys();
   const filter: Filter<ProductDocument> = storeKey ? { storeKey, productCode } :
     active ? { productCode, storeKey: { $in: active } } : { productCode };
-  const rows = await collections.products(db).find(filter, { projection: CATALOG_RECORD_PROJECTION }).limit(50).toArray();
+  const rows = await collections.products(db).find({ ...filter, ...listedProduct }, { projection: CATALOG_RECORD_PROJECTION }).limit(50).toArray();
   return rows as unknown as CatalogRecord[];
 }
 

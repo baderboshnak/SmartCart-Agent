@@ -51,7 +51,7 @@ describe('SmartCart over HTTP', { skip }, () => {
     base = `http://127.0.0.1:${port}`;
     server = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '-p', String(port), '-H', '127.0.0.1'], {
       env: {
-        ...process.env, MONGODB_DB_NAME: testDb.name,
+        ...process.env, MONGODB_DB_NAME: testDb.name, SMARTCART_PRICE_REFRESH_DISABLED: 'true',
         VERCEL: '1', SMARTCART_CHECKOUT_ENABLED: 'true', SMARTCART_STORE_SESSION_KEY: Buffer.alloc(32, 3).toString('base64')
       },
       stdio: ['ignore', 'pipe', 'pipe']

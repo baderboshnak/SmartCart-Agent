@@ -5,6 +5,7 @@ import { getDb } from '@/lib/db/mongodb';
 import { LANGUAGES } from '@/lib/i18n/language';
 import { assertSameOrigin, errorResponse } from '@/lib/server/http';
 import { MealPhotoSchema, readMealAgentRequest, verifyMealPhoto } from '@/lib/server/meal-photo';
+import { queuePublishedPriceRefresh } from '@/lib/server/published-price-refresh';
 import { getAgentModel, getMatcher } from '@/lib/server/services';
 import { requireSession } from '@/lib/server/session-cookie';
 import { createTerminalTrace, traceAgentEvent } from '@/lib/server/terminal-trace';
@@ -45,6 +46,7 @@ export async function POST(request: Request): Promise<Response> {
     trace('session.authenticated');
     const body = AgentRequestSchema.parse(await readMealAgentRequest(request));
     if (body.photo) verifyMealPhoto(body.photo);
+    queuePublishedPriceRefresh(db);
     // Spoken requests spell numbers out; the agent's checks need digits and %.
     const message = body.via === 'voice' ? normalizeSpokenRequest(body.message) : body.message;
     trace('request.validated', {

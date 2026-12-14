@@ -1,6 +1,6 @@
 import type { Db } from 'mongodb';
 import type { CatalogRecord, EngineItem } from '@engine/engine-types.mjs';
-import { findProductByCode, findProducts } from '@/lib/db/products.repository';
+import { findProductByCode, findProducts, rankCatalogResults } from '@/lib/db/products.repository';
 import { retailerLabel, storeKeyOf } from '@/lib/catalog/normalize';
 import { manufacturerName } from '@engine/smartcart-requirement-evidence.mjs';
 import { tokenize } from '@engine/smartcart-search.mjs';
@@ -51,16 +51,15 @@ export async function searchItemCandidates(db: Db, item: EngineItem, options: { 
   const byCode = item.catalogProductCode
     ? (await findProductByCode(db, item.catalogProductCode)).filter(record => !options.storeKeys?.length || options.storeKeys.includes(storeKeyOf(record)))
     : null;
+  const rankTerms = item.requirements.filter(requirement => /\d\s*[%٪]/u.test(requirement));
   const found = byCode
     ? { products: byCode, totalMatched: byCode.length, truncated: false }
-    : await findProducts(db, { terms: item.searchTerms, storeKeys: options.storeKeys, limit: options.limit ?? ITEM_CANDIDATE_LIMIT, balanceByStore: true });
+    : await findProducts(db, { terms: item.searchTerms, rankTerms, storeKeys: options.storeKeys, limit: options.limit ?? ITEM_CANDIDATE_LIMIT, balanceByStore: true });
   let candidates = found.products;
   if (!byCode && productionStoreKeys() && candidates.length > PRODUCTION_MATCH_LIMIT) {
-    const wanted = [...new Set(item.searchTerms.flatMap(tokenize))];
-    const ranked = candidates.map(record => ({ record, score: nameRelevance(record.name, wanted) }))
-      .sort((left, right) => right.score - left.score);
+    const ranked = rankCatalogResults(candidates, [...item.searchTerms, ...rankTerms]);
     const buckets = new Map<string, CatalogRecord[]>();
-    for (const { record } of ranked) {
+    for (const record of ranked) {
       const key = storeKeyOf(record);
       const bucket = buckets.get(key) ?? [];
       bucket.push(record);

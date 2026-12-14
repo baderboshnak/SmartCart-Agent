@@ -9,6 +9,7 @@ import type { SupplierProductDocument } from '@/lib/catalog/supplier-products';
 import type { SupplierSearchDocument } from '@/lib/catalog/supplier-search';
 import type { ProductDocument } from '@/lib/catalog/normalize';
 import type { ToppingPollDocument } from '@/lib/db/topping-polls.repository';
+import type { CatalogPriceRefresh } from '@/lib/catalog/refresh-prices';
 
 export const COLLECTIONS = {
   products: 'products',
@@ -21,7 +22,8 @@ export const COLLECTIONS = {
   supplierProducts: 'supplier_products',
   supplierSearches: 'supplier_searches',
   shoppingMemory: 'shopping_memory',
-  toppingPolls: 'topping_polls'
+  toppingPolls: 'topping_polls',
+  catalogPriceRefresh: 'catalog_price_refresh'
 } as const;
 
 interface MongoCache {
@@ -101,7 +103,8 @@ export const collections = {
   supplierProducts: (db: Db): Collection<SupplierProductDocument> => db.collection<SupplierProductDocument>(COLLECTIONS.supplierProducts),
   supplierSearches: (db: Db): Collection<SupplierSearchDocument> => db.collection<SupplierSearchDocument>(COLLECTIONS.supplierSearches),
   shoppingMemory: (db: Db): Collection<ShoppingMemoryDocument> => db.collection<ShoppingMemoryDocument>(COLLECTIONS.shoppingMemory),
-  toppingPolls: (db: Db): Collection<ToppingPollDocument> => db.collection<ToppingPollDocument>(COLLECTIONS.toppingPolls)
+  toppingPolls: (db: Db): Collection<ToppingPollDocument> => db.collection<ToppingPollDocument>(COLLECTIONS.toppingPolls),
+  catalogPriceRefresh: (db: Db): Collection<CatalogPriceRefresh> => db.collection<CatalogPriceRefresh>(COLLECTIONS.catalogPriceRefresh)
 };
 
 export type AnyDocument = Document;

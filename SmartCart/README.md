@@ -102,6 +102,10 @@ npm run db:migrate -- --source .\keshet.json
 
 For another chain use `npm run catalog:price-full -- --retailer <retailer-id> --source <PriceFull.gz> --output <catalog.json>`. Supported IDs are `carrefour`, `bitan`, `quik`, `victory`, `tiv_taam`, `mahsanei_hashuk`, `shuk_hayir`, `super_sapir`, `super_yuda`, `politzer`, `het_cohen`, `fresh_market`, and `keshet_teamim`.
 
+SmartCart checks the regular price files for its four configured stores at startup and about every 15 minutes on a persistent server. Each refresh applies newer published prices to matching catalog products. Basket calculations use the updated prices the next time they run. The catalog import is used to add products and update their descriptions or sizes.
+
+On Vercel, cart and agent requests trigger checks after the response when the 15-minute interval has elapsed. To also run checks during idle periods, schedule `GET /api/cron/catalog-prices` with `Authorization: Bearer <CRON_SECRET>` and set `CRON_SECRET` in the server environment. The schedule interval available with Vercel Cron depends on the plan. [Vercel Cron usage and pricing](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing)
+
 Set `SMARTCART_WIZSTORE_CART_LINK_KEY` on the SmartCart web server to a WizStore API key licensed for SmartCart, then redeploy. Existing deployments can use their `SMARTCART_KESHET_CART_LINK_KEY`. SmartCart uses the retailers’ online catalogs to check stock and leaves reported stock issues out of the WizStore link. Shufersal opens a review list, and Rami Levy replaces the retailer’s existing cart when the shopper opens the link. Carrefour and Keshet Teamim offer a basket-review option when SmartCart cannot confirm stock. A new link reflects the current SmartCart basket. Shoppers can edit items already added to a retailer cart on the retailer’s site. [WizStore cart link documentation](https://wizstore.co.il/api) · [API terms](https://wizstore.co.il/api-terms).
 
 At runtime the application reads products only from MongoDB. If the database is unreachable, requests fail with `DATABASE_UNAVAILABLE`; there is no fallback to a local file.

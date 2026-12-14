@@ -46,7 +46,7 @@ export interface ProductDocument extends CatalogRecord {
   normalizedName: string;
   searchTokens: string[];
   pricing: CatalogRecord['pricing'] & { listedPriceCents: number };
-  catalog: { sourceFile: string; sourceSha256: string; contentHash: string };
+  catalog: { sourceFile: string; sourceSha256: string; contentHash: string; inactive?: true };
   dataQuality?: string[];
   importedAt: Date;
   updatedAt: Date;

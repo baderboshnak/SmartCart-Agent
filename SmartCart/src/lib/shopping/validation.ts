@@ -1,7 +1,7 @@
 import { exactStoreKey } from '@engine/smartcart-pipeline-context.mjs';
 import { containerType, countsPackages, interpretPackage, normalizeAmount, normalizeRequestedQuantity } from '@engine/smartcart-package.mjs';
 import { isLooseProduce, typicalUnitGrams } from '@engine/smartcart-produce-weights.mjs';
-import { corroborateRequirement, corroborateSizeRequirement, isKnownBrand } from '@engine/smartcart-requirement-evidence.mjs';
+import { corroborateRequirement, corroborateSizeRequirement, isKnownBrand, productIdentityConflict } from '@engine/smartcart-requirement-evidence.mjs';
 import type { CatalogRecord, EngineItem } from '@engine/engine-types.mjs';
 import type { Basket, BasketResult, SplitBasket } from '@engine/smartcart-basket-optimizer.mjs';
 import type { Budget, ShoppingMode, VerificationReport } from '@/lib/shared/types';
@@ -117,6 +117,8 @@ function verifyBasket(basket: Basket, items: EngineItem[], products: Map<string,
       if (exactStoreKey(record) !== basket.storeKey) fail(`${label}: product ${offer.productId} belongs to another store.`);
       if (item.catalogProductCode && record.productCode !== item.catalogProductCode) fail(`${label}: product differs from the approved substitute.`);
       if (record.name !== offer.productName) fail(`${label}: product name differs from the catalog.`);
+      const conflict = productIdentityConflict(item, record);
+      if (conflict) fail(`${label}: ${conflict}.`);
       if (!Number.isSafeInteger(offer.packageCount) || offer.packageCount < 1) fail(`${label}: invalid package count.`);
       const unitCents = cents(record.pricing.listedPriceIls);
       if (cents(offer.listedUnitPriceIls) !== unitCents) fail(`${label}: unit price ₪${offer.listedUnitPriceIls} differs from the catalog ₪${record.pricing.listedPriceIls}.`);

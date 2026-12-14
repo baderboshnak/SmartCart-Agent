@@ -1,10 +1,10 @@
 import type { Db } from 'mongodb';
 import { collections } from '@/lib/db/mongodb';
 import type { StoreDocument } from '@/lib/shared/types';
-import { productionStoreKeys } from '@/lib/catalog/production-stores';
+import { activeStoreKeys } from '@/lib/catalog/production-stores';
 
 export async function findStores(db: Db): Promise<StoreDocument[]> {
-  const keys = productionStoreKeys();
+  const keys = activeStoreKeys();
   return collections.stores(db).find(keys ? { _id: { $in: keys } } : {}).sort({ retailer: 1, storeId: 1 }).limit(500).toArray();
 }
 

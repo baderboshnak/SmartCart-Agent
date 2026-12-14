@@ -1,4 +1,5 @@
 import type { Db } from 'mongodb';
+import { productIdentityConflict } from '@engine/smartcart-requirement-evidence.mjs';
 import { collections } from '@/lib/db/mongodb';
 import { newId, SESSION_TTL_MS } from '@/lib/db/sessions.repository';
 import { ConflictError, NotFoundError, ValidationError } from '@/lib/shared/errors';
@@ -27,8 +28,26 @@ function emptyCart(sessionId: string, now: Date): Cart {
   };
 }
 
+async function checkCatalogAvailability(db: Db, cart: Cart): Promise<Cart> {
+  const calculation = cart.calculation;
+  if (!calculation || calculation.itemsVersion !== cart.itemsVersion) return cart;
+  const baskets = [...calculation.result.storeComparisons.flatMap(store => [store.cheapest, store.preferencesFirst]),
+    ...(calculation.split?.stores ?? [])];
+  const items = new Map(cart.items.map(item => [item.id, item]));
+  const lines = baskets.flatMap(basket => basket.items);
+  if (lines.some(line => line.products.some(product =>
+    productIdentityConflict(items.get(calculation.itemIds[line.itemIndex]!), { name: product.productName })))) {
+    return { ...cart, calculation: null };
+  }
+  const ids = [...new Set(lines.flatMap(line => line.products.map(product => product.productId)))];
+  if (!ids.length) return cart;
+  const inactive = await collections.products(db).findOne({ _id: { $in: ids }, 'catalog.inactive': true }, { projection: { _id: 1 } });
+  return inactive ? { ...cart, calculation: null } : cart;
+}
+
 export async function getCart(db: Db, sessionId: string): Promise<Cart | null> {
-  return collections.carts(db).findOne({ sessionId });
+  const cart = await collections.carts(db).findOne({ sessionId });
+  return cart && checkCatalogAvailability(db, cart);
 }
 
 /** Idempotently create the session's single cart. */
@@ -40,7 +59,7 @@ export async function getOrCreateCart(db: Db, sessionId: string): Promise<Cart> 
     { upsert: true, returnDocument: 'after' }
   );
   if (!cart) throw new NotFoundError('The cart could not be created.');
-  return cart;
+  return checkCatalogAvailability(db, cart);
 }
 
 type MutableCartFields = Pick<Cart,

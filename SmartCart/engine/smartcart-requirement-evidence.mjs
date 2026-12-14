@@ -1,5 +1,22 @@
 import { corroborateUnitSize, countsPackages, interpretPackage, normalizeAmount, parseUnit } from './smartcart-package.mjs';
 
+const MILK = /(?<!\p{L})(?:חלב|milk|حليب|لبن|молоко)(?!\p{L})/iu;
+const SPECIALTY_MILK = [
+  /משק(?:ה|אות) חלב|מ[./]\s*חלב|אבקת חלב|חלב מרוכז|שוקולד חלב|קרם גוף|חלב (?:סויה|שקדים|שיבולת שועל|קוקוס|אורז|עזים|כבשים)/u,
+  /בטעם (?!(?:של פעם|טבעי))|(?<!\p{L})(?:שוקו|וניל|סמורס|טירמיסו|בננה|קפוצ[׳']?ינו)(?!\p{L})/u,
+  /\b(?:flavou?red|milk drink|milk shake|milkshake|milk chocolate|chocolate|banana|vanilla|strawberry|condensed milk|milk powder|powdered milk|(?:soy|oat|almond|rice|coconut|goat|sheep) milk)\b/iu,
+  /حليب مكثف|حليب مجفف|حليب (?:بنكهة|الصويا|الشوفان|اللوز)/u,
+  /молочный коктейль|сгущ[её]нное молоко|сухое молоко|молоко со вкусом/iu
+];
+
+/** Explicit catalog labels can rule out a different product even when the model cites the name correctly. */
+export function productIdentityConflict(item, product) {
+  if (!item || item.catalogProductCode || !MILK.test(item.product ?? '')) return null;
+  const request = [item.product, item.coreSearchTerm, item.sourceText, ...(item.requirements ?? [])].filter(Boolean).join(' ');
+  if (SPECIALTY_MILK.some(pattern => pattern.test(request)) || !SPECIALTY_MILK.some(pattern => pattern.test(product?.name ?? ''))) return null;
+  return 'the catalog name identifies a different kind of milk product';
+}
+
 // Catalog names can corroborate explicit label claims. A missing label gives no evidence.
 const labels = [
   ['lactose-free', /lactose[- ]free|без лактозы|безлактозн(?:ый|ая|ое|ые|ой|ого|ых)|(?:no|zero|without) lactose|ללא לקטוז|נטול(?:ת)? לקטוז|خال(?:ي(?:ة)?)? من اللاكتوز|بدون لاكتوز/iu, 'contains lactose'],

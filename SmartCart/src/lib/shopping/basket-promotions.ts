@@ -1,8 +1,11 @@
 import type { Basket } from '@engine/smartcart-basket-optimizer.mjs';
 import type { Db } from 'mongodb';
-import { activeBundle, normalizedBarcode, shufersalBundlePromotions, type BundlePromotion } from '@/lib/catalog/bundle-promotions';
+import { activeBundle, normalizedBarcode, type BundlePromotion } from '@/lib/catalog/bundle-promotions';
+import { storeDisplayName } from '@/lib/catalog/normalize';
+import { publishedBundlePromotions } from '@/lib/catalog/published-promotion-feeds';
 import { supplierProducts } from '@/lib/catalog/supplier-products';
 import { formatIls } from '@/lib/client/format';
+import { findProductsByIds } from '@/lib/db/products.repository';
 import { getCheckoutConfig } from '@/lib/env';
 import { localizedStore } from '@/lib/i18n/display';
 import type { Language } from '@/lib/i18n/language';
@@ -26,16 +29,20 @@ export const lookupBasketPromotions: PromotionLookup = async (db, basket, signal
   const products = new Map<string, { unitPriceIls: number; deals: BundlePromotion[] }>();
   const lines = [...new Map(basket.items.flatMap(line => line.products)
     .filter(product => !product.package.isWeighted && product.productCode).map(product => [product.productId, product])).values()];
-  if (basket.retailer === 'shufersal') {
-    const promotions = await shufersalBundlePromotions(basket.storeKey);
+  if (basket.retailer !== 'rami_levy') {
+    const promotions = await publishedBundlePromotions(basket.storeKey);
     if (!promotions) return null;
-    for (const product of lines) {
-      const deals = promotions.get(normalizedBarcode(product.productCode!));
-      if (deals?.length) products.set(product.productId, { unitPriceIls: product.listedUnitPriceIls, deals });
+    signal.throwIfAborted();
+    const eligible = lines.filter(product => promotions.has(normalizedBarcode(product.productCode!)));
+    const current = await findProductsByIds(db, eligible.map(product => product.productId));
+    for (const product of current.values()) {
+      const deals = promotions.get(normalizedBarcode(product.productCode));
+      if (!product.package.isWeighted && deals?.length) {
+        products.set(product._id, { unitPriceIls: product.pricing.listedPriceIls, deals });
+      }
     }
-    return { store: `Shufersal · store ${basket.storeId}`, basis: 'catalog', products };
+    return { store: storeDisplayName(basket.retailer, basket.storeId), basis: 'catalog', products };
   }
-  if (basket.retailer !== 'rami_levy') return null;
   let checked = false;
   for (let i = 0; i < lines.length; i += 24) {
     signal.throwIfAborted();

@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { CatalogRecord } from '@engine/engine-types.mjs';
 import { buildCatalog, searchCatalog, tokenize } from '@engine/smartcart-search.mjs';
-import { buildSearchFilter, findProducts, MAX_SEARCH_LIMIT, searchPhrases } from '@/lib/db/products.repository';
+import { buildSearchFilter, findProducts, MAX_SEARCH_LIMIT, rankCatalogResults, searchPhrases } from '@/lib/db/products.repository';
 import { COLLECTIONS, collections } from '@/lib/db/mongodb';
 import { INDEX_DEFINITIONS } from '@/lib/db/indexes';
 import { ITEM_CANDIDATE_LIMIT } from '@/lib/shopping/search';
@@ -21,6 +21,7 @@ type Scope = {
   ambiguous?: RegExp;
   brandProof?: RegExp;
   limit?: number;
+  rankTerms?: string[];
   storeKeys?: string[];
   experiment?: boolean;
 };
@@ -48,7 +49,7 @@ const scopes: Scope[] = [
   { title: 'שיבולת שועל', terms: ['שיבולת שועל'], positive: /^(?:ש[י]?בולת שועל|שבולת שועל|קוואקר|קואקר)|(?:פתיתי|פתית[.])\s*ש[י]?בולת שועל/u,
     exclude: /משקה|מופחת שומן|גרנולה|עוגיות|חטיף|קמח|לחם|שוקולד/u },
   { title: 'חלב 3% עם חלון של 8 תוצאות', terms: ['חלב'], positive: /(?:^|\s)חלב\s*.*(?:^|[^\d.])3\s*%/u,
-    exclude: /שוקולד|אבקה|משקה|סמורס|טירמיסו|מרוכז|גבינה|תחליף|סויה|שוקו|מעדן|קרום|יוגורט/u, limit: 8 },
+    exclude: /שוקולד|אבקה|משקה|סמורס|טירמיסו|מרוכז|גבינה|תחליף|סויה|שוקו|מעדן|קרום|יוגורט/u, limit: 8, rankTerms: ['3%'] },
   { title: 'ביצים 12 יחידות ברמי לוי', terms: ['ביצים'], positive: twelveEggs,
     exclude: eggProducts, storeKeys: ['rami_levy:7290058140886:001:039'] }
 ];
@@ -131,16 +132,19 @@ export async function runRetrieval(): Promise<EvaluationSection> {
         id: 'RET-' + String(index + 1).padStart(2, '0'), title: scope.title, request: scope.title,
         component: isolated && !mongoError ? 'MongoDB product retrieval' : 'reference catalog search',
         category: scope.experiment ? 'retrieval alias experiment' : 'retrieval',
-        expected: 'Every individually labelled offer and the cheapest labelled offer are returned.'
+        expected: scope.limit ? 'The capped result includes the cheapest labelled offer.' : 'Every individually labelled offer is returned.'
       }, async () => {
         const inScope = (product: CatalogRecord) => !scope.storeKeys || scope.storeKeys.includes(storeKeyOf(product));
         const reference = records.filter(product => inScope(product) && relevance(scope, product) === 'relevant');
         const limit = scope.limit ?? ITEM_CANDIDATE_LIMIT;
         const start = performance.now();
-        const fromRepository = isolated && !mongoError ? await findProducts(isolated.db, { terms: scope.terms, limit, storeKeys: scope.storeKeys }) : undefined;
+        const fromRepository = isolated && !mongoError ? await findProducts(isolated.db, {
+          terms: scope.terms, rankTerms: scope.rankTerms, limit, storeKeys: scope.storeKeys
+        }) : undefined;
         const referenceStart = performance.now();
         const unbounded = searchCatalog(catalog, { searchTerms: scope.terms }).results.filter(inScope);
-        const candidates = fromRepository?.products ?? [...unbounded].sort((a, b) => a._id.localeCompare(b._id)).slice(0, limit);
+        const candidates = fromRepository?.products ?? (unbounded.length > limit
+          ? rankCatalogResults(unbounded, [...scope.terms, ...(scope.rankTerms ?? [])]).slice(0, limit) : unbounded);
         const searchExecutionMs = fromRepository ? referenceStart - start : performance.now() - start;
         const mongoExplain = fromRepository && isolated ? await collections.products(isolated.db)
           .find(buildSearchFilter(searchPhrases(scope.terms), scope.storeKeys)).sort({ _id: 1 }).limit(limit).explain('executionStats') : undefined;
@@ -160,7 +164,7 @@ export async function runRetrieval(): Promise<EvaluationSection> {
         const unlabelled = candidates.filter(entry => relevance(scope, entry) === 'unlabelled');
         const perStore = Object.fromEntries([...new Set(candidates.map(storeKeyOf))].map(key => [key, candidates.filter(row => storeKeyOf(row) === key).length]));
         return {
-          status: !reference.length ? 'skip' : missed.length ? 'fail' : 'pass',
+          status: !reference.length ? 'skip' : (scope.limit ? cheapestRetrieved !== true : missed.length > 0) ? 'fail' : 'pass',
           actual: { searchTerms: scope.terms, storeKeys: scope.storeKeys, limit,
             labelledOffers: reference.map(product => ({ ...summary(product), retrieved: returned.has(product._id) })), missed,
             cheapest: cheapest && summary(cheapest), cheapestReturned: cheapestReturned && summary(cheapestReturned), cheapestRetrieved,

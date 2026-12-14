@@ -1,6 +1,6 @@
 'use client';
 
-import { ExternalLink, Loader2, ShoppingCart, Truck } from 'lucide-react';
+import { ExternalLink, Loader2, ShoppingCart } from 'lucide-react';
 import { useState, useSyncExternalStore, type MouseEvent } from 'react';
 import { RetailerCartLink } from '@/components/cart/retailer-cart-link';
 import { StoreSubstitutes } from '@/components/stores/store-substitutes';
@@ -31,11 +31,10 @@ function lastBasketLinkOpen(key: string) {
   }
 }
 
-export function BasketLinkCheckout({ storeKey, store, revision, editUrl, available, reviewList, reviewStockAtRetailer, disabled, lines, cartItems, onEdit, onAsk }: {
+export function BasketLinkCheckout({ storeKey, store, revision, available, reviewList, reviewStockAtRetailer, disabled, lines, cartItems, onEdit, onAsk }: {
   storeKey: string;
   store: string;
   revision: number;
-  editUrl: string;
   available: boolean;
   reviewList?: boolean;
   reviewStockAtRetailer?: true;
@@ -55,10 +54,12 @@ export function BasketLinkCheckout({ storeKey, store, revision, editUrl, availab
   // One retailer cart can be shared by several branches and successive SmartCart baskets.
   const historyKey = `smartcart:basket-link-opened:${retailer}`;
   const lastOpen = useSyncExternalStore(subscribeToBasketLinks, () => lastBasketLinkOpen(historyKey), () => null);
-  const editFirst = !isRamiLevy && (Boolean(lastOpen) || !available);
-  const superseded = Boolean(result && !result.replacesExistingCart && preparedAfter !== lastOpen);
   const fresh = useCheckoutConfirmation(result?.validUntil);
-  const showUrl = available && !superseded && result?.url && (!result.validUntil || fresh) ? result.url : null;
+  if (!available) return null;
+
+  const openedBefore = !isRamiLevy && Boolean(lastOpen);
+  const superseded = Boolean(result && !result.replacesExistingCart && preparedAfter !== lastOpen);
+  const showUrl = !superseded && result?.url && (!result.validUntil || fresh) ? result.url : null;
   const omitted = result?.addManually ?? [];
   const stockIssues = result?.stockIssues ?? [];
   const isPartial = stockIssues.length > 0 || omitted.length > 0;
@@ -103,34 +104,19 @@ export function BasketLinkCheckout({ storeKey, store, revision, editUrl, availab
     window.dispatchEvent(new Event(basketLinkOpenedEvent));
   }
 
-  const editCart = (
-    <div className="space-y-1.5">
-      <Button asChild className="min-h-11 w-full" variant={editFirst ? 'default' : 'outline'}>
-        <RetailerCartLink href={editUrl}><ExternalLink />{isRamiLevy ? t.ramiLevyEditCart : fill(t.basketLinkEditCart, { store })}</RetailerCartLink>
-      </Button>
-      <p className="text-xs text-muted-foreground">{isRamiLevy ? t.ramiLevyEditCartHelp : t.basketLinkEditCartHelp}</p>
-    </div>
-  );
+  const transferHelp = isRamiLevy && !canRecoverRamiCart ? fill(t.ramiLevySetupHelp, { carts: t.retailerCarts }) :
+    reviewList ? t.basketLinkReviewHelp : reviewStockAtRetailer ? t.basketLinkRetailerStockHelp : null;
 
   return (
     <section className="space-y-2.5" aria-label={store}>
-      {editFirst && editCart}
-      {(!editFirst || !available || showUrl) && (
-        <p className="text-xs text-muted-foreground">
-          {!available ? t.checkoutStockUnconfirmed : isRamiLevy ? t.ramiLevySetupHelp :
-            reviewList ? t.basketLinkReviewHelp : reviewStockAtRetailer ? t.basketLinkRetailerStockHelp : t.basketLinkBranchPrices}
-        </p>
+      {transferHelp && (!openedBefore || showUrl) && (
+        <p className="text-xs text-muted-foreground">{transferHelp}</p>
       )}
-      {available && isRamiLevy && !canRecoverRamiCart && (
-        <Button asChild size="sm" variant="outline">
-          <RetailerCartLink href={editUrl}><Truck />{t.ramiLevySetupDelivery}</RetailerCartLink>
-        </Button>
-      )}
-      {available && !showUrl && (
-        <Button type="button" className="min-h-11 w-full" variant={editFirst ? 'outline' : 'default'}
+      {!showUrl && (
+        <Button type="button" className="min-h-11 w-full" variant={openedBefore ? 'outline' : 'default'}
           disabled={busy || disabled} onClick={() => void prepare()}>
           {busy ? <Loader2 className="animate-spin" /> : <ShoppingCart />}
-          {result && !superseded ? t.checkoutRetry : fill(editFirst ? t.basketLinkPrepareAnother : reviewList ? t.basketLinkPrepareList :
+          {result && !superseded ? t.checkoutRetry : fill(openedBefore ? t.basketLinkPrepareAnother : reviewList ? t.basketLinkPrepareList :
             reviewStockAtRetailer ? t.basketLinkPrepareReview : t.basketLinkLoad, { store })}
         </Button>
       )}
@@ -155,7 +141,7 @@ export function BasketLinkCheckout({ storeKey, store, revision, editUrl, availab
         </div>
       )}
       {showUrl && (
-        <Button asChild className="min-h-11 w-full" variant={editFirst ? 'outline' : 'default'}>
+        <Button asChild className="min-h-11 w-full" variant={openedBefore ? 'outline' : 'default'}>
           <RetailerCartLink href={disabled ? undefined : showUrl} aria-disabled={disabled}
             onClick={openBasket} onAuxClick={event => { if (event.button === 1) openBasket(event); }}>
             <ExternalLink />{fill(result?.replacesExistingCart ? t.basketLinkReplaceCart : isPartial ? t.basketLinkOpenPartial :
@@ -164,7 +150,6 @@ export function BasketLinkCheckout({ storeKey, store, revision, editUrl, availab
           </RetailerCartLink>
         </Button>
       )}
-      {!editFirst && (!isRamiLevy || canRecoverRamiCart || !available) && editCart}
       {result?.url && (showUrl || superseded) && (
         <p className="text-xs text-muted-foreground">
           {t.basketLinkSource}{' '}<RetailerCartLink href="https://wizstore.co.il/" className="underline">WizStore</RetailerCartLink>

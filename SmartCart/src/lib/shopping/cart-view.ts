@@ -3,10 +3,11 @@ import { normalizeAmount } from '@engine/smartcart-package.mjs';
 import { retailerLabel, storeDisplayName } from '@/lib/catalog/normalize';
 import { wizStoreCartLinkKey } from '@/lib/checkout/wizstore-handoff';
 import { retailerCartUrl, wizStoreRetailer } from '@/lib/checkout/wizstore-retailers';
-import { BASKET_CHOICE_MODES, SPLIT_STORE_KEY, type BasketChoiceMode, type Budget, type Cart, type CartItem, type ItemDiagnostics, type Quantity, type ShoppingMode } from '@/lib/shared/types';
+import { BASKET_CHOICE_MODES, SPLIT_STORE_KEY, type BasketChoiceMode, type Budget, type Cart, type CartItem, type ItemDiagnostics, type Quantity, type QuantityUnit, type ShoppingMode } from '@/lib/shared/types';
 import { formatQuantity } from '@/lib/shopping/cart-ops';
 import { availableSplit, isCalculationFresh, selectBasket, shownBaskets } from '@/lib/shopping/optimizer';
 import { hasConfirmedBasketStock } from '@/lib/shopping/basket-stock';
+import { quantityEditorUnits } from '@/lib/shopping/quantity-units';
 
 export type CartStatus = 'EMPTY' | 'NEEDS_CALCULATION' | 'COMPLETE' | 'NO_COMPLETE_BASKET' | 'VERIFICATION_FAILED';
 
@@ -60,6 +61,7 @@ export interface CartView {
     product: string;
     quantity: Quantity;
     quantityLabel: string;
+    quantityUnits?: QuantityUnit[];
     requirements: string[];
     preferences: string[];
     sourceText: string | null;
@@ -182,6 +184,7 @@ export function toCartView(cart: Cart): CartView {
   const itemIds = calculation?.itemIds ?? [];
   const selection = selectBasket(cart);
   const shown = shownBaskets(cart);
+  const productsByItem = new Map(shown.parts.flatMap(part => part.items.map(line => [itemIds[line.itemIndex], line.products] as const)));
   const split = availableSplit(cart);
   const status: CartStatus = !cart.items.length ? 'EMPTY' : !calculation ? 'NEEDS_CALCULATION' :
     calculation.status === 'VERIFICATION_FAILED' ? 'VERIFICATION_FAILED' : shown.parts.length ? 'COMPLETE' : 'NO_COMPLETE_BASKET';
@@ -274,6 +277,7 @@ export function toCartView(cart: Cart): CartView {
       product: item.product,
       quantity: item.quantity,
       quantityLabel: formatQuantity(item.quantity),
+      quantityUnits: quantityEditorUnits(item, productsByItem.get(item.id)),
       requirements: item.requirements,
       preferences: item.preferences,
       sourceText: item.sourceText ?? null,

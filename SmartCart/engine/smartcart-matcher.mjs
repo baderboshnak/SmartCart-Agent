@@ -17,7 +17,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { assertShoppingPlanCoverage, callShoppingFunction, SHOPPING_MODEL } from './smartcart-llm.mjs';
 import { assertItemContext, createItemContext, offerId } from './smartcart-pipeline-context.mjs';
 import {
-  corroborateRequirement, corroborateSizeRequirement, evidenceInSource, isFullManufacturer, isKnownBrand
+  corroborateRequirement, corroborateSizeRequirement, evidenceInSource, isFullManufacturer, isKnownBrand, productIdentityConflict
 } from './smartcart-requirement-evidence.mjs';
 
 const IDENTITIES = new Set(['MATCH', 'NO_MATCH', 'UNCERTAIN']);
@@ -30,7 +30,7 @@ const CHECKPOINT_VERSION = 3;
  * Bump when the deterministic validation of matcher answers changes. Prompt and
  * declaration edits change MATCHER_FINGERPRINT by themselves.
  */
-export const MATCHER_VERSION = 'semantic-identity-1';
+export const MATCHER_VERSION = 'semantic-identity-2';
 
 /**
  * How a candidate relates to the product the customer asked for. Gemini states the
@@ -279,7 +279,7 @@ export function identityEvidenceInName(product, evidence) {
  * and a MATCH also needs a quote from the candidate's name. A quote shows that Gemini
  * read the label; it does not prove the reading, so it never upgrades a decision.
  */
-function verifyIdentity(decision, product) {
+function verifyIdentity(decision, product, item) {
   const { identity, relation } = decision;
   if (identity !== identityForRelation(relation)) {
     return { identity: 'UNCERTAIN', problem: `Gemini answered ${identity} for ${MATCH_RELATIONS[relation]}` };
@@ -292,6 +292,8 @@ function verifyIdentity(decision, product) {
         : 'no words from the product name show what it is'
     };
   }
+  const conflict = identity === 'MATCH' && productIdentityConflict(item, product);
+  if (conflict) return { identity: 'NO_MATCH', problem: conflict };
   return { identity };
 }
 
@@ -407,7 +409,7 @@ export function validateMatchBatch(raw, batch, allowedPreferences = [], requirem
 
     const contradicted = checks.filter(c => c.result === 'CONTRADICTED');
     const unknown = checks.filter(c => c.result === 'UNKNOWN').map(c => c.requirement);
-    const verified = verifyIdentity(d, product);
+    const verified = verifyIdentity(d, product, item);
     let status;
     if (verified.identity === 'NO_MATCH' || contradicted.length) status = 'NO_MATCH';
     else if (verified.identity === 'UNCERTAIN' || unknown.length) status = 'UNCERTAIN';

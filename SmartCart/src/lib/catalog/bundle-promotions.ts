@@ -1,5 +1,3 @@
-import { gunzipSync } from 'node:zlib';
-
 export interface BundlePromotion {
   quantity: number;
   totalIls: number;
@@ -43,23 +41,17 @@ export function parseRamiBundlePromotions(value: unknown, now = new Date()): Bun
   });
 }
 
-const SHUFERSAL_INDEX = 'https://prices.shufersal.co.il/FileObject/UpdateCategory';
-const SHUFERSAL_FILES = 'https://pricesprodpublic.blob.core.windows.net';
-const FILE_LIMIT = 32 * 1024 * 1024;
-
 const field = (xml: string, key: string) => xml.match(new RegExp(`<${key}>([^<]*)</${key}>`, 'u'))?.[1]?.trim() ?? '';
 const sections = (xml: string, key: string) => [...xml.matchAll(new RegExp(`<${key}>([\\s\\S]*?)</${key}>`, 'gu'))].map(match => match[1]!);
 const xmlText = (text: string) => text.replace(/&(amp|quot|apos|lt|gt);/gu, (_match, value: 'amp' | 'quot' | 'apos' | 'lt' | 'gt') =>
   ({ amp: '&', quot: '"', apos: "'", lt: '<', gt: '>' })[value]);
 
-/** Index only exact-branch, unrestricted offers for a fixed number of identical packs. */
-export function parseShufersalBundlePromotions(files: string[], storeKey: string, now = new Date()) {
-  const [, chain, subchain, branch] = storeKey.split(':');
+function parseGroupedBundlePromotions(files: string[], branchIds: readonly string[], now: Date, shufersal: boolean) {
   const promotionRows = new Map<string, string>();
   for (const xml of files) {
     const header = xml.split('<Promotions>', 1)[0]!;
-    if (![chain, subchain, branch].every((part, index) => part &&
-      Number(part) === Number(field(header, ['ChainID', 'SubChainID', 'StoreID'][index]!)))) {
+    const ids = ['ChainID', 'SubChainID', 'StoreID'].map(key => field(header, key));
+    if (!ids.every((id, index) => /^\d+$/u.test(id) && normalizedBarcode(id) === normalizedBarcode(branchIds[index] ?? ''))) {
       throw new Error('Promotion feed belongs to another store.');
     }
     for (const row of sections(xml, 'Promotion')) {
@@ -70,7 +62,7 @@ export function parseShufersalBundlePromotions(files: string[], storeKey: string
   const promotions = new Map<string, BundlePromotion[]>();
   for (const row of promotionRows.values()) {
     if (!/^0(?:\s|$)/u.test(field(row, 'ClubID')) || field(row, 'AdditionalIsCoupon') !== '0' ||
-        ['PromotionDays', 'PromotionStartHour', 'PromotionEndHour', 'AdditionalRestrictions', 'Remarks', 'IsGiftItem']
+        ['PromotionDays', 'PromotionStartHour', 'PromotionEndHour', 'AdditionalRestrictions', 'Remarks']
           .some(key => !['', '0'].includes(field(row, key))) ||
         !isActive(field(row, 'PromotionStartDateTime'), field(row, 'PromotionEndDateTime'), now)) continue;
     const groups = sections(row, 'Group');
@@ -81,9 +73,20 @@ export function parseShufersalBundlePromotions(files: string[], storeKey: string
     if (!first) continue;
     const quantity = Number(field(first, 'MinQty')), totalIls = Number(field(first, 'DiscountedPrice'));
     const redemption = field(row, 'RedemptionLimit');
-    const limit = Number(redemption);
-    if (!redemption || (limit > 0 && items.length > 1) || !validBundle(quantity, totalIls, limit) || items.some(item => field(item, 'RewardType') !== '10' ||
-      field(item, 'bIsWeighted') !== '0' || Number(field(item, 'MaxQty')) !== 0 ||
+    const limit = redemption ? Number(redemption) : 1;
+    const giftItem = field(row, 'IsGiftItem');
+    if (!validBundle(quantity, totalIls, limit)) continue;
+    if (shufersal) {
+      if (!redemption || !['', '0'].includes(giftItem) || (limit > 0 && items.length > 1) ||
+          items.some(item => field(item, 'RewardType') !== '10')) continue;
+    } else {
+      // Carrefour and Keshet can put the pack count in IsGiftItem on fixed-price bundles.
+      const discountRate = Number(field(first, 'DiscountRate'));
+      if (items.length !== 1 || field(group, 'DiscountType') !== '' || field(first, 'ItemType') !== '1' ||
+          !['1', '10'].includes(field(first, 'RewardType')) || !(discountRate > 0 && discountRate < 100) ||
+          (!['', '0'].includes(giftItem) && Number(giftItem) !== quantity)) continue;
+    }
+    if (items.some(item => field(item, 'bIsWeighted') !== '0' || Number(field(item, 'MaxQty')) !== 0 ||
       Number(field(item, 'MinQty')) !== quantity || Number(field(item, 'DiscountedPrice')) !== totalIls)) continue;
     const label = xmlText(field(row, 'PromotionDescription')).replace(/\s+/gu, ' ').slice(0, 140);
     for (const item of items) {
@@ -97,56 +100,17 @@ export function parseShufersalBundlePromotions(files: string[], storeKey: string
   return promotions;
 }
 
-async function newestFile(storeKey: string, delta: boolean): Promise<string | null> {
-  const [, chain, subchain, branch] = storeKey.split(':');
-  const query = new URLSearchParams({ catID: delta ? '3' : '4', storeId: String(Number(branch)) });
-  const response = await fetch(`${SHUFERSAL_INDEX}?${query}`, { signal: AbortSignal.timeout(4500), redirect: 'error' });
-  if (!response.ok) throw new Error('The store promotion index is unavailable.');
-  const html = await response.text();
-  const prefix = `/promo${delta ? '' : 'full'}/Promo${delta ? '' : 'Full'}${chain}-${subchain?.padStart(3, '0')}-${branch?.padStart(3, '0')}-`;
-  const candidates = [...html.matchAll(/href="([^"]*pricesprodpublic\.blob\.core\.windows\.net[^"]+)"/giu)].flatMap(match => {
-    const url = new URL(xmlText(match[1]!));
-    if (url.origin !== SHUFERSAL_FILES || !url.pathname.startsWith(prefix) || !/^\d{8}-\d{6}\.gz$/u.test(url.pathname.slice(prefix.length))) return [];
-    return [url];
-  }).sort((a, b) => b.pathname.localeCompare(a.pathname));
-  const url = candidates[0];
-  if (!url) return null;
-  const fileDate = url.pathname.slice(prefix.length, prefix.length + 8);
+/** Index only exact-branch, unrestricted offers for a fixed number of identical packs. */
+export function parseShufersalBundlePromotions(files: string[], storeKey: string, now = new Date()) {
+  return parseGroupedBundlePromotions(files, storeKey.split(':').slice(1), now, true);
+}
+
+/** Carrefour and Keshet both publish a fixed total for packs of one SKU. */
+export function parseFixedPriceBundlePromotions(files: string[], branchIds: readonly string[], now = new Date()) {
+  return parseGroupedBundlePromotions(files, branchIds, now, false);
+}
+
+export function isRecentPromotionFile(date: string) {
   const recent = wallTime.format(new Date(Date.now() - 48 * 60 * 60 * 1_000)).slice(0, 10).replaceAll('-', '');
-  return fileDate >= recent ? url.href : null;
-}
-
-async function readFeed(url: string) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(4500), redirect: 'error' });
-  if (!response.ok || Number(response.headers.get('content-length')) > FILE_LIMIT || !response.body) {
-    throw new Error('The store promotion feed is unavailable.');
-  }
-  let size = 0;
-  const blocks: Uint8Array[] = [];
-  for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
-    size += chunk.byteLength;
-    if (size > FILE_LIMIT) throw new Error('The store promotion feed is too large.');
-    blocks.push(chunk);
-  }
-  const buffer = Buffer.concat(blocks);
-  return (buffer[0] === 0x1f && buffer[1] === 0x8b ? gunzipSync(buffer, { maxOutputLength: FILE_LIMIT }) : buffer).toString();
-}
-
-const validStore = /^shufersal:\d{4,18}:\d{1,6}:\d{1,6}$/u;
-const cache = new Map<string, { expires: number; ready: Promise<Map<string, BundlePromotion[]> | null> }>();
-
-export function shufersalBundlePromotions(storeKey: string): Promise<Map<string, BundlePromotion[]> | null> {
-  if (!validStore.test(storeKey)) return Promise.resolve(null);
-  const cached = cache.get(storeKey);
-  if (cached && cached.expires > Date.now()) return cached.ready;
-  const ready = (async () => {
-    const [full, delta] = await Promise.all([newestFile(storeKey, false), newestFile(storeKey, true)]);
-    if (!full) return null;
-    const applicableDelta = delta && new URL(delta).pathname.slice(-18) >= new URL(full).pathname.slice(-18) ? delta : null;
-    const files = await Promise.all([full, ...(applicableDelta ? [applicableDelta] : [])].map(readFeed));
-    return parseShufersalBundlePromotions(files, storeKey);
-  })().catch(() => null);
-  if (cache.size >= 12) cache.delete(cache.keys().next().value!);
-  cache.set(storeKey, { expires: Date.now() + 3 * 60_000, ready });
-  return ready;
+  return /^\d{8}$/u.test(date) && date >= recent;
 }

@@ -1,5 +1,7 @@
 import type { ConstraintKind } from './engine-types.mjs';
 
+export function productIdentityConflict(item: unknown, product: unknown): string | null;
+
 export function isKnownBrand(value: unknown): boolean;
 export function corroborateSizeRequirement(
   requirement: string,

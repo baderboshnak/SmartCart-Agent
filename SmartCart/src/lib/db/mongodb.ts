@@ -20,6 +20,7 @@ export const COLLECTIONS = {
   matchCache: 'match_cache',
   storeSessions: 'store_sessions',
   supplierProducts: 'supplier_products',
+  productPhotos: 'product_photos',
   supplierSearches: 'supplier_searches',
   shoppingMemory: 'shopping_memory',
   toppingPolls: 'topping_polls',

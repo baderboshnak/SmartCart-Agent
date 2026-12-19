@@ -1,4 +1,4 @@
-import { supplierProducts } from '@/lib/catalog/supplier-products';
+import { supplierPhotoUrl } from '@/lib/catalog/supplier-products';
 import { getDb } from '@/lib/db/mongodb';
 import { errorResponse } from '@/lib/server/http';
 import { requireSession } from '@/lib/server/session-cookie';
@@ -13,7 +13,7 @@ export async function GET(request: Request): Promise<Response> {
     if (!productId || productId.length > 180) return new Response(null, { status: 400 });
     const db = await getDb();
     await requireSession(db, request);
-    const photo = (await supplierProducts(db, [productId]))[productId]?.imageUrl;
+    const photo = await supplierPhotoUrl(db, productId);
     if (!photo) return new Response(null, { status: 204, headers: { 'Cache-Control': 'private, max-age=60' } });
     return new Response(null, {
       status: 302,

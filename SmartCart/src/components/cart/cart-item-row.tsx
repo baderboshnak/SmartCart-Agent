@@ -202,7 +202,7 @@ export function CartItemRow({ item, line, basketComplete, isSplit, manual, missi
     }
     return { product, name, imageUrl: supplierProduct?.imageUrl, offer, href, note, unavailable, unconfirmed };
   }) ?? [];
-  const thumbnail = products.find(product => product.imageUrl);
+  const thumbnail = products.find(product => product.imageUrl) ?? products[0];
 
   const attention = products.some(product => product.unavailable) ? t.checkoutItemUnavailable
     : products.some(product => product.unconfirmed) ? t.checkoutReviewItem
@@ -253,7 +253,8 @@ export function CartItemRow({ item, line, basketComplete, isSplit, manual, missi
     <li>
       <details className="group">
         <summary className="flex min-h-16 cursor-pointer list-none items-center gap-2.5 px-3 py-2.5 transition hover:bg-surface focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:px-4 [&::-webkit-details-marker]:hidden">
-          <ProductPhoto name={thumbnail?.name ?? item.product} src={thumbnail?.imageUrl ?? null} className="size-9"
+          <ProductPhoto productId={thumbnail?.product.productId} name={thumbnail?.name ?? item.product}
+            src={thumbnail?.imageUrl ?? undefined} className="size-9"
             fallback={<span aria-hidden className="text-lg">{productEmoji(item.product)}</span>} />
           <span className="min-w-0 flex-1">
             <bdi className="block text-sm font-semibold"><MixedText text={item.product} /></bdi>

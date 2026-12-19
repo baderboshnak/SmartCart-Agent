@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseRamiLevyOffer, parseShufersalOffer, parseShufersalProductPage } from '@/lib/catalog/supplier-products';
+import type { Db } from 'mongodb';
+import type { CatalogRecord } from '@engine/engine-types.mjs';
+import { backfillSupplierPhotos, parseRamiLevyOffer, parseShufersalOffer, parseShufersalProductPage,
+  supplierPhotoUrl, supplierProducts } from '@/lib/catalog/supplier-products';
 import { parseDeliveryFee } from '@/lib/catalog/delivery-fees';
+import { PRODUCTION_STORES } from '@/lib/catalog/production-stores';
 
 test('reads the real product name and photo from a Shufersal product page', () => {
   const page = `<html><head>
@@ -32,4 +36,42 @@ test('published delivery fees are extracted independently of unrelated prices', 
   assert.equal(parseDeliveryFee('shufersal', '<p>יחויב הלקוח בדמי משלוח בסך <strong>35.90</strong> ש&quot;ח</p>'), 35.9);
   assert.equal(parseDeliveryFee('rami_levy', '<p>עלות המשלוח - 35.90 ש"ח</p>'), 35.9);
   assert.equal(parseDeliveryFee('rami_levy', '<p>35.90 ₪</p>'), null);
+});
+
+test('a verified barcode photo serves all four stores when retailer lookups fail', async t => {
+  const productCode = '7290000042015';
+  const records = PRODUCTION_STORES.map(storeKey => ({ _id: `${storeKey}:${productCode}`,
+    retailer: storeKey.split(':')[0], productCode, name: 'Milk', package: { isWeighted: false } } as CatalogRecord));
+  const [shufersal, ramiLevy, keshet] = records as [CatalogRecord, CatalogRecord, CatalogRecord];
+  const weighted = { ...keshet, _id: `${keshet._id}:loose`, package: { ...keshet.package, isWeighted: true } };
+  const photos = new Map<string, { _id: string; url: string }>();
+  const db = { collection(name: string) {
+    return {
+      find(filter: { _id: { $in: string[] } }) {
+        const rows = name === 'products' ? [...records, weighted] : name === 'product_photos' ? [...photos.values()] : [];
+        return { toArray: async () => rows.filter(row => filter._id.$in.includes(row._id)) };
+      },
+      async bulkWrite(writes: Array<{ updateOne: { filter: { _id: string }; update: { $set: { url: string } } } }>) {
+        assert.equal(name, 'product_photos');
+        for (const { updateOne: { filter: { _id }, update: { $set: { url } } } } of writes) photos.set(_id, { _id, url });
+      }
+    };
+  } } as unknown as Db;
+  const url = 'https://img.rami-levy.co.il/product/7290000042015/small.jpg';
+  const fetchMock = t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [
+    { barcode: productCode, name: 'Milk', images: { small: `/product/${productCode}/small.jpg` } }
+  ] }));
+  assert.deepEqual(await backfillSupplierPhotos(db, [ramiLevy]), { lookedUp: 1, saved: 1 });
+  assert.deepEqual(await backfillSupplierPhotos(db, records), { lookedUp: 0, saved: 0 });
+
+  fetchMock.mock.mockImplementation(async () => new Response(null, { status: 503 }));
+  for (const record of records) assert.equal(await supplierPhotoUrl(db, record._id), url);
+  assert.equal(await supplierPhotoUrl(db, weighted._id), null);
+  assert.equal(fetchMock.mock.callCount(), 1);
+
+  const cards = await supplierProducts(db, records.map(record => record._id));
+  for (const record of records) assert.deepEqual(cards[record._id], {
+    name: null, url: null, online: false, imageUrl: url, imageFromSupplier: true
+  });
+  assert.deepEqual(await supplierProducts(db, [shufersal._id, ramiLevy._id], { fresh: true, signal: AbortSignal.abort() }), {});
 });

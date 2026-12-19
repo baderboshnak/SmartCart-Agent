@@ -110,6 +110,12 @@ Set `SMARTCART_WIZSTORE_CART_LINK_KEY` on the SmartCart web server to a WizStore
 
 At runtime the application reads products only from MongoDB. If the database is unreachable, requests fail with `DATABASE_UNAVAILABLE`; there is no fallback to a local file.
 
+### Product photos
+
+Run `npm run catalog:photos` from a host that can reach the retailer sites to save verified photo URLs for the four configured stores. SmartCart uses saved photos when a retailer lookup is unavailable. Carrefour and Keshet Teamim can reuse a photo only for a packaged product with the same valid global barcode. A missing photo leaves the usual placeholder. This backfill does not change catalog prices, availability, or checkout stock records.
+
+For a smaller run, use `npm run catalog:photos -- --retailer shufersal --limit 100`. To continue from the reported `last` product ID, pass `--after <product-id>` with the same `--retailer`. Omitting `--retailer` processes all four stores, and omitting `--limit` scans the entire selected catalog.
+
 ### Collections and indexes
 
 | Collection | Contents | Indexes |

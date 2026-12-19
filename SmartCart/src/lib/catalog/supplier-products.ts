@@ -2,7 +2,7 @@ import type { Db } from 'mongodb';
 import type { CatalogRecord } from '@engine/engine-types.mjs';
 import { ramiLevySearchUrl, shufersalCodeCandidates, shufersalProductUrl, shufersalSearchUrl } from '@/lib/checkout/links';
 import { ramiLevyOnlineStock, shufersalOnlineStock, shufersalPurchaseLimit } from '@/lib/checkout/stock';
-import { collections } from '@/lib/db/mongodb';
+import { COLLECTIONS, collections } from '@/lib/db/mongodb';
 import { findProductsByIds } from '@/lib/db/products.repository';
 import { getCheckoutConfig } from '@/lib/env';
 import { errorMessage } from '@/lib/shared/errors';
@@ -56,6 +56,7 @@ const RAMI_LEVY = 'https://www.rami-levy.co.il';
 const RAMI_LEVY_IMAGES = 'https://img.rami-levy.co.il';
 
 type Cached = SupplierProduct & { expiresAt: number };
+type PhotoDocument = { _id: string; url: string; verifiedAt: Date };
 const globalStore = globalThis as typeof globalThis & {
   __smartcartSupplierProducts?: Map<string, Cached>;
   __smartcartSupplierInflight?: Map<string, Promise<Cached>>;
@@ -67,11 +68,50 @@ const keyOf = (record: Pick<CatalogRecord, 'retailer' | 'productCode'>) =>
   `offer-v1:${record.retailer}:${record.retailer === 'shufersal' ? 'web' : getCheckoutConfig().ramiLevyDefaultStoreId}:${record.productCode}`;
 
 /** Cross-store photos are safe only for packaged products with a global barcode. */
-function canMatchPhotoAcrossStores(record: CatalogRecord): boolean {
-  if (record.package.isWeighted) return false;
+function sharedPhotoKey(record: CatalogRecord): string | null {
+  if (record.package.isWeighted) return null;
   const code = record.productCode.replace(/^0+/u, '').padStart(13, '0');
-  if (!/^\d{13}$/u.test(code) || /^(?:000|02|04|2)/u.test(code)) return false;
-  return [...code].reduce((sum, digit, index) => sum + Number(digit) * (index % 2 ? 3 : 1), 0) % 10 === 0;
+  if (!/^\d{13}$/u.test(code) || /^(?:000|02|04|2)/u.test(code)) return null;
+  return [...code].reduce((sum, digit, index) => sum + Number(digit) * (index % 2 ? 3 : 1), 0) % 10 === 0
+    ? `gtin:${code}` : null;
+}
+
+const photoKey = (record: CatalogRecord) => sharedPhotoKey(record) ?? `offer:${record._id}`;
+
+function supportsSupplierProduct(record: CatalogRecord, fresh?: boolean): boolean {
+  return record.retailer === 'shufersal' || record.retailer === 'rami_levy' ||
+    (!fresh && (record.retailer === 'carrefour' || record.retailer === 'keshet_teamim') && sharedPhotoKey(record) !== null);
+}
+
+function verifiedPhoto(record: CatalogRecord, product?: SupplierProduct): string | null {
+  if (!product?.imageUrl || !isSupplierPhotoUrl(product.imageUrl)) return null;
+  if (record.retailer === 'shufersal' && product.online) return product.imageUrl;
+  return product.imageFromSupplier ? product.imageUrl : null;
+}
+
+function productPhotos(db: Db) {
+  return db.collection<PhotoDocument>(COLLECTIONS.productPhotos);
+}
+
+async function savedPhotos(db: Db, records: CatalogRecord[]): Promise<Map<string, string>> {
+  if (!records.length) return new Map();
+  const ids = [...new Set(records.map(photoKey))];
+  const photos = await productPhotos(db).find({ _id: { $in: ids } }).toArray();
+  return new Map(photos.flatMap(photo => isSupplierPhotoUrl(photo.url) ? [[photo._id, photo.url]] : []));
+}
+
+async function savePhotos(db: Db, records: CatalogRecord[], offers: Map<string, Cached>): Promise<number> {
+  const photos = new Map<string, string>();
+  for (const record of records) {
+    const url = verifiedPhoto(record, offers.get(keyOf(record)));
+    if (url) photos.set(photoKey(record), url);
+  }
+  if (!photos.size) return 0;
+  const verifiedAt = new Date();
+  await productPhotos(db).bulkWrite([...photos].map(([_id, url]) => ({ updateOne: {
+    filter: { _id }, update: { $set: { url, verifiedAt } }, upsert: true
+  } })), { ordered: false });
+  return photos.size;
 }
 
 function remember(key: string, value: Cached): void {
@@ -96,14 +136,26 @@ function metaContent(html: string, property: string): string | null {
 }
 
 /** Only images on Shufersal's own media hosts. */
+function isShufersalPhoto(url: URL): boolean {
+  return (url.hostname === 'res.cloudinary.com' && url.pathname.startsWith('/shufersal/image/upload/')) ||
+    (['www.shufersal.co.il', 'media.shufersal.co.il'].includes(url.hostname) && url.pathname.startsWith('/online/medias/'));
+}
+
+function usablePhotoUrl(url: URL): boolean {
+  return url.protocol === 'https:' && !url.username && !url.password && !url.port &&
+    !/(?:placeholder|no[-_]?image|logo)/iu.test(url.pathname);
+}
+
+function isSupplierPhotoUrl(value: string): boolean {
+  const url = URL.parse(value);
+  return Boolean(url && usablePhotoUrl(url) && (isShufersalPhoto(url) ||
+    (url.origin === RAMI_LEVY_IMAGES && /^\/product\/[\w./-]+$/u.test(url.pathname))));
+}
+
 function shufersalImage(html: string): string | null {
   const content = metaContent(html, 'og:image');
-  if (!content) return null;
-  const url = new URL(decodeEntities(content), SHUFERSAL_ORIGIN);
-  if (url.protocol !== 'https:' || /(?:placeholder|no[-_]?image|logo)/iu.test(url.pathname)) return null;
-  const cloud = url.hostname === 'res.cloudinary.com' && url.pathname.startsWith('/shufersal/image/upload/');
-  const media = ['www.shufersal.co.il', 'media.shufersal.co.il'].includes(url.hostname) && url.pathname.startsWith('/online/medias/');
-  return cloud || media ? url.href : null;
+  const url = content && URL.parse(decodeEntities(content), SHUFERSAL_ORIGIN);
+  return url && usablePhotoUrl(url) && isShufersalPhoto(url) ? url.href : null;
 }
 
 export function parseShufersalProductPage(html: string): { name: string | null; imageUrl: string | null } {
@@ -180,7 +232,8 @@ async function fetchRamiLevy(records: CatalogRecord[], signal?: AbortSignal): Pr
       if (item.name) {
         const now = new Date();
         const bundles = parseRamiBundlePromotions(item.sale, now);
-        found.set(barcode, { name: item.name.trim().slice(0, 160), image: small && /^\/product\/[\w./-]+$/u.test(small) ? `${RAMI_LEVY_IMAGES}${small}` : null,
+        const image = typeof small === 'string' && small.startsWith('/product/') ? `${RAMI_LEVY_IMAGES}${small}` : null;
+        found.set(barcode, { name: item.name.trim().slice(0, 160), image: image && isSupplierPhotoUrl(image) ? image : null,
           offer: { ...parseRamiLevyOffer(item, store), checkedAt: now.toISOString(), ...(Array.isArray(item.sale) ? { bundles } : {}) } });
       }
     }
@@ -239,12 +292,28 @@ const publicView = ({ name, imageUrl, imageFromSupplier, url, online, offer }: S
   name, imageUrl, url, online, ...(imageFromSupplier !== undefined ? { imageFromSupplier } : {}), ...(offer ? { offer } : {})
 });
 
+/** Fetch missing verified photos without updating the stock and price cache. */
+export async function backfillSupplierPhotos(db: Db, records: CatalogRecord[]): Promise<{ lookedUp: number; saved: number }> {
+  if (records.length > MAX_FETCHES_PER_CALL) throw new Error(`Photo backfill accepts at most ${MAX_FETCHES_PER_CALL} products per batch.`);
+  const candidates = records.filter(record => supportsSupplierProduct(record));
+  const known = await savedPhotos(db, candidates);
+  const missing = candidates.filter(record => !known.has(photoKey(record)));
+  if (!missing.length) return { lookedUp: 0, saved: 0 };
+  const offers = await fetchMissing(missing);
+  return { lookedUp: missing.length, saved: await savePhotos(db, missing, offers) };
+}
+
+/** The image endpoint can use a saved photo without making a retailer request. */
+export async function supplierPhotoUrl(db: Db, id: string): Promise<string | null> {
+  const record = (await findProductsByIds(db, [id])).get(id);
+  if (!record || !supportsSupplierProduct(record)) return null;
+  const photo = (await savedPhotos(db, [record]).catch(() => new Map<string, string>())).get(photoKey(record));
+  return photo ?? (await supplierProducts(db, [id]))[id]?.imageUrl ?? null;
+}
+
 /** Supplier details or a barcode-matched photo by catalog id. Unknown ids are left out. */
 export async function supplierProducts(db: Db, ids: string[], options?: { signal?: AbortSignal; fresh?: boolean }): Promise<Record<string, SupplierProduct>> {
-  const records = [...(await findProductsByIds(db, ids)).values()].filter(record => {
-    if (record.retailer === 'shufersal' || record.retailer === 'rami_levy') return true;
-    return !options?.fresh && (record.retailer === 'carrefour' || record.retailer === 'keshet_teamim') && canMatchPhotoAcrossStores(record);
-  });
+  const records = [...(await findProductsByIds(db, ids)).values()].filter(record => supportsSupplierProduct(record, options?.fresh));
   if (options?.fresh) {
     const offers = await fetchMissing(records.slice(0, MAX_FETCHES_PER_CALL), options.signal);
     return Object.fromEntries(records.flatMap(record => {
@@ -287,7 +356,7 @@ export async function supplierProducts(db: Db, ids: string[], options?: { signal
     }
     const found = await batch.catch(() => new Map<string, Cached>());
     if (found.size) {
-      await collections.supplierProducts(db).bulkWrite([...found].map(([key, value]) => {
+      const cacheOffers = collections.supplierProducts(db).bulkWrite([...found].map(([key, value]) => {
         const record = wanted.get(key)!;
         const document: SupplierProductDocument = {
           _id: key, retailer: record.retailer, productCode: record.productCode, ...publicView(value),
@@ -295,6 +364,8 @@ export async function supplierProducts(db: Db, ids: string[], options?: { signal
         };
         return { replaceOne: { filter: { _id: key }, replacement: document, upsert: true } };
       }), { ordered: false }).catch(error => console.warn('[catalog] Could not cache supplier products', errorMessage(error).slice(0, 120)));
+      await Promise.all([cacheOffers, savePhotos(db, toFetch.map(([, record]) => record), found)
+        .catch(error => console.warn('[catalog] Could not save product photos', errorMessage(error).slice(0, 120)))]);
     }
     for (const [key, value] of found) {
       byKey.set(key, value);
@@ -310,10 +381,20 @@ export async function supplierProducts(db: Db, ids: string[], options?: { signal
     }
   }
 
+  const missingPhotos = records.filter(record => !verifiedPhoto(record, byKey.get(keyOf(record))));
+  const photos = await savedPhotos(db, missingPhotos)
+    .catch(error => {
+      console.warn('[catalog] Could not read product photos', errorMessage(error).slice(0, 120));
+      return new Map<string, string>();
+    });
   const result: Record<string, SupplierProduct> = {};
   for (const record of records) {
     const value = byKey.get(keyOf(record));
-    if (value) result[record._id] = publicView(value);
+    const photo = photos.get(photoKey(record));
+    if (photo) {
+      result[record._id] = { ...(value ? publicView(value) : { name: null, url: null, online: false }),
+        imageUrl: photo, imageFromSupplier: true };
+    } else if (value) result[record._id] = publicView(value);
   }
   return result;
 }

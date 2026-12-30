@@ -55,13 +55,12 @@ test('split basket reports items no store sells', () => {
   assert.equal(split.totalPriceIls, 1);
 });
 
-test('split basket modes: cheapest, preferences-first and per-item balanced premium', () => {
+test('split basket modes: cheapest (default) and preferences-first', () => {
   const offers = [[{ store: 'A', cents: 1000 }, { store: 'B', cents: 1100, preferences: ['Organic'] }]];
   const options = { preferences: ['Organic'] };
   assert.equal(optimizeSplitBasket(files(offers, options), { mode: 'cheapest' }).stores[0].storeId, 'A');
   assert.equal(optimizeSplitBasket(files(offers, options), { mode: 'preferences-first' }).stores[0].storeId, 'B');
-  assert.equal(optimizeSplitBasket(files(offers, options), { mode: 'balanced', maxPremiumPct: 15 }).stores[0].storeId, 'B');
-  assert.equal(optimizeSplitBasket(files(offers, options), { mode: 'balanced', maxPremiumPct: 5 }).stores[0].storeId, 'A');
+  assert.equal(optimizeSplitBasket(files(offers, options), {}).stores[0].storeId, 'A');
 });
 
 test('split basket buys exactly one alternative of a choice group', () => {

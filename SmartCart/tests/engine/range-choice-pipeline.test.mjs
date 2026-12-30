@@ -83,10 +83,23 @@ test('2–3 liters of milk buys the cheapest amount within the requested range',
   assert.deepEqual(line.products.map(product => product.productId), ['regular-liter']);
 });
 
-test('a bounded mixed-package purchase keeps the mandatory percentage and optional brand', async () => {
-  const { plan, matched, result } = await runPipeline('I want 2–3 liters of 3% milk, preferably Tnuva.', [
+test('a range that one product fits is not split between two products', async () => {
+  const { result } = await runPipeline('I want 2–3 liters of milk.', [
+    { ...milk, sourceText: '2–3 liters of milk', quantity: range }
+  ], [
+    offer('large', 'milk', 'חלב 1.7 L', 1.7, 8),
+    offer('small', 'milk', 'חלב 500 ml', 500, 3, { unit: 'ml' })
+  ]);
+  const [line] = result.recommendedBasket.items;
+  // Large + small would cost 11.
+  assert.equal(result.recommendedBasket.totalPriceIls, 12);
+  assert.deepEqual(line.products.map(product => [product.productId, product.packageCount]), [['small', 4]]);
+});
+
+test('a range no single product fits mixes products and keeps the mandatory percentage and optional brand', async () => {
+  const { plan, matched, result } = await runPipeline('I want 2.1–2.4 liters of 3% milk, preferably Tnuva.', [
     {
-      ...milk, sourceText: '2–3 liters of 3% milk, preferably Tnuva', quantity: range,
+      ...milk, sourceText: '2.1–2.4 liters of 3% milk, preferably Tnuva', quantity: { amount: 2.1, unit: 'l', maxAmount: 2.4 },
       constraintEvidence: [
         { type: 'REQUIREMENT', kind: 'OTHER', sourceText: '3%' },
         { type: 'PREFERENCE', kind: 'BRAND', sourceText: 'Tnuva' }

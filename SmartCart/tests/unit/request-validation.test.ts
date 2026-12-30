@@ -29,9 +29,9 @@ describe('direct shopping items from the agent', () => {
     assert.deepEqual(validated[0]!.searchTerms, ['חלב']);
   });
 
-  test('rejects an extraction that drops the mandatory 3% (the original defect)', () => {
+  test('keeps the mandatory 3% when an extraction drops it (the original defect)', () => {
     const dropped = [{ ...items[0]!, constraintEvidence: [items[0]!.constraintEvidence![1]!] }, ...items.slice(1)];
-    assert.throws(() => validateDirectItems({ requestText, items: dropped }, message), /3%/u);
+    assert.ok(validateDirectItems({ requestText, items: dropped }, message)[0]!.requirements.includes('3%'));
   });
 
   test('rejects a narrowed request span that leaves "2 liters of 3%" behind', () => {
@@ -172,7 +172,8 @@ describe('30. recipe ingredient plans', () => {
     assert.deepEqual(amounts({ amount: 300, unit: 'g' }), { amount: 300, unit: 'g' });
     // A container in Gemini's plan is a count of sale packages; catalog records rarely say "bag".
     assert.deepEqual(amounts({ amount: 1, unit: 'bag' }), { amount: 1, unit: 'pack' });
-    assert.deepEqual(amounts({ amount: 2, unit: 'bottle' }), { amount: 2, unit: 'pack' });
+    // Bottles and cans are counted one by one: six bottles of water may be one six-pack.
+    assert.deepEqual(amounts({ amount: 2, unit: 'bottle' }), { amount: 2, unit: 'units' });
   });
 
   test('a named product is not questioned about its type, but a vague request or a category is', () => {

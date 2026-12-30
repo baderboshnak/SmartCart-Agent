@@ -21,6 +21,7 @@ const AgentRequestSchema = z.object({
   message: z.string().trim().min(1).max(MAX_MESSAGE_CHARS),
   via: z.literal('voice').optional(),
   voiceId: z.uuid().optional(),
+  replyTo: z.string().max(64).optional(),
   photo: MealPhotoSchema.optional(),
   /** Reply language from the voice model or a suggestion button. Typed messages are detected from their words. */
   language: z.enum(LANGUAGES).optional()
@@ -60,12 +61,13 @@ export async function POST(request: Request): Promise<Response> {
         language: body.language ?? 'not given'
       });
     }
-    prepared = { db, session, message, photo: body.photo, via: body.via, language: body.language, model: getAgentModel(trace), matcher: getMatcher(signal, trace) };
+    prepared = { db, session, message, photo: body.photo, via: body.via, language: body.language, replyTo: body.replyTo,
+      model: getAgentModel(trace), matcher: getMatcher(signal, trace) };
   } catch (error) {
     return errorResponse(error, trace);
   }
 
-  const { db, session, message, photo, via, language, model, matcher } = prepared;
+  const { db, session, message, photo, via, language, replyTo, model, matcher } = prepared;
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
     cancel() {
@@ -88,7 +90,7 @@ export async function POST(request: Request): Promise<Response> {
       };
       const heartbeat = setInterval(() => write(': keep-alive\n\n'), 15_000);
       try {
-        await runShoppingAgent({ db, sessionId: session._id, message, photo, via, language, model, matcher, emit: send, signal, trace,
+        await runShoppingAgent({ db, sessionId: session._id, message, photo, via, language, replyTo, model, matcher, emit: send, signal, trace,
           promotionLookup: lookupBasketPromotions });
       } catch (error) {
         // Failures inside a run are handled by the run; these stopped it from starting.

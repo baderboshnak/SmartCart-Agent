@@ -135,7 +135,7 @@ function Tag({ value, kind, state, busy, onToggle, onRemove }: {
   );
 }
 
-export function CartItemRow({ item, line, basketComplete, isSplit, manual, missingReason, revision, busy, onEdit, onAsk }: {
+export function CartItemRow({ item, line, basketComplete, isSplit, manual, missingReason, revision, busy, updating, onEdit, onAsk }: {
   item: Item;
   line: Line | undefined;
   basketComplete: boolean;
@@ -145,27 +145,28 @@ export function CartItemRow({ item, line, basketComplete, isSplit, manual, missi
   missingReason?: string;
   revision: number;
   busy: boolean;
+  /** `line` belongs to the last priced basket, which edits have changed since. */
+  updating: boolean;
   onEdit: CartEditHandler;
   onAsk?: (text: string) => void;
 }) {
   const t = useMessages();
   const [editing, setEditing] = useState(false);
+  const dimmed = cn('transition-opacity', updating && 'opacity-45');
   const orderedProducts = line?.products ?? [];
   const fixedPackages = orderedProducts.length > 0 && orderedProducts.every(product => !product.isWeighted && product.packageCount > 0);
   const countedPackCount = fixedPackages && orderedProducts.every(product => (product.unitsPerPackage ?? 0) > 1)
     ? orderedProducts.reduce((sum, product) => sum + product.packageCount, 0) : undefined;
-  const storeOrder = fixedPackages ? orderedProducts.map(product =>
-    `${product.packageCount} × ${localizedQuantity(t, friendlyAmount(product.packageLabel))}`).join(' + ') : null;
-  const quantityLabel = item.quantity.unit === 'pack'
-    ? item.quantityLabel.replace(/\bpack$/u, item.quantity.amount === 1 && item.quantity.maxAmount === undefined ? 'package' : 'packages')
-    : item.quantityLabel;
+  const packageText = (product: Line['products'][number]) =>
+    `${product.packageCount} × ${localizedQuantity(t, friendlyAmount(product.packageLabel))}`;
   const checkout = useContext(CheckoutSyncContext);
   const linkEntry = line ? checkout?.productLinks[line.storeKey] : undefined;
   const links = linkEntry?.revision === revision ? linkEntry.links : [];
   const order = line ? checkout?.orders[line.storeKey] : undefined;
   const transfers = order?.revision === revision && order.state === 'saved' ? order.transfer.lines : [];
   const supplier = useSupplierProducts(line?.products.map(product => product.productId) ?? []);
-  const satisfied = new Set(line?.preferencesSatisfied ?? []);
+  const wishState = (value: string) => line?.preferencesSatisfied.includes(value) ? 'met' as const
+    : line?.preferencesMissed.includes(value) ? 'missed' as const : undefined;
   const toggle = (value: string) => void onEdit({ op: 'toggle_constraint', itemId: item.id, value });
   const removeTag = (value: string) => void onEdit({ op: 'remove_constraint', itemId: item.id, value });
 
@@ -208,6 +209,19 @@ export function CartItemRow({ item, line, basketComplete, isSplit, manual, missi
     : products.some(product => product.unconfirmed) ? t.checkoutReviewItem
       : products.some(product => product.offer?.stock === 'outOfStock') ? t.onlineOutOfStock : null;
 
+  const outOfStock = products.some(product => product.unavailable || product.offer?.stock === 'outOfStock');
+  const substitutes = (
+    <ItemSubstitutes
+      target={{ itemId: item.id, product: item.product, picked: item.picked, originalProduct: item.originalProduct }}
+      revision={revision}
+      busy={busy || updating}
+      onEdit={onEdit}
+      onAsk={onAsk}
+      storeKey={line?.storeKey}
+      outOfStock={outOfStock}
+    />
+  );
+
   const productDetails = line && products.length > 0 ? (
     <div className="mt-2 space-y-2.5 rounded-xl bg-surface p-3">
       {products.map(({ product, name, offer, href, note }) => {
@@ -221,7 +235,7 @@ export function CartItemRow({ item, line, basketComplete, isSplit, manual, missi
                   {sameName ? t.substituteOnStoreSite : <bdi><MixedText text={name} /></bdi>}
                   <ExternalLink className="ms-1 inline size-3 align-baseline" />
                 </RetailerCartLink>
-              ) : !sameName && <bdi className="block text-sm font-medium"><MixedText text={name} /></bdi>}
+              ) : !sameName && <span className="block text-sm font-medium"><bdi><MixedText text={name} /></bdi></span>}
               <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
                 {product.isWeighted
                   ? <>≈ {localizedQuantity(t, product.packageLabel)} · {formatIls(product.unitPriceIls, t.lang)} / {localizedQuantity(t, product.priceReferenceLabel ?? '1 kg')}</>
@@ -257,17 +271,24 @@ export function CartItemRow({ item, line, basketComplete, isSplit, manual, missi
             src={thumbnail?.imageUrl ?? undefined} className="size-9"
             fallback={<span aria-hidden className="text-lg">{productEmoji(item.product)}</span>} />
           <span className="min-w-0 flex-1">
-            <bdi className="block text-sm font-semibold"><MixedText text={item.product} /></bdi>
+            <span className="block text-sm font-semibold"><bdi><MixedText text={item.product} /></bdi></span>
             <span className="block text-xs text-muted-foreground">
-              {localizedQuantity(t, quantityLabel)}
+              {localizedQuantity(t, item.quantityLabel)}
               {isSplit && line && <> · {localizedStore(t, line.storeName)}</>}
             </span>
-            {storeOrder && <span className="block text-xs font-medium">{fill(t.storePackageSummary, { quantity: storeOrder })}</span>}
+            {fixedPackages && (products.length === 1
+              ? <span className={cn('block text-xs font-medium', dimmed)}>{fill(t.storePackageSummary, { quantity: packageText(products[0]!.product) })}</span>
+              : <span className={cn('block text-xs font-medium', dimmed)}>
+                {t.storeDifferentProducts}
+                {products.map(({ product, name }) => (
+                  <span key={product.productId} className="block">{packageText(product)} · <bdi><MixedText text={name} /></bdi></span>
+                ))}
+              </span>)}
             {missingReason && <span role="status" className="block text-xs text-gold-foreground">{missingReason}</span>}
             {!missingReason && !manual && attention && <span className="block text-xs text-gold-foreground group-open:hidden">{attention}</span>}
           </span>
           <span className="shrink-0 text-end">
-            {line ? <span className="text-sm font-semibold tabular-nums">{formatIls(line.totalPriceIls, t.lang)}</span>
+            {line ? <span className={cn('text-sm font-semibold tabular-nums', dimmed)}>{formatIls(line.totalPriceIls, t.lang)}</span>
               : basketComplete && item.alternativeGroup ? <span className="text-xs text-muted-foreground">{t.alternativeNotChosen}</span>
                 : <span className="text-sm text-muted-foreground">—</span>}
           </span>
@@ -301,7 +322,7 @@ export function CartItemRow({ item, line, basketComplete, isSplit, manual, missi
                   key={`p-${value}`}
                   value={value}
                   kind="nice"
-                  state={line ? (satisfied.has(value) ? 'met' : 'missed') : undefined}
+                  state={wishState(value)}
                   busy={busy}
                   onToggle={() => toggle(value)}
                   onRemove={() => removeTag(value)}
@@ -311,29 +332,20 @@ export function CartItemRow({ item, line, basketComplete, isSplit, manual, missi
           )}
 
           {!manual && productDetails}
-
-          <div className="mt-2.5 flex flex-wrap justify-end gap-1">
-            <ItemSubstitutes
-              target={{ itemId: item.id, product: item.product, picked: item.picked, originalProduct: item.originalProduct }}
-              revision={revision}
-              busy={busy}
-              onEdit={onEdit}
-              onAsk={onAsk}
-              storeKey={line?.storeKey}
-            />
-          </div>
         </div>
       </details>
       {manual && productDetails && <div className="px-3 pb-3 sm:px-4">{productDetails}</div>}
       {editing && (
         <div className="px-3 sm:px-4">
           <QuantityEditor item={item} countedPackCount={countedPackCount} busy={busy} onCancel={() => setEditing(false)}
-            onSave={async quantity => {
-              if (await onEdit({ op: 'set_quantity', itemId: item.id, quantity })) setEditing(false);
+            onSave={quantity => {
+              setEditing(false);
+              void onEdit({ op: 'set_quantity', itemId: item.id, quantity });
             }} />
         </div>
       )}
       <div className="flex flex-wrap justify-end gap-1 px-3 pb-2 sm:px-4">
+        {substitutes}
         {!editing && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(true)}><Pencil />{t.changeAmount}</Button>}
         <Button size="sm" variant="ghost" disabled={busy}
           className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"

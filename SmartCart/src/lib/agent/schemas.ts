@@ -1,8 +1,10 @@
 import { z } from 'zod';
-import { QUANTITY_UNITS, SHOPPING_MODES } from '@/lib/shared/types';
+import { requestUnit } from '@engine/smartcart-request-coverage.mjs';
+import { QUANTITY_UNITS, BASKET_CHOICE_MODES } from '@/lib/shared/types';
 import { MOVE_IN_SUPPLIES } from '@/lib/shared/move-in';
 import { ReceiptDocumentSchema } from '@/lib/shared/receipt';
 
+export const MAX_MESSAGE_CHARS = 2000;
 const quote = z.string().trim().min(1).max(300);
 const itemId = z.string().trim().min(1).max(64);
 
@@ -56,13 +58,13 @@ export const ConstraintSchema = z.object({
 });
 
 const userQuote = quote.describe('Exact words from the customer\'s latest message that ask for this change.');
-const requestText = quote.describe('The exact customer wording for this operation and its qualifiers. When resuming after clarification, copy it from "Request awaiting clarification".');
+const requestText = z.string().trim().min(1).max(MAX_MESSAGE_CHARS).describe('Copy the shopping clause with all its items and qualifiers. Exclude separate sentences about budget, comparison and delivery. When resuming use "Request awaiting clarification".');
 
 // One schema per cart action. Gemini gets each as its own small tool with only the fields
 // that action needs: one flat schema with every field optional made it misplace fields.
 export const AddItemsArgsSchema = z.object({
   requestText,
-  items: z.array(ExtractedItemSchema).min(1).max(20).describe('One entry per product in requestText, in the same order.')
+  items: z.array(ExtractedItemSchema).min(1).max(40).describe('One entry per product in requestText, in the same order.')
 });
 /** addItems as validated: Gemini sometimes sends one product's fields without the items list. */
 export const AddItemsInputSchema = z.preprocess(value => {
@@ -98,7 +100,7 @@ export const ReviewReceiptArgsSchema = z.object({
 
 export const CompareBasketPromotionsArgsSchema = z.object({
   example: z.object({
-    evidence: quote.describe('Exact customer wording giving the two quantities and prices. Use only for a numerical example or an offer the customer reports.'),
+    evidence: quote.describe('Exact customer wording giving the two quantities and prices. Use only for a numerical example or an offer the customer reports in the latest message, never for prices from earlier answers.'),
     product: z.string().trim().min(1).max(80),
     count: z.number().int().min(1).max(100),
     unitPriceIls: z.number().positive().max(10_000),
@@ -174,6 +176,19 @@ export const FindRememberedProductArgsSchema = z.object({
 const KITCHEN_MEASURE = /^(?:tsp|teaspoons?|tbsps?|tablespoons?|cups?|cloves?|pinch(?:es)?|dash(?:es)?|sprigs?|bunch(?:es)?|slices?|handfuls?|to taste|כפית|כפיות|כף|כפות|כוס|כוסות|שן|שיני|קורט|צרור|פרוסה|פרוסות|ملعقة|ملاعق|كوب|أكواب|فص|فصوص|رشة|حزمة|شريحة|شرائح)$/iu;
 const PIECES = /^(?:piece|pieces|pc|pcs|whole|יחידה|יחידות|قطعة|قطع)$/iu;
 
+/**
+ * Gemini sometimes answers with the customer's own unit word ("jar", "grams") instead of one from the
+ * list. The word has one meaning, so the call is read with it instead of being sent back.
+ * A cup in a recipe is a kitchen measure, which addRecipe reads itself.
+ */
+export function withShopUnits(value: unknown, inRecipe = false): unknown {
+  if (Array.isArray(value)) return value.map(entry => withShopUnits(entry, inRecipe));
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key,
+    key === 'unit' && typeof entry === 'string' && !(QUANTITY_UNITS as readonly string[]).includes(entry) && !(inRecipe && KITCHEN_MEASURE.test(entry.trim()))
+      ? requestUnit(entry) ?? entry : withShopUnits(entry, inRecipe || key === 'recipe')]));
+}
+
 /** addRecipe as validated: kitchen measures and piece counts are mapped to shop units. */
 export const AddRecipeInputSchema = z.preprocess(value => {
   const recipe = (value as { recipe?: { ingredients?: unknown } } | null)?.recipe;
@@ -209,7 +224,7 @@ export const ReplaceProductArgsSchema = z.object({
   itemId, productId: z.string().trim().min(1).max(180).describe('The id of a product from searchProducts results.'), userQuote
 });
 export const ResetProductArgsSchema = z.object({ itemId, userQuote });
-export const SetModeArgsSchema = z.object({ mode: z.enum(SHOPPING_MODES), maxPremiumPct: z.number().min(0).max(100).optional(), userQuote });
+export const SetModeArgsSchema = z.object({ mode: z.enum(BASKET_CHOICE_MODES), userQuote });
 export const SetBudgetArgsSchema = z.object({
   budgetIls: z.number().positive().max(100_000).optional().describe('Maximum basket total in shekels. Omit to remove the budget.'),
   budgetExclusive: z.boolean().optional().describe('true for "under" or "less than": the total must stay below the amount.'),
@@ -220,6 +235,9 @@ export const SelectStoreArgsSchema = z.object({
   userQuote
 });
 export const ClearCartArgsSchema = z.object({ userQuote });
+export const OfferBasketTransferArgsSchema = z.object({
+  storeKey: z.string().trim().max(120).optional().describe('The storeKey of the store the customer named. Omit it when they named none.')
+});
 
 /** Strict per-operation validation, shared by the per-action tools and the batched updateCart. */
 export const CartOperationSchema = z.discriminatedUnion('op', [
@@ -245,9 +263,9 @@ export const UpdateCartArgsSchema = z.object({ operations: z.array(CartOperation
 /** Flat schema for the model: one object with an op discriminator and optional fields. */
 const FlatOperationSchema = z.object({
   op: z.enum(['add_items', 'add_recipe', 'resize_plan', 'remove_items', 'set_quantity', 'set_constraints', 'set_search_terms', 'replace_product', 'reset_product', 'set_mode', 'set_budget', 'select_store', 'clear'])
-    .describe('add_items: requestText+items. add_recipe: requestText+recipe. resize_plan: planId+servings+quantities+userQuote. remove_items: itemIds+userQuote. set_quantity: itemId+quantity+userQuote. set_constraints: itemId+constraints (the complete new list)+userQuote. set_search_terms: itemId+searchTerms. replace_product: itemId+productId (a product id from searchProducts results)+userQuote. reset_product: itemId+userQuote (SmartCart chooses the product again). set_mode: mode(+maxPremiumPct)+userQuote. set_budget: budgetIls(+budgetExclusive; omit budgetIls to remove)+userQuote. select_store: storeKey ("" for the recommendation, "split" to buy in several stores)+userQuote. clear: userQuote.'),
+    .describe('add_items: requestText+items. add_recipe: requestText+recipe. resize_plan: planId+servings+quantities+userQuote. remove_items: itemIds+userQuote. set_quantity: itemId+quantity+userQuote. set_constraints: itemId+constraints (the complete new list)+userQuote. set_search_terms: itemId+searchTerms. replace_product: itemId+productId (a product id from searchProducts results)+userQuote. reset_product: itemId+userQuote (SmartCart chooses the product again). set_mode: mode+userQuote. set_budget: budgetIls(+budgetExclusive; omit budgetIls to remove)+userQuote. select_store: storeKey ("" for the recommendation, "split" to buy in several stores)+userQuote. clear: userQuote.'),
   requestText: requestText.optional(),
-  items: z.array(ExtractedItemSchema).max(20).optional(),
+  items: z.array(ExtractedItemSchema).max(40).optional(),
   recipe: RecipeSchema.optional(),
   planId: itemId.optional(),
   servings: z.number().int().min(1).max(100).optional(),
@@ -258,8 +276,7 @@ const FlatOperationSchema = z.object({
   constraints: z.array(ConstraintSchema).max(10).optional().describe('The item\'s complete constraint list after the change.'),
   searchTerms: z.array(z.string().trim().min(1).max(60)).max(6).optional(),
   productId: z.string().max(180).optional().describe('For replace_product: the id of a product from searchProducts results.'),
-  mode: z.enum(SHOPPING_MODES).optional(),
-  maxPremiumPct: z.number().min(0).max(100).optional(),
+  mode: z.enum(BASKET_CHOICE_MODES).optional(),
   budgetIls: z.number().positive().max(100_000).optional(),
   budgetExclusive: z.boolean().optional(),
   storeKey: z.string().max(120).optional(),
@@ -291,8 +308,14 @@ export const ExplainArgsSchema = z.object({
 });
 
 export const ClarificationArgsSchema = z.object({
-  question: z.string().trim().min(5).max(400).describe('One short, specific question.'),
+  question: z.string().trim().min(5).max(400).describe('One short message that asks for every missing detail together.'),
   options: z.array(z.string().trim().min(1).max(80)).max(4).optional().describe('Up to 4 short suggested answers.')
+});
+
+export const ShoppingAnswersArgsSchema = z.object({
+  atHome: z.array(z.number().int().min(1).max(50)).max(50).optional().describe('Numbers the customer still has at home. Use an empty list if they ask to buy everything. Omit if they did not answer the pantry question.'),
+  cart: z.enum(['append', 'replace', 'keep']).optional().describe('Only if they said where the new items go: append to the current cart, replace it with a new one, or keep it unchanged and add nothing.'),
+  choice: z.number().int().min(1).max(6).optional().describe('Number of the listed choice they picked. Omit if they did not say.')
 });
 
 export const ShoppingChoicesArgsSchema = z.object({
@@ -305,9 +328,10 @@ export const ShoppingChoicesArgsSchema = z.object({
   }).describe('Translate the saved choice title and description faithfully if they are in another language.').optional(),
   options: z.array(z.object({
     title: z.string().trim().min(1).max(75).describe('A short shopping choice in the customer’s reply language.'),
-    description: z.string().trim().min(1).max(150).describe('Briefly explain the method or products that make this option different.'),
-    productId: z.string().trim().min(1).max(180).optional().describe('An exact offer ID returned by searchProducts for a specific product choice.')
-  })).max(4).describe('Two to four genuine alternatives. Omit when asking whether to repeat a saved choice.').optional()
+    description: z.string().trim().min(1).max(150).describe('Briefly explain, in the customer’s reply language, the method or products that make this option different.'),
+    productId: z.string().trim().min(1).max(180).optional().describe('An exact offer ID returned by searchProducts for a specific product choice.'),
+    ingredients: z.array(z.string().trim().min(1).max(60)).max(15).optional().describe('Required for a recipe: every product it needs, as exact Hebrew catalog product types such as קמח, שמרים, רוטב עגבניות, מוצרלה. SmartCart asks which are at home together with the choice.')
+  })).max(4).describe('Two to four genuine alternatives. For a topic with a saved choice, give two or three that differ from it. SmartCart adds the saved choice itself.').optional()
 });
 
 export const PhotoMealArgsSchema = z.object({

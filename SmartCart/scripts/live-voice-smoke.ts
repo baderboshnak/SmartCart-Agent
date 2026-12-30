@@ -27,6 +27,8 @@ runScript(async () => {
     return 2;
   }
   const spoken = positional.join(' ').trim() || 'I want two liters of three percent milk, preferably Tnuva, and twelve eggs';
+  // The app's own environment compares only its active stores; a bare script would search every store.
+  Object.assign(process.env, { NODE_ENV: process.env.NODE_ENV ?? 'development' });
   const { client, db, dbName } = await openScriptDatabase(stringFlag(flags, 'db'));
   const { session: shoppingSession } = await createSession(db);
   const started = Date.now();

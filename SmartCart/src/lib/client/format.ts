@@ -8,6 +8,15 @@ export function formatIls(value: number | null | undefined, language: Language =
   return typeof value === 'number' && Number.isFinite(value) ? ils.get(language)!.format(value) : '—';
 }
 
+const extraIls = new Map(LANGUAGES.map(language => [language, new Intl.NumberFormat(language === 'en' ? 'en-IL' : language, {
+  style: 'currency', currency: 'ILS', currencyDisplay: 'narrowSymbol', minimumFractionDigits: 2, maximumFractionDigits: 2, signDisplay: 'always'
+})]));
+
+/** An added cost, "+₪1.58", with the sign where the language writes it. */
+export function formatExtraIls(value: number, language: Language = 'en'): string {
+  return extraIls.get(language)!.format(value);
+}
+
 export function ilsParts(value: number, language: Language): Intl.NumberFormatPart[] {
   return ils.get(language)!.formatToParts(value);
 }

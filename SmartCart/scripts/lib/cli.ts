@@ -3,7 +3,7 @@ import { connectMongo } from '@/lib/db/mongodb';
 import { getServerEnv, loadEnvFileForScripts } from '@/lib/env';
 
 /** Flags that never take a value, so they cannot swallow the next argument. */
-const BOOLEAN_FLAGS = new Set(['dry-run', 'prune', 'allow-live', 'cleanup', 'remove-original']);
+const BOOLEAN_FLAGS = new Set(['dry-run', 'prune', 'allow-live', 'cleanup', 'remove-original', 'resume', 'debug']);
 
 export function parseArgs(argv = process.argv.slice(2)): { flags: Map<string, string | true>; positional: string[] } {
   const flags = new Map<string, string | true>();

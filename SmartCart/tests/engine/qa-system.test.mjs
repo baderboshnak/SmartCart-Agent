@@ -124,8 +124,8 @@ test('QA 99 hard Gad and optional Tnuva stay with their original items', async (
   });
   assert.deepEqual(matched[0].rejected.map(row => row.product._id), ['tnuva-cheese']);
   assert.deepEqual(matched[1].matches.map(row => row.preferencesMet), [['Tnuva'], []]);
-  assert.deepEqual(result.recommendedBasket.items.map(line => line.products[0].productId), ['gad-cheese', 'tnuva-milk']);
-  assertBasketInvariants(result.recommendedBasket, plan, offers);
+  assert.deepEqual(result.preferencesFirstBasket.items.map(line => line.products[0].productId), ['gad-cheese', 'tnuva-milk']);
+  assertBasketInvariants(result.preferencesFirstBasket, plan, offers);
 });
 
 test('QA 100 CLI fails on corrupt stage JSON without writing a successful basket', async t => {
@@ -255,7 +255,7 @@ test('R12 a verified shopping budget applies to every optimizer mode with one-ce
   const plan = { userRequest: 'Dinner under 100 shekels', budgetIls: 100, budgetExclusive: true, items: [item] };
   const context = createItemContext(plan, 0);
   const files = [buildQuantityPriceOptions({ item, context, matches: fixed })];
-  for (const mode of ['cheapest', 'balanced', 'preferences-first']) {
+  for (const mode of ['cheapest', 'preferences-first']) {
     const result = optimizeBaskets(files, { request: plan, mode });
     assert.equal(result.recommendedBasket.totalPriceIls, 99.99);
     assert.equal(result.cheapestOverBudgetIls, 100);

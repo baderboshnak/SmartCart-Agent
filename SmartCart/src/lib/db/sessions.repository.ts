@@ -62,7 +62,7 @@ export async function appendMessages(db: Db, sessionId: string, messages: ChatMe
 export async function updateSessionState(
   db: Db,
   sessionId: string,
-  patch: Partial<Pick<ShoppingSession, 'intent' | 'pendingClarification'>>
+  patch: Partial<Pick<ShoppingSession, 'intent' | 'pendingClarification' | 'offeredPromotions'>>
 ): Promise<void> {
   const now = new Date();
   await collections.sessions(db).updateOne(
@@ -71,14 +71,15 @@ export async function updateSessionState(
   );
 }
 
-/** Allow one agent run per session at a time. The lock expires if a server dies mid-run. */
-export async function acquireRunLock(db: Db, sessionId: string, runId: string, ttlMs: number): Promise<void> {
+/** Allow one agent run per session at a time. The lock expires if a server dies mid-run. Returns the session as it was locked. */
+export async function acquireRunLock(db: Db, sessionId: string, runId: string, ttlMs: number): Promise<ShoppingSession> {
   const now = new Date();
-  const result = await collections.sessions(db).findOneAndUpdate(
+  const session = await collections.sessions(db).findOneAndUpdate(
     { _id: sessionId, $or: [{ activeRun: null }, { 'activeRun.expiresAt': { $lt: now } }] },
     { $set: { activeRun: { runId, expiresAt: new Date(now.getTime() + ttlMs) } } }
   );
-  if (!result) throw new RateLimitError('SmartCart is still working on your previous message. Wait for it to finish.');
+  if (!session) throw new RateLimitError('SmartCart is still working on your previous message. Wait for it to finish.');
+  return session;
 }
 
 export async function releaseRunLock(db: Db, sessionId: string, runId: string): Promise<void> {

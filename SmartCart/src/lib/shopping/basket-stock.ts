@@ -4,8 +4,12 @@ import type { QuantityPriceOptions } from '@engine/smartcart-quantity-price.mjs'
 import { supplierProducts } from '@/lib/catalog/supplier-products';
 import type { CartCalculation } from '@/lib/shared/types';
 
-const MAX_CHECKS = { shufersal: 4, rami_levy: 16 } as const;
-const STOCK_CHECK_TIMEOUT_MS = 3_000;
+// Shufersal needs a page per product; Rami Levy answers for a whole list in one request.
+const MAX_CHECKS = { shufersal: { products: 24, optionsPerLine: 2 }, rami_levy: { products: 400, optionsPerLine: 20 } } as const;
+// Rami Levy answers in about a second, and 24 Shufersal pages take about five.
+const STOCK_CHECK_TIMEOUT_MS = 5_000;
+// After the timeout the lookup stops and still returns the products it has already checked.
+const PARTIAL_ANSWER_MS = 700;
 const CONFIRMATION_TTL_MS = 3 * 60_000;
 
 /** Prioritize products the optimizer would buy, then a short list of eligible replacements. */
@@ -15,16 +19,19 @@ export async function checkBasketStock(db: Db, result: BasketResult, files: Quan
       .flatMap(store => [store.cheapest, store.preferencesFirst])
       .flatMap(basket => basket.items.flatMap(line => line.products.map(product => product.productId)));
     const alternatives = files.flatMap(file => file.stores.filter(store => store.retailer === retailer)
-      .flatMap(store => store.options.slice(0, 3).map(option => option.productId)));
-    const ids = [...new Set([...primary, ...alternatives])].slice(0, limit);
+      .flatMap(store => store.options.slice(0, limit.optionsPerLine).map(option => option.productId)));
+    const ids = [...new Set([...primary, ...alternatives])].slice(0, limit.products);
     if (!ids.length) return {};
     const controller = new AbortController();
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
-        lookup(db, ids, { signal: controller.signal }).catch(() => ({})),
+        lookup(db, ids, { signal: controller.signal, saveLater: true }).catch(() => ({})),
         new Promise<Awaited<ReturnType<typeof lookup>>>(resolve => {
-          timeout = setTimeout(() => { controller.abort(); resolve({}); }, STOCK_CHECK_TIMEOUT_MS);
+          timeout = setTimeout(() => {
+            controller.abort();
+            timeout = setTimeout(() => resolve({}), PARTIAL_ANSWER_MS);
+          }, STOCK_CHECK_TIMEOUT_MS);
         })
       ]);
     } finally {

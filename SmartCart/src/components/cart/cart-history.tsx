@@ -1,10 +1,11 @@
 'use client';
 
 import { CheckCircle2, Loader2, RotateCcw, Undo2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useEffectEvent, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { MixedText } from '@/components/ui/mixed-text';
 import { api, type CartEditHandler, type CartView } from '@/lib/client/api';
+import { forgetMove } from '@/lib/client/basket-moves';
 import { fill } from '@/lib/client/format';
 import { localizedError, localizedQuantity, useMessages } from '@/lib/i18n/locale';
 
@@ -19,19 +20,19 @@ export function UndoButton({ cart, busy, onEdit }: { cart: CartView; busy: boole
   );
 }
 
-export function RecentRemoval({ removed, busy, onEdit }: {
+export function RecentRemoval({ removed, busy, onEdit, onDone }: {
   removed: CartView['removedItems'][number];
   busy: boolean;
   onEdit: CartEditHandler;
+  onDone: () => void;
 }) {
   const t = useMessages();
-  const [visible, setVisible] = useState(true);
+  const done = useEffectEvent(onDone);
   useEffect(() => {
-    const timer = window.setTimeout(() => setVisible(false), 8000);
+    const timer = window.setTimeout(() => done(), 8000);
     return () => window.clearTimeout(timer);
   }, []);
 
-  if (!visible) return null;
   return (
     <div className="flex items-center justify-between gap-2 rounded-xl border border-border/70 px-3 py-1.5 text-sm">
       <p role="status" className="min-w-0">
@@ -61,6 +62,7 @@ export function RecordPurchase({ storeKey, revision, busy, storeLabel }: {
     setError(null);
     try {
       await api.recordPurchase(storeKey, revision);
+      forgetMove(storeKey.split(':')[0]!);
       setSavedRevision(revision);
     } catch (caught) {
       setError(localizedError(t, caught));
@@ -98,7 +100,7 @@ export function RemovedItems({ cart, busy, onEdit }: { cart: CartView; busy: boo
         {cart.removedItems.map(entry => (
           <li key={entry.itemId} className="flex items-center justify-between gap-3 text-sm">
             <span className="min-w-0">
-              <bdi className="block truncate text-foreground/80 line-through decoration-destructive/50"><MixedText text={entry.product} /></bdi>
+              <span className="block truncate text-foreground/80 line-through decoration-destructive/50"><bdi><MixedText text={entry.product} /></bdi></span>
               <span className="text-xs text-muted-foreground">{localizedQuantity(t, entry.quantityLabel)}</span>
             </span>
             <Button size="sm" variant="outline" className="shrink-0" disabled={busy}

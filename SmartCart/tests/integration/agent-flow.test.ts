@@ -5,6 +5,7 @@ import { runShoppingAgent } from '@/lib/agent/agent';
 import type { AgentEvent } from '@/lib/agent/events';
 import type { AgentModel } from '@/lib/agent/gemini';
 import type { MealPhoto } from '@/lib/shared/meal-photo';
+import { formAnswer } from '@/lib/shared/question-form';
 import { toProductDocument } from '@/lib/catalog/normalize';
 import { getCart, getOrCreateCart, mutableFields, saveCart } from '@/lib/db/carts.repository';
 import { collections } from '@/lib/db/mongodb';
@@ -338,6 +339,42 @@ describe('agent end to end with MongoDB and a scripted Gemini', { skip: database
     await assert.rejects(voteForTopping(testDb.db, token, guestIds[0]!, '2'), /Voting has closed/u);
   });
 
+  test('a request to move the basket to the store is answered with the transfer button', async () => {
+    const key = process.env.SMARTCART_WIZSTORE_CART_LINK_KEY;
+    process.env.SMARTCART_WIZSTORE_CART_LINK_KEY = 'fixture-key';
+    try {
+      const { session } = await createSession(testDb.db);
+      const offer = (args = {}) => functionCallTurn([{ name: 'offerBasketTransfer', args }]);
+      const refused = (pattern: RegExp, next: ReturnType<typeof functionCallTurn>) => (request: Parameters<typeof lastToolResponses>[0]) => {
+        assert.match(String(lastToolResponses(request)[0]?.response.error), pattern);
+        return next;
+      };
+      const ask = 'אני רוצה להעביר אותה לרמי לוי עכשיו';
+      const empty = await send(session._id, ask, scriptedModel([offer(), refused(/cart is empty/u, textTurn('הסל עדיין ריק.'))]));
+      assert.equal(empty.result.message.attachment, undefined);
+
+      const cart = await getOrCreateCart(testDb.db, session._id);
+      await saveCart(testDb.db, session._id, cart.revision, {
+        ...mutableFields(cart), items: [referenceItems()[0]!], selectedStoreKey: STORES.shufersal, itemsVersion: 1
+      });
+      // Prices first, then the store the customer named, then the button for exactly that store.
+      const moved = await send(session._id, ask, scriptedModel([
+        offer({ storeKey: STORES.ramiLevy }),
+        refused(/Call optimizeBasket/u, functionCallTurn([{ name: 'optimizeBasket', args: {} }])),
+        offer({ storeKey: STORES.ramiLevy }),
+        refused(/Call selectStore/u, functionCallTurn([{ name: 'selectStore', args: { storeKey: STORES.ramiLevy, userQuote: 'להעביר אותה לרמי לוי' } }])),
+        offer({ storeKey: STORES.ramiLevy })
+      ]), { via: 'voice' });
+      assert.deepEqual(moved.result.message.attachment, { type: 'basketTransfer' });
+      assert.match(moved.result.message.content, /הסל מוכן להעברה: \*\*רמי לוי/u);
+      assert.match(moved.result.message.content, /לחצו על הכפתור/u);
+      assert.equal(toCartView(moved.cart).basket?.storeKey, STORES.ramiLevy);
+    } finally {
+      if (key === undefined) delete process.env.SMARTCART_WIZSTORE_CART_LINK_KEY;
+      else process.env.SMARTCART_WIZSTORE_CART_LINK_KEY = key;
+    }
+  });
+
   test('catalog photos remain numbered when a voice follow-up refines a remembered snack', async () => {
     const { session } = await createSession(testDb.db);
     const names = ['ופלון שוקולד מריר', 'ופלון במילוי שוקולד', 'ופלון שוקולד חלב', 'ופלון במילוי וניל'];
@@ -441,13 +478,10 @@ describe('agent end to end with MongoDB and a scripted Gemini', { skip: database
   test('builds, verifies and saves a multi-item cart, then follows up conversationally (27)', async () => {
     const { session } = await createSession(testDb.db);
 
-    // 1. Extract items; the first attempt drops "3%" and is rejected by deterministic validation.
+    // 1. Extract items; a wrong amount is rejected. Gemini also drops "3%", which the wording states, so it is kept.
     const build = scriptedModel([
+      functionCallTurn([{ name: 'updateCart', args: { operations: [{ op: 'add_items', requestText: REQUEST_TEXT, items: [{ ...MILK, quantity: { amount: 5, unit: 'l' } }, ...ITEMS.slice(1)] }] } }]),
       functionCallTurn([{ name: 'updateCart', args: { operations: [{ op: 'add_items', requestText: REQUEST_TEXT, items: [{ ...MILK, constraintEvidence: [MILK.constraintEvidence[1]] }, ...ITEMS.slice(1)] }] } }]),
-      request => {
-        assert.match(String(lastToolResponses(request)[0]!.response.error), /3%/u);
-        return functionCallTurn([{ name: 'updateCart', args: { operations: [{ op: 'add_items', requestText: REQUEST_TEXT, items: ITEMS }] } }]);
-      },
       request => {
         assert.equal(lastToolResponses(request)[0]!.response.ok, true);
         return functionCallTurn([{ name: 'optimizeBasket', args: {} }]);
@@ -459,7 +493,7 @@ describe('agent end to end with MongoDB and a scripted Gemini', { skip: database
     ]);
     const first = await send(session._id, REQUEST, build);
     assert.equal(first.result.status, 'completed');
-    assert.equal(first.result.message.content, 'Rami Levy · store 039: ₪67.26');
+    assert.equal(first.result.message.content, 'Rami Levy: ₪67.26');
     assert.equal(first.cart.items.length, 4);
     assert.deepEqual(first.cart.items[0]!.requirements, ['3%']);
     assert.deepEqual(first.cart.items[0]!.preferences, ['Tnuva']);
@@ -753,7 +787,8 @@ describe('agent end to end with MongoDB and a scripted Gemini', { skip: database
       }, optimize, textTurn('הוספתי את המצרכים לבצק ביתי.')
     ]));
     assert.equal(chosen.cart.recipePlans[0]?.servings, 4);
-    assert.deepEqual(await listShoppingMemory(testDb.db, session._id), [{ type: 'choice', topic: 'pizza', kind: 'recipe', choice: homemade }]);
+    assert.deepEqual(await listShoppingMemory(testDb.db, session._id), [{ type: 'choice', topic: 'pizza', kind: 'recipe',
+      choice: { ...homemade, ingredients: [{ name: 'קמח', searchTerms: ['קמח'] }] } }]);
 
     const { session: next } = await createSession(testDb.db, session._id);
     const nextRequest = 'אני רוצה פיצה ל-6 אנשים';
@@ -773,7 +808,8 @@ describe('agent end to end with MongoDB and a scripted Gemini', { skip: database
     assert.equal(alternatives.cart.items.length, 0);
     const changed = await send(next._id, ready.title, scriptedModel([plan(nextRequest, 6, 'פיצה מבצק מוכן', 'בצק פיצה'), optimize, textTurn('הוספתי בצק פיצה מוכן.') ]));
     assert.equal(changed.cart.recipePlans[0]?.servings, 6);
-    assert.deepEqual(await listShoppingMemory(testDb.db, session._id), [{ type: 'choice', topic: 'pizza', kind: 'recipe', choice: ready }]);
+    assert.deepEqual(await listShoppingMemory(testDb.db, session._id), [{ type: 'choice', topic: 'pizza', kind: 'recipe',
+      choice: { ...ready, ingredients: [{ name: 'בצק פיצה', searchTerms: ['בצק פיצה'] }] } }]);
     const { session: english } = await createSession(testDb.db, session._id);
     const englishRequest = 'I want pizza';
     const englishMenu = await send(english._id, englishRequest, scriptedModel([functionCallTurn([{ name: 'offerShoppingChoices', args: {
@@ -873,7 +909,7 @@ describe('agent end to end with MongoDB and a scripted Gemini', { skip: database
     assert.deepEqual(isolated.cart.items, []);
   });
 
-  test('a reported missing product has compatible alternatives without claiming unknown stock', async () => {
+  test('a reported missing product gets compatible alternatives only when their stock is confirmed', async () => {
     const { session } = await createSession(testDb.db);
     const cart = await getOrCreateCart(testDb.db, session._id);
     await saveCart(testDb.db, session._id, cart.revision, {
@@ -883,15 +919,18 @@ describe('agent end to end with MongoDB and a scripted Gemini', { skip: database
       functionCallTurn([{ name: 'optimizeBasket', args: {} }]), textTurn('I checked the price.')
     ]));
     const selected = selectBasket(priced.cart).basket!.items[0]!.products[0]!.productId;
-    const offered = await stockAlternatives(testDb.db, priced.cart, async (_db, ids) => Object.fromEntries(ids.map(id => [id, {
+    const alternativesWhen = (stock: 'inStock' | 'unknown') => stockAlternatives(testDb.db, priced.cart, async (_db, ids) => Object.fromEntries(ids.map(id => [id, {
       name: null, url: null, imageUrl: null, online: true,
-      offer: { stock: id === selected ? 'outOfStock' as const : 'unknown' as const, priceIls: null, checkedAt: new Date().toISOString() }
+      offer: { stock: id === selected ? 'outOfStock' as const : stock, priceIls: null, checkedAt: new Date().toISOString() }
     }])));
+    const offered = await alternativesWhen('inStock');
     assert.equal(offered.needs[0]?.reason, 'outOfStock');
     const choices = offered.needs[0]?.alternatives ?? [];
     assert.ok(choices.length);
     assert.ok(choices.every(choice => choice.storeKey === STORES.shufersal && !choice.current &&
-      choice.onlineStock === 'unknown' && choice.unmetRequirements.length === 0));
+      choice.onlineStock === 'inStock' && choice.unmetRequirements.length === 0));
+    const unconfirmed = await alternativesWhen('unknown');
+    assert.deepEqual(unconfirmed.needs[0]?.alternatives, []);
   });
 
   test('recipes use current pantry declarations and ask about remembered products before adding ingredients', async () => {
@@ -919,14 +958,11 @@ describe('agent end to end with MongoDB and a scripted Gemini', { skip: database
 
     const { session: next } = await createSession(testDb.db, session._id);
     const nextRequest = 'אני רוצה להכין פסטה';
-    await send(next._id, nextRequest, scriptedModel([offer(nextRequest)]));
-    const pantry = await send(next._id, 'אותה בחירה', scriptedModel([plan(nextRequest)]));
-    assert.match(pantry.result.message.content, /פסטה/u);
+    const pantry = await send(next._id, nextRequest, scriptedModel([offer(nextRequest)]));
+    assert.deepEqual(pantry.result.message.form?.checklist?.items.toSorted(), ['פסטה', 'רוטב עגבניות'], 'both products are asked about with the last choice');
     assert.equal(pantry.cart.items.length, 0);
-    const sauce = await send(next._id, 'כן', scriptedModel([plan(nextRequest)]));
-    assert.match(sauce.result.message.content, /רוטב עגבניות/u);
-    assert.equal(sauce.cart.items.length, 0);
-    const withCheckedPantry = await send(next._id, 'להוסיף לרשימת הקניות', scriptedModel([plan(nextRequest), optimize, textTurn('הוספתי רוטב עגבניות ומוצרלה.')]));
+    const reply = formAnswer(pantry.result.message.form!, { repeat: 'אותה בחירה' }, new Set(['פסטה']));
+    const withCheckedPantry = await send(next._id, reply, scriptedModel([plan(nextRequest), optimize, textTurn('הוספתי רוטב עגבניות ומוצרלה.')]));
     assert.deepEqual(withCheckedPantry.cart.items.map(item => item.product), ['רוטב עגבניות', 'מוצרלה']);
   });
 

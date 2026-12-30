@@ -1,20 +1,19 @@
 import { Check, Loader2, X } from 'lucide-react';
 import { LogoMark } from '@/components/brand/logo-mark';
 import type { ActivityStep } from '@/lib/client/api';
-import { formatDuration } from '@/lib/client/format';
+import { visibleSteps } from '@/lib/client/activity-steps';
 import { useMessages } from '@/lib/i18n/locale';
 import { cn } from '@/lib/utils';
 
-
-/** The agent's real backend steps as a timeline, in plain words. */
-export function StepList({ steps, live }: { steps: ActivityStep[]; live?: boolean }) {
+/** What the agent is doing now as a timeline, in plain words. */
+function StepList({ steps: allSteps }: { steps: ActivityStep[] }) {
   const t = useMessages();
+  const steps = visibleSteps(allSteps, true);
   return (
     <ol className="space-y-3">
       {steps.map((step, index) => {
         const percent = step.total ? Math.min(100, Math.round(((step.processed ?? 0) / step.total) * 100)) : null;
-        const detail = t.lang === 'en' ? (step.status === 'running' ? step.message : step.summary)
-          : step.status === 'error' ? t.operationFailed : null;
+        const detail = t.lang === 'en' && step.status === 'running' ? step.message : null;
         const last = index === steps.length - 1;
         return (
           <li key={step.callId} className="relative flex gap-3">
@@ -32,16 +31,9 @@ export function StepList({ steps, live }: { steps: ActivityStep[]; live?: boolea
               {step.status === 'error' && <X className="size-3.5" strokeWidth={3} aria-label={t.operationFailed} />}
             </span>
             <div className="min-w-0 flex-1 pt-1">
-              <div className="flex items-baseline gap-2">
-                <span className="text-[0.95rem] font-semibold">{t.toolLabels[step.tool === 'offerShoppingChoices' ? 'requestClarification' : step.tool] ?? t.toolLabels.updateCart}</span>
-                {step.durationMs !== undefined && <span className="text-xs text-muted-foreground tabular-nums">{formatDuration(step.durationMs, t.durationMs, t.durationSeconds)}</span>}
-              </div>
-              {detail && (
-                <p dir="auto" className={cn('mt-0.5 line-clamp-2 text-sm leading-relaxed', step.status === 'error' ? 'text-destructive' : 'text-muted-foreground')}>
-                  {detail}
-                </p>
-              )}
-              {live && step.status === 'running' && percent !== null && (
+              <p className="text-[0.95rem] font-semibold">{t.toolLabels[step.tool === 'offerShoppingChoices' ? 'requestClarification' : step.tool] ?? t.toolLabels.updateCart}</p>
+              {detail && <p dir="auto" className="mt-0.5 line-clamp-2 text-sm leading-relaxed text-muted-foreground">{detail}</p>}
+              {step.status === 'running' && percent !== null && (
                 <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
                   <div className="h-full rounded-full bg-linear-to-r from-primary to-primary-strong transition-[width] duration-500" style={{ width: `${percent}%` }} />
                 </div>
@@ -75,7 +67,7 @@ export function AgentActivity({ steps }: { steps: ActivityStep[] }) {
           <span className="shimmer-text font-semibold">{t.workingTitle}</span>
           <TypingDots />
         </div>
-        {steps.length ? <StepList steps={steps} live /> : <p className="text-[0.95rem] text-muted-foreground">{t.workingStart}</p>}
+        {steps.length ? <StepList steps={steps} /> : <p className="text-[0.95rem] text-muted-foreground">{t.workingStart}</p>}
       </div>
     </div>
   );

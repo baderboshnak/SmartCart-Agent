@@ -2,7 +2,10 @@ import type { ValidatedPlanItem } from '@engine/smartcart-request-plan.mjs';
 import { newId } from '@/lib/db/sessions.repository';
 import { ValidationError } from '@/lib/shared/errors';
 import type { Budget, Cart, CartItem, ConstraintEvidence, Quantity, RecipePlan, ShoppingMode } from '@/lib/shared/types';
+import { formatQuantity } from '@/lib/shopping/quantity-units';
 import type { NewItemFields } from '@/lib/shopping/request-items';
+
+export { formatQuantity };
 
 export const MAX_CART_ITEMS = 40;
 
@@ -31,16 +34,10 @@ export type CartOperation =
   | { op: 'mark_product_unavailable'; itemId: string; productId: string }
   | { op: 'set_constraints'; itemId: string; requirements: string[]; preferences: string[]; constraintEvidence: ConstraintEvidence[] }
   | { op: 'set_search_terms'; itemId: string; searchTerms: string[] }
-  | { op: 'set_mode'; mode: ShoppingMode; maxPremiumPct?: number }
+  | { op: 'set_mode'; mode: ShoppingMode }
   | { op: 'set_budget'; budget: Budget | null }
   | { op: 'select_store'; storeKey: string | null }
   | { op: 'clear' };
-
-export function formatQuantity(quantity: Quantity): string {
-  if (quantity.unit === 'unspecified') return 'one package';
-  const unit = quantity.unit === 'units' ? (quantity.amount === 1 && quantity.maxAmount === undefined ? 'unit' : 'units') : quantity.unit;
-  return quantity.maxAmount !== undefined ? `${quantity.amount}–${quantity.maxAmount} ${unit}` : `${quantity.amount} ${unit}`;
-}
 
 export function describeItem(item: Pick<CartItem, 'product' | 'quantity' | 'requirements' | 'preferences'>): string {
   const parts = [`${item.product} (${formatQuantity(item.quantity)})`];
@@ -282,10 +279,8 @@ export function applyCartOperations(cart: Cart, operations: CartOperation[], now
         break;
       }
       case 'set_mode': {
-        const premium = operation.maxPremiumPct ?? next.maxPremiumPct;
-        if (!Number.isFinite(premium) || premium < 0 || premium > 100) throw new ValidationError('maxPremiumPct must be between 0 and 100.');
-        next = { ...next, mode: operation.mode, maxPremiumPct: premium };
-        changes.push(`Shopping mode: ${operation.mode}${operation.mode === 'balanced' ? ` (up to ${premium}% above the cheapest complete basket)` : ''}.`);
+        next = { ...next, mode: operation.mode };
+        changes.push(`Shopping mode: ${operation.mode}.`);
         calculationAffected = true;
         break;
       }

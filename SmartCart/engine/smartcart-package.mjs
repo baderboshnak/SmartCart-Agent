@@ -5,11 +5,13 @@ const unitGroups = [
   { family: 'mass', factor: 1000, base: 'g', aliases: ['kg', 'kgs', 'kilo', 'kilos', 'kilogram', 'kilograms', 'קג', 'ק"ג', 'קילו', 'קילוגרם', 'קילוגרמים'] },
   { family: 'volume', factor: 1, base: 'ml', aliases: ['ml', 'milliliter', 'milliliters', 'millilitre', 'millilitres', 'מל', 'מ"ל', 'מיליליטר'] },
   { family: 'volume', factor: 1000, base: 'ml', aliases: ['l', 'lt', 'liter', 'liters', 'litre', 'litres', 'ל', 'ל׳', 'לי', 'ליטר', 'ליטרים'] },
+  // Toilet paper, paper towels, foil and cling film are listed by their total length.
+  { family: 'length', factor: 1, base: 'm', aliases: ['m'] },
   { family: 'count', factor: 1, base: 'units', aliases: ['units', 'unit', 'piece', 'pieces', 'pcs', 'pc', 'each', 'יחידות', 'יחידה', 'יח', 'יחי', 'יח׳'] }
 ];
 
 const containerGroups = [
-  ['bottle', 'bottles', 'בקבוק', 'בקבוקים', 'בק'],
+  ['bottle', 'bottles', 'בקבוק', 'בקבוקים', 'בקבוקי', 'בק'],
   ['can', 'cans', 'פחית', 'פחיות'],
   ['carton', 'cartons', 'קרטון', 'קרטונים'],
   ['loaf', 'loaves', 'כיכר', 'כיכרות'],
@@ -17,15 +19,16 @@ const containerGroups = [
   ['roll', 'rolls', 'גליל', 'גלילים'],
   ['capsule', 'capsules', 'כמוסה', 'כמוסות', 'קפסולה', 'קפסולות'],
   // A sale package of any kind: "2 packs of pasta", "a box of tea", "שתי חבילות".
-  ['pack', 'packs', 'חבילה', 'חבילות', 'package', 'packages', 'packet', 'packets', 'box', 'boxes',
-    'אריזה', 'אריזות', 'קופסה', 'קופסא', 'קופסאות', 'باكيت', 'باكيتات']
+  ['pack', 'packs', 'חבילה', 'חבילת', 'חבילות', 'package', 'packages', 'packet', 'packets', 'box', 'boxes',
+    'אריזה', 'אריזת', 'אריזות', 'קופסה', 'קופסא', 'קופסת', 'קופסאות', 'باكيت', 'باكيتات']
 ];
 export const CONTAINER_UNITS = Object.freeze(containerGroups.map(([canonical]) => canonical));
 const countUnit = unitGroups.at(-1);
 const containerLabels = containerGroups.flat();
 const pluralContainerLabels = containerGroups.flatMap(([, plural, , hebrew]) => [plural, hebrew]);
 const countLabels = [...countUnit.aliases.filter(unit => unit !== 'each'), ...containerLabels];
-const measureLabels = unitGroups.slice(0, -1).flatMap(unit => unit.aliases);
+// Lengths are read from the package data only: "3M" in a name is a brand.
+const measureLabels = unitGroups.filter(unit => !['count', 'length'].includes(unit.family)).flatMap(unit => unit.aliases);
 
 function normalizedText(value) {
   return String(value ?? '').normalize('NFKC').toLocaleLowerCase()
@@ -62,7 +65,17 @@ export function countsPackages(requestedUnit, packageAmount, isWeighted) {
   if (containerType(requestedUnit) === 'pack') return true;
   // "3 לחם" is three 750 g loaves and "2 חלב" two liter cartons. Fresh produce is mostly weighed,
   // so it keeps its usual meaning; a fixed bag of produce is counted in bags, as the cart shows.
-  return parseUnit(requestedUnit) === countUnit && !containerType(requestedUnit) && packageAmount.family !== 'count';
+  // "32 units" of toilet paper may mean rolls, so a length never turns units into packages.
+  return parseUnit(requestedUnit) === countUnit && !containerType(requestedUnit) && !['count', 'length'].includes(packageAmount.family);
+}
+
+/**
+ * The same question for one product, read with no requested amount. A multipack of whole pieces
+ * ("מים 6*1.5 ליטר") holds six of "6 waters", so its pieces count instead of the sale package.
+ */
+export function buysSalePackages(requestedUnit, plain, isWeighted) {
+  const pieces = plain.packageInterpretation.evidence.find(entry => entry.kind === 'MULTIPACK_COUNT')?.quantity ?? 1;
+  return countsPackages(requestedUnit, plain.packageAmount, isWeighted) && (pieces === 1 || containerType(requestedUnit) === 'pack');
 }
 
 export function normalizeRequestedQuantity(quantity) {
@@ -102,12 +115,28 @@ const ambiguousQuantity = new RegExp(
 const unfinishedMultiplier = new RegExp(String.raw`${number}\s*${multiplier}\s*(?=\d)`, 'gu');
 const singleContainer = new RegExp(
   // "בק." is the catalogs' short form of בקבוק, often glued to the size ("מיץ תפוזים בק.400מל").
-  String.raw`(?<![\p{L}\p{N}])(?<label>(?:${alternatives(containerGroups.flatMap(([singular, , hebrew]) => [singular, hebrew]))})(?![\p{L}\p{N}])|בק\.(?!\p{L}))`, 'gu'
+  // "בקרטון" is "in a carton", but "בגליל" is a place.
+  String.raw`(?<![\p{L}\p{N}])(?:ב(?!גליל))?(?<label>(?:${alternatives(containerGroups.flatMap(([singular, , hebrew]) => [singular, hebrew]))})(?![\p{L}\p{N}])|בק\.(?!\p{L}))`, 'gu'
 );
 const pluralContainer = new RegExp(
   String.raw`(?<![\p{L}\p{N}])(?:${trailingContainerPattern})(?![\p{L}\p{N}])`, 'u'
 );
 const continuedQuantity = /^\s*(?:[x×*+]|or\b|או(?!\p{L}))\s*\d+(?:[.,]\d+)?(?![\d.,]|\s*[%٪])/u;
+const anyContainer = new RegExp(
+  String.raw`(?<![\p{L}\p{N}])(?:ב(?!גליל))?(?<label>${alternatives(containerLabels)})(?!\p{L})`, 'gu'
+);
+/** Hebrew names for a pack of a known size: "שישייה" is a six-pack. */
+const packWords = [
+  [2, 'זוג|צמד'], [3, 'שלישי(?:יה|ה|ית|ות)'], [4, 'רביעי(?:יה|ה|ית|ות)'], [5, 'חמישי(?:יה|ה|ית|ות)'],
+  [6, 'שישי(?:יה|ה|ית|ות)'], [8, 'שמיני(?:יה|ה|ית)'], [10, 'עשירי(?:יה|ה|ית|ות)'], [12, 'תריסר']
+].map(([size, words]) => [size, new RegExp(String.raw`(?<!\p{L})ב?(?:${words})(?!\p{L})`, 'u')]);
+const unknownPack = /(?<!\p{L})(?:multipack|bundle|pack|מארז|מאגדת|מולטיפק|זוגות)(?!\p{L})/u;
+const teaBags = /(?<!\p{L})(?:תה|חליט\p{L}*|tea)(?!\p{L})/u;
+const milk = /(?<!\p{L})(?:חלב|milk)(?!\p{L})/u;
+// Up to half a liter, these are sold in a can, a bottle or a carton.
+const smallDrink = /בירה|קולה|ספרייט|פאנטה|שוופס|פפסי|אנרגיה|(?<!\p{L})(?:מיץ(?!\s+לימון)|נקטר|משקה|שוקו|תה|קפה)(?!\p{L})|beer|cola|coke|sprite|fanta|pepsi|energy|(?<!\p{L})(?:juice|nectar|drink|iced tea|iced coffee)(?!\p{L})/u;
+const frozen = /קפוא|מוקפא|סנפרוסט|frozen/u;
+const paperRoll = /טואלט|מגבת|מגבות|toilet|towel/u;
 const weightedWording = /במשקל|לפי משקל|\b(?:sold|priced) by weight\b|\bper\s+(?:kg|kilograms?)\s*$|(?:^|[\s/])ל\s*-?\s*ק"?ג\s*$/u;
 
 function numeric(value) {
@@ -116,10 +145,68 @@ function numeric(value) {
   return /^[1-9]\d{0,2},\d{3}$/.test(value) ? NaN : Number(value.replace(',', '.'));
 }
 
+/** The one container type a product name mentions anywhere ("פחיות330*6מל"), if any. */
+function namedContainer(title) {
+  const types = new Set([...title.matchAll(anyContainer)].map(match => containerType(match.groups.label)).filter(type => type !== 'pack'));
+  return types.size === 1 ? types.values().next().value : undefined;
+}
+
+/** Whether the catalog itself says that this product comes in this container. */
+export function documentsContainer(product, container) {
+  return container !== undefined && [containerType(product?.package?.unit), namedContainer(normalizedText(product?.name))].includes(container);
+}
+
+/**
+ * "מי עדן6*1.5" listed as 9 liters or "מים500*12" as 6: the size has no unit in the name, but the
+ * two numbers multiply to the listed total, so the smaller whole number is the count.
+ */
+function gluedMultipack(text, structured) {
+  const match = /^(\d+(?:[.,]\d+)?)\s*(?:יחידות|יח׳?)?\s*[x×*]\s*(\d+(?:[.,]\d+)?)(?![\d.,]|\s*[x×*%+]\s*\d?)/u.exec(text);
+  if (!match || !['mass', 'volume'].includes(structured?.family)) return null;
+  const sizes = [numeric(match[1]), numeric(match[2])];
+  const product = sizes[0] * sizes[1];
+  const listed = [1, 1000].find(factor => Math.abs(product * factor - structured.amountBase) < 0.01);
+  // In liters or kilos the count is written first: "6*2" is six bottles of two liters.
+  const count = listed === 1000 && Number.isInteger(sizes[0]) ? sizes[0] : Math.min(...sizes.filter(Number.isInteger));
+  return listed && Number.isInteger(count) && count > 1 ? { count, text: match[0] } : null;
+}
+
+const packWordSize = title => packWords.find(([, pattern]) => pattern.test(title))?.[0] ?? null;
+
+/**
+ * Stores rarely write the container in the product name: "לחם אחיד 750 גרם" is one loaf and
+ * "יין מרלו 750 מ״ל" one bottle. Returns how many requested containers one sale package holds,
+ * or null when the name leaves a real doubt: a can or a bottle of beer, a carton or a bottle of
+ * juice for one, a bag or a carton of milk, or a pack of unknown size.
+ */
+function impliedContainerCount(container, title, item, structured, facts) {
+  if ([...title.matchAll(anyContainer)].length) return null;
+  const wording = normalizedText([title, item?.product, ...(Array.isArray(item?.searchTerms) ? item.searchTerms : [])].join(' '));
+  const named = facts.get('count')?.amountBase ?? packWordSize(title);
+  const pieces = named ?? (unknownPack.test(title) ? null : 1);
+  if (!pieces) return null;
+  const measure = ['mass', 'volume'].includes(structured?.family) ? structured : facts.get('mass') ?? facts.get('volume');
+  const sized = (family, minimum, maximum) => measure?.family === family &&
+    [measure.amountBase / pieces, ...(facts.has('count') ? [] : [measure.amountBase])].some(size => size >= minimum && size <= maximum);
+  const drinkForOne = smallDrink.test(wording) && !sized('volume', 501, 5000);
+  const fits = {
+    loaf: () => sized('mass', 250, 2000) || (!measure && pieces === 1),
+    can: () => sized('mass', 40, 1000) && !frozen.test(title),
+    bottle: () => sized('mass', 100, 2000) ||
+      (sized('volume', 100, 5000) && !milk.test(wording) && !drinkForOne),
+    bag: () => sized('mass', 10, 25_000),
+    carton: () => sized('volume', 100, 2000) && !milk.test(wording) && !drinkForOne,
+    // A named count of baking paper is its sheets, and toilet paper often hides its number of rolls.
+    roll: () => pieces === 1 && !measure && !facts.has('count') && !paperRoll.test(wording)
+  }[container];
+  return fits?.() ? pieces : null;
+}
+
 function nameFacts(name, item, structured) {
   const title = normalizedText(name);
   const entries = [];
   const occupied = [];
+  const packSize = packWordSize(title);
   let ambiguous = ambiguousQuantity.test(title);
   const overlaps = match => occupied.some(([start, end]) =>
     match.index < end && match.index + match[0].length > start);
@@ -135,28 +222,56 @@ function nameFacts(name, item, structured) {
     if (continuedQuantity.test(title.slice(match.index + match[0].length))) ambiguous = true;
   };
 
+  const recordGlued = match => {
+    const pieces = entries.length ? null : gluedMultipack(title.slice(match.index), structured);
+    if (!pieces) return false;
+    const whole = Object.assign([pieces.text], { index: match.index });
+    occupied.push([match.index, match.index + pieces.text.length]);
+    record(whole, structured.amountBase, structured.base, 'MULTIPACK_TOTAL', structured.amountBase / pieces.count);
+    record(whole, pieces.count, namedContainer(title) ?? 'units', 'MULTIPACK_COUNT');
+    return true;
+  };
+
   for (const pattern of [forward, reverse]) {
     for (const match of title.matchAll(pattern)) {
       if (overlaps(match)) continue;
       occupied.push([match.index, match.index + match[0].length]);
       const { count, size, unit, label, trailingLabel } = match.groups;
-      const pieces = numeric(count);
-      const pieceSize = numeric(size);
+      let pieces = numeric(count);
+      let pieceSize = numeric(size);
+      // Stores also write the size first: "קוקה קולה 330*6 מ״ל" is six cans of 330 ml. Tea bags are
+      // the exception: "100*2 גרם" is a hundred bags of 2 grams.
+      if (pattern === forward && !label && parseUnit(unit) !== countUnit && pieces >= 30 &&
+          Number.isInteger(pieceSize) && pieceSize >= 2 && pieceSize <= 12 && !teaBags.test(title)) {
+        [pieces, pieceSize] = [pieceSize, pieces];
+      }
+      // "פיתות 8יח*115" listed as 920 grams is eight pitas of 115 grams.
+      if (pattern === reverse && parseUnit(unit) === countUnit && !label && ['mass', 'volume'].includes(structured?.family) &&
+          pieces * pieceSize === structured.amountBase) {
+        record(match, structured.amountBase, structured.base, 'MULTIPACK_TOTAL', pieces);
+        record(match, pieceSize, unit, 'MULTIPACK_COUNT');
+        continue;
+      }
       const component = normalizeAmount(pieceSize, unit);
       const types = new Set([unit, label, trailingLabel].map(containerType).filter(Boolean));
       if (!Number.isSafeInteger(pieces) || pieces <= 0 || !component || types.size > 1) {
-        ambiguous = true;
+        if (!recordGlued(match)) ambiguous = true;
         continue;
       }
       record(match, pieces * pieceSize, unit, 'MULTIPACK_TOTAL', component.amountBase);
-      if (component.family !== 'count') record(match, pieces, types.values().next().value ?? 'units', 'MULTIPACK_COUNT');
+      if (component.family !== 'count') record(match, pieces, types.values().next().value ?? namedContainer(title) ?? 'units', 'MULTIPACK_COUNT');
     }
   }
   for (const match of title.matchAll(unfinishedMultiplier)) {
-    if (!overlaps(match)) ambiguous = true;
+    if (!overlaps(match) && !recordGlued(match)) ambiguous = true;
   }
   for (const match of title.matchAll(labeledAmount)) {
-    if (!overlaps(match)) record(match, numeric(match.groups.size), match.groups.unit, 'LABELED_QUANTITY');
+    if (overlaps(match)) continue;
+    const { size, unit } = match.groups;
+    // "גולדסטאר 500 פחית" is one 500 ml can and "330 בקבוק שישייה" six bottles: the number is the listed size.
+    const isSize = containerType(unit) && ['mass', 'volume'].includes(structured?.family) &&
+      numeric(size) * (packSize ?? 1) === structured.amountBase;
+    record(match, isSize ? packSize ?? 1 : numeric(size), unit, isSize ? 'NAMED_CONTAINER_SIZE' : 'LABELED_QUANTITY');
   }
   for (const match of title.matchAll(packCount)) {
     if (!overlaps(match)) record(match, numeric(match.groups.prefix ?? match.groups.suffix), 'units', 'EXPLICIT_PACK_COUNT');
@@ -166,11 +281,38 @@ function nameFacts(name, item, structured) {
   // A number mid-name could refer to a model, ingredient or marketing claim.
   const terms = [item?.product, ...(Array.isArray(item?.searchTerms) ? item.searchTerms : [])]
     .filter(term => typeof term === 'string').map(normalizedText)
-    .filter(term => /^\p{L}{2,}$/u.test(term));
+    .filter(term => /^\p{L}{2,}$/u.test(term))
+    // "ביצים" is written "ביצי" before another word: "12 ביצי משק", "30ביצי אומגה3".
+    .flatMap(term => /ים$/u.test(term) && term.length > 3 ? [term, term.slice(0, -1)] : [term]);
   if (terms.length) {
     const namedCount = new RegExp(String.raw`^\s*(?<count>${number})\s*(?:${alternatives(terms)})${wordEnd}`, 'u');
     const match = title.match(namedCount);
     if (match && !overlaps(match)) record(match, numeric(match.groups.count), 'units', 'NAMED_CONTENTS_COUNT');
+  }
+
+  // "מים 1.5 ליטר שישייה" listed as 9 liters: the size is one bottle and the catalog has the total.
+  const sizes = entries.filter(entry => entry.family === structured?.family && ['mass', 'volume'].includes(entry.family));
+  const counted = entries.filter(entry => entry.family === 'count');
+  // "מים 12 יח 500 מ״ל" listed as 6 liters says the same with a number.
+  const pieceCount = packSize ?? (counted.length === 1 ? counted[0].amountBase : null);
+  if (pieceCount > 1 && sizes.length === 1 && sizes[0].kind === 'LABELED_QUANTITY' &&
+      Math.abs(sizes[0].amountBase * pieceCount - structured.amountBase) < 0.01) {
+    if (counted.length === 1 && counted[0].amountBase === pieceCount) counted[0].kind = 'MULTIPACK_COUNT';
+    const [size] = sizes;
+    Object.assign(size, { component: size.amountBase, amountBase: structured.amountBase, kind: 'MULTIPACK_TOTAL' });
+    if (!entries.some(entry => entry.family === 'count')) {
+      entries.push({ ...normalizeAmount(packSize, 'units'), text: size.text, kind: 'MULTIPACK_COUNT', component: null,
+        container: namedContainer(title) });
+    }
+  }
+  // "מים מינרליים שישייה 1.5" listed as 9 liters, or "טונה רביעיות" as 448 grams: only the total has a unit.
+  if (packSize && !sizes.length && !entries.some(entry => entry.family === 'count')) {
+    const piece = structured?.amountBase / packSize;
+    if ((structured?.family === 'volume' && piece >= 150 && piece <= 2500) || (structured?.family === 'mass' && piece >= 40)) {
+      const text = packWords.find(([size]) => size === packSize)[1].exec(title)[0];
+      entries.push({ ...structured, text, kind: 'MULTIPACK_TOTAL', component: piece, container: undefined },
+        { ...normalizeAmount(packSize, 'units'), text, kind: 'MULTIPACK_COUNT', component: null, container: namedContainer(title) });
+    }
   }
 
   if (!entries.some(entry => entry.family === 'count')) {
@@ -183,7 +325,7 @@ function nameFacts(name, item, structured) {
       record(containers[0], 1, containers[0].groups.label, 'NAMED_SINGLE_CONTAINER');
     }
   }
-  return { entries, ambiguous, truncatedCount: /\d\s*י(?![\p{L}\p{N}])/u.test(title) };
+  return { title, entries, ambiguous, truncatedCount: /\d\s*י(?![\p{L}\p{N}])/u.test(title) };
 }
 
 export function interpretPackage(product, item, requested) {
@@ -191,8 +333,8 @@ export function interpretPackage(product, item, requested) {
     ? { ...product.package } : null;
   const structured = normalizeAmount(originalPackage?.quantity, originalPackage?.unit);
   const isWeighted = originalPackage?.isWeighted === true;
-  const { entries, ambiguous, truncatedCount } = isWeighted
-    ? { entries: [], ambiguous: false, truncatedCount: false }
+  const { title, entries, ambiguous, truncatedCount } = isWeighted
+    ? { title: '', entries: [], ambiguous: false, truncatedCount: false }
     : nameFacts(typeof product.name === 'string' ? product.name : '', item, structured);
   const finish = (status, reason, quantity = null, pkg = null) => ({
     originalPackage,
@@ -252,7 +394,8 @@ export function interpretPackage(product, item, requested) {
 
   // Prefer the requested dimension when the name supplies independent
   // evidence, e.g. one SKU contains six bottles and three liters in total.
-  const family = requested?.family ?? structured?.family ??
+  // A named roll count says more about toilet paper than its total length.
+  const family = requested?.family ?? (structured?.family === 'length' && facts.has('count') ? 'count' : structured?.family) ??
     (facts.has('count') && facts.size === 1 ? 'count' : [...facts.keys()].find(key => key !== 'count'));
   const fact = facts.get(family);
   const hasNamedCount = facts.has('count');
@@ -264,7 +407,11 @@ export function interpretPackage(product, item, requested) {
     const countedCarton = requestedContainer === 'carton' && !documentedContainer && family === 'count' &&
       (hasNamedCount || structured?.family === 'count');
     if (documentedContainer !== requestedContainer && !countedCarton) {
-      return finish('UNKNOWN', 'Requested countable form is not confirmed by the package data.');
+      const pieces = documentedContainer || truncatedCount ? null : impliedContainerCount(requestedContainer, title, item, structured, facts);
+      return pieces
+        ? finish('NORMALIZED_FROM_NAME', 'The sale package is the requested container; the product name does not write it.',
+          normalizeAmount(pieces, 'units'), { quantity: pieces, unit: 'units', isWeighted: false })
+        : finish('UNKNOWN', 'Requested countable form is not confirmed by the package data.');
     }
   }
   if (family === 'count' && placeholderCount && !hasNamedCount && truncatedCount) {
@@ -297,7 +444,7 @@ export function interpretPackage(product, item, requested) {
 export function corroborateUnitSize(product, item, amount, unit) {
   const unknown = { result: 'UNKNOWN', evidenceSource: 'NONE', evidence: '' };
   const expected = normalizeAmount(amount, unit);
-  if (!expected || expected.family === 'count' || !containerType(item?.quantity?.unit)) return unknown;
+  if (!expected || expected.family === 'count') return unknown;
   const count = interpretPackage(product, item, { family: 'count' });
   if (!count.packageAmount || count.package.isWeighted) return unknown;
 
@@ -307,7 +454,7 @@ export function corroborateUnitSize(product, item, amount, unit) {
   if (!measured.packageAmount || measured.package.isWeighted) return unknown;
   const named = measured.packageInterpretation.evidence.filter(entry => entry.unit === expected.base);
   const multipack = named.find(entry => entry.kind === 'MULTIPACK_TOTAL');
-  if (!multipack && count.packageAmount.amountBase !== 1) return unknown;
+  if (!multipack && (count.packageAmount.amountBase !== 1 || !containerType(item?.quantity?.unit))) return unknown;
 
   const observed = multipack?.componentQuantity ?? measured.packageAmount.amountBase;
   const text = multipack?.text ?? named[0]?.text;

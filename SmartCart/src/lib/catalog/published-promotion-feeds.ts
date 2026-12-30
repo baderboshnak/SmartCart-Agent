@@ -52,11 +52,11 @@ const branchReaders = new Map([
 const shufersalStore = /^shufersal:\d{4,18}:\d{1,6}:\d{1,6}$/u;
 const cache = new Map<string, { expires: number; ready: Promise<Map<string, BundlePromotion[]> | null> }>();
 
-export function publishedBundlePromotions(storeKey: string): Promise<Map<string, BundlePromotion[]> | null> {
+export function publishedBundlePromotions(storeKey: string, fresh = false): Promise<Map<string, BundlePromotion[]> | null> {
   const readBranch = branchReaders.get(storeKey);
   if (!readBranch && !shufersalStore.test(storeKey)) return Promise.resolve(null);
   const cached = cache.get(storeKey);
-  if (cached && cached.expires > Date.now()) return cached.ready;
+  if (!fresh && cached && cached.expires > Date.now()) return cached.ready;
   const ready = (readBranch ? readBranch() : shufersalPromotions(storeKey)).catch(() => null);
   if (cache.size >= 12) cache.delete(cache.keys().next().value!);
   cache.set(storeKey, { expires: Date.now() + 3 * 60_000, ready });

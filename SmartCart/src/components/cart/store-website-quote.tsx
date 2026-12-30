@@ -25,8 +25,8 @@ export function StoreWebsiteQuote({ storeKey, products = [] }: { storeKey: strin
   return (
     <div className="mt-3 space-y-1.5 rounded-xl bg-surface px-3 py-2.5 text-xs">
       <dl className="space-y-1.5">
-        {products.length > 0 && (
-          <div className="flex justify-between gap-3"><dt>{t.onlineItemsPrice}</dt><dd className="font-semibold">{itemTotal !== null ? formatIls(itemTotal, t.lang) : t.onlineQuotePending}</dd></div>
+        {itemTotal !== null && (
+          <div className="flex justify-between gap-3"><dt>{t.onlineItemsPrice}</dt><dd className="font-semibold">{formatIls(itemTotal, t.lang)}</dd></div>
         )}
         <div className="flex justify-between gap-3">
           <dt>{fee ? <a className="inline-flex items-center gap-1 hover:underline" target="_blank" rel="noopener noreferrer" href={fee.sourceUrl}>{t.publishedDelivery}<ExternalLink className="size-3" /></a> : t.publishedDelivery}</dt>

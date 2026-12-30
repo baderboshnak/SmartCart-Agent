@@ -3,6 +3,7 @@ import type { Cart, Quantity } from '@/lib/shared/types';
 import { runShoppingAgent } from '@/lib/agent/agent';
 import type { AgentEvent } from '@/lib/agent/events';
 import type { AgentModel, ModelTurn } from '@/lib/agent/gemini';
+import { detectLanguage, type Language } from '@/lib/i18n/language';
 import { getAgentRun } from '@/lib/db/agent-runs.repository';
 import { getCart } from '@/lib/db/carts.repository';
 import { createSession } from '@/lib/db/sessions.repository';
@@ -74,6 +75,14 @@ const TOOL_FOR_OP: Record<string, string> = {
 };
 const OP_FOR_TOOL = Object.fromEntries(Object.entries(TOOL_FOR_OP).map(([op, tool]) => [tool, op]));
 
+/** Two choices written, as the app requires, in the customer's language. */
+const OFFERED_CHOICES: Record<Language, Array<[title: string, description: string]>> = {
+  en: [['Classic', 'the usual way'], ['Quick', 'less work']],
+  he: [['קלאסי', 'הדרך הרגילה'], ['מהיר', 'פחות עבודה']],
+  ar: [['كلاسيكي', 'الطريقة المعتادة'], ['سريع', 'عمل أقل']],
+  ru: [['Классический', 'обычный способ'], ['Быстрый', 'меньше работы']]
+};
+
 function toolFrom(action: FixtureAction, message: string, cart: Cart | null): Array<{ name: string; args: Record<string, unknown> }> {
   const update = ({ op, ...args }: Record<string, unknown>) => [{ name: TOOL_FOR_OP[op as string]!, args }];
   const id = (product: string) => cart?.items.find(entry => entry.product === product)?.id ?? 'missing-fixture-item';
@@ -81,9 +90,12 @@ function toolFrom(action: FixtureAction, message: string, cart: Cart | null): Ar
     case 'add':
       return update({ op: 'add_items', requestText: action.requestText ?? message, items: action.items.map(({ key: _key, ...entry }) => entry) });
     case 'recipe':
-      return update({ op: 'add_recipe', requestText: message,
+      return update({ op: 'add_recipe', requestText: action.requestText ?? message,
         recipe: { dish: action.dish, servings: action.servings, servingsSource: action.explicit ? 'EXPLICIT' : 'ASSUMED',
           ingredients: action.ingredients.map(({ key: _key, ...entry }) => entry) } });
+    case 'offer':
+      return [{ name: 'offerShoppingChoices', args: { requestText: message, topic: action.dish, kind: 'recipe',
+        options: OFFERED_CHOICES[detectLanguage(message) ?? 'en'].map(([title, description]) => ({ title, description })) } }];
     case 'budget':
       return update({ op: 'set_budget', budgetIls: action.amount, userQuote: message });
     case 'quantity':

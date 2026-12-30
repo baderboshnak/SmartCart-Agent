@@ -45,7 +45,7 @@ runScript(async () => {
     });
     const now = new Date();
     const cart: Cart = {
-      _id: 'cart_benchmark', sessionId: 'benchmark', revision: 0, itemsVersion: 1, mode: 'balanced', maxPremiumPct: 15, budget: null,
+      _id: 'cart_benchmark', sessionId: 'benchmark', revision: 0, itemsVersion: 1, mode: 'cheapest', budget: null,
       items: [item('itm_1', 'milk', 'חלב', 2, 'l'), item('itm_2', 'eggs', 'ביצים', 12, 'units'), item('itm_3', 'bread', 'לחם', 500, 'g')],
       recipePlans: [], selectedStoreKey: null, calculation: null, createdAt: now, updatedAt: now, expiresAt: now
     };

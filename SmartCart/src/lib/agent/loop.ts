@@ -5,7 +5,7 @@ import { AppError, errorMessage, TimeoutError, toPublicError, ValidationError } 
 import type { AgentToolSummary, ChatAttachment, PendingClarification } from '@/lib/shared/types';
 import { providerRetryDelayMs } from '@engine/smartcart-matcher.mjs';
 import { isOverloadError, isTransientModelError, type AgentModel, type ModelTurn, type TokenUsage } from '@/lib/agent/gemini';
-import { toGeminiSchema } from '@/lib/agent/schemas';
+import { toGeminiSchema, withShopUnits } from '@/lib/agent/schemas';
 import { formatDuration, type TerminalTrace } from '@/lib/server/terminal-trace';
 
 export interface ToolExecutionContext {
@@ -40,7 +40,7 @@ export interface AgentTool {
   hidden?: boolean;
   /** Valid arguments, shown to the model after it sends invalid ones. */
   example?: string;
-  /** Guide the model after a validation rejection and give this tool one correction per run. */
+  /** Guidance for bounded corrections after a validation rejection. */
   validationRecovery?: string;
   timeoutMs: number;
   execute: (args: never, context: ToolExecutionContext) => Promise<ToolResult>;
@@ -99,7 +99,7 @@ export interface LoopOutcome {
 
 /** A malformed function call is asked again this many times before the run gives up on it. */
 const MAX_MALFORMED_RETRIES = 2;
-const MAX_TOOL_VALIDATION_FAILURES = 2;
+const MAX_TOOL_VALIDATION_FAILURES = 3;
 
 export function toFunctionDeclarations(tools: AgentTool[]): FunctionDeclaration[] {
   return tools.filter(tool => !tool.hidden).map(tool => ({
@@ -231,13 +231,17 @@ export async function runAgentLoop(options: {
   let forceAnswer = false;
   let callCounter = 0;
   let malformedReplies = 0;
-  const validationFailures = new Map<string, number>();
-  const toolBlocked = (name: string) => (validationFailures.get(name) ?? 0) >= MAX_TOOL_VALIDATION_FAILURES;
+  const validationFailures = new Map<string, string[]>();
+  const toolBlocked = (name: string) => {
+    const errors = validationFailures.get(name);
+    return Boolean(errors && (errors.length >= MAX_TOOL_VALIDATION_FAILURES || new Set(errors).size < errors.length));
+  };
   const blockedMessage = 'Further calls to this tool are disabled for this request. Use another appropriate tool, ask a focused question, or say what could not be done.';
 
-  function validationRecovery(tool: AgentTool): string {
+  function validationRecovery(tool: AgentTool, problem: string): string {
     if (!tool.validationRecovery) return '';
-    validationFailures.set(tool.name, (validationFailures.get(tool.name) ?? 0) + 1);
+    // A corrected qualifier can expose a separate quantity error. Allow progress, not loops.
+    validationFailures.set(tool.name, [...(validationFailures.get(tool.name) ?? []), problem]);
     return ` ${tool.validationRecovery}${toolBlocked(tool.name) ? ` ${blockedMessage}` : ''}`;
   }
 
@@ -318,13 +322,13 @@ export async function runAgentLoop(options: {
           reply({ ok: false, error: 'The tool-call budget for this message is used up. Answer the customer now with the verified results you have.' });
           continue;
         }
-        const parsed = tool.argsSchema.safeParse(call.args ?? {});
+        const parsed = tool.argsSchema.safeParse(withShopUnits(call.args ?? {}));
         if (!parsed.success) {
           trace?.('tool.rejected', { tool: tool.name, reason: 'invalid_arguments' }, 'warn');
           const message = `Invalid arguments: ${zodMessage(parsed.error)}`;
           trace?.detail(`tool ${tool.name}: Gemini's arguments were rejected`, { problem: message, arguments: call.args ?? {} }, 'warn');
           const repair = tool.validationRecovery ? 'Fix the arguments or switch tools.' : 'Fix the arguments and call the tool again.';
-          reply({ ok: false, error: `${message}. ${repair}${tool.example ? ` Valid arguments look like: ${tool.example}` : ''}${validationRecovery(tool)}` });
+          reply({ ok: false, error: `${message}. ${repair}${tool.example ? ` Valid arguments look like: ${tool.example}` : ''}${validationRecovery(tool, message)}` });
           toolCalls.push({ name: tool.name, status: 'error', durationMs: 0, summary: message });
           options.hooks?.toolCompleted?.(callId, tool.name, 'error', 'Rejected invalid arguments', 0);
           continue;
@@ -349,7 +353,11 @@ export async function runAgentLoop(options: {
           reply({ ok: true, result: capResult(result.data, limits.maxResultChars) });
           toolCalls.push({ name: tool.name, status: 'ok', durationMs, summary: result.summary.slice(0, 300) });
           options.hooks?.toolCompleted?.(callId, tool.name, 'ok', result.summary, durationMs);
-          if (result.clarification) clarification = result.clarification;
+          if (result.clarification) {
+            clarification = result.clarification;
+            // The cart must stay at the revision that was just offered for approval.
+            if (clarification.quantityPromotion) break;
+          }
           if (result.answer && !clarification) {
             contents.push({ role: 'user', parts });
             return finish('completed', result.answer, { verifiedAnswer: true, attachment: result.attachment });
@@ -368,7 +376,7 @@ export async function runAgentLoop(options: {
             ? `${tool.name} timed out after ${Math.round(tool.timeoutMs / 1000)} seconds.`
             : errorMessage(error);
           const safe = error instanceof AppError || toolTimeout.aborted ? message : `${tool.name} failed: ${message}`;
-          const toldGemini = safe + (error instanceof ValidationError ? validationRecovery(tool) : '');
+          const toldGemini = safe + (error instanceof ValidationError ? validationRecovery(tool, safe) : '');
           trace?.detail(`tool ${tool.name}: failed after ${formatDuration(durationMs)}`, { toldGemini, error }, 'warn');
           reply({ ok: false, error: toldGemini });
           toolCalls.push({ name: tool.name, status: 'error', durationMs, summary: safe.slice(0, 300) });

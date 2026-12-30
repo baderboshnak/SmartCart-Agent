@@ -3,6 +3,7 @@ import { describe, test } from 'node:test';
 import { fallbackSummary } from '@/lib/agent/agent';
 import { buildSystemInstruction } from '@/lib/agent/prompts';
 import { conversationLanguage, detectLanguage, LANGUAGES, parseLanguage, resolveSpokenLanguage } from '@/lib/i18n/language';
+import { localizedQuantity, localizedStore, withLocalizedStores } from '@/lib/i18n/display';
 import { messages } from '@/lib/i18n/messages';
 import { validateDirectItems } from '@/lib/shopping/request-items';
 import type { Cart } from '@/lib/shared/types';
@@ -10,7 +11,7 @@ import { cartItem } from '../helpers/fixtures';
 
 function emptyCart(): Cart {
   const now = new Date('2026-11-19T10:00:00Z');
-  return { _id: 'cart_x', sessionId: 's', revision: 3, itemsVersion: 5, mode: 'balanced', maxPremiumPct: 15, budget: null, items: [], recipePlans: [], selectedStoreKey: null, calculation: null, createdAt: now, updatedAt: now, expiresAt: now };
+  return { _id: 'cart_x', sessionId: 's', revision: 3, itemsVersion: 5, mode: 'cheapest', budget: null, items: [], recipePlans: [], selectedStoreKey: null, calculation: null, createdAt: now, updatedAt: now, expiresAt: now };
 }
 
 describe('the customer\'s language comes from their words', () => {
@@ -67,6 +68,15 @@ describe('the agent replies in the customer\'s language', () => {
     assert.match(buildSystemInstruction({ cart: emptyCart(), stores: [], today: '2026-11-25', pendingClarification: null, language: 'ar' }), /# Reply language: Arabic\n/u);
   });
 
+  test('a saved product the customer has to buy is never described to the model as being at home', () => {
+    const pantry = (product: string, inStock: boolean) => ({ type: 'pantry' as const, topic: product, product, terms: [product],
+      source: 'purchase' as const, confirmedFor: null, recordedAt: '2026-12-01T00:00:00.000Z', inStock });
+    const instruction = buildSystemInstruction({ cart: emptyCart(), stores: [], today: '2026-11-25', pendingClarification: null, language: 'he',
+      memory: [pantry('קמח לבן 1 ק"ג', false), pantry('שמרים יבשים', true)] });
+    assert.doesNotMatch(instruction, /קמח לבן/u);
+    assert.match(instruction, /may still be at home[^\n]*\n\["שמרים יבשים"\]/u);
+  });
+
   test('the answer used when the model gives none is written in that language', () => {
     const stale: Cart = { ...emptyCart(), items: [cartItem({ product: 'milk', searchTerms: ['חלב'], quantity: { amount: 1, unit: 'l' } })] };
     for (const language of LANGUAGES) {
@@ -97,4 +107,37 @@ test('all four interface languages cover the same strings and placeholders', () 
     assert.equal(messages[lang].dir, lang === 'he' || lang === 'ar' ? 'rtl' : 'ltr');
     assert.deepEqual(shape(messages[lang]).sort(), shape(messages.en).sort());
   }
+});
+
+test('an answer names the stores in its own language', () => {
+  assert.equal(withLocalizedStores(messages.he, 'הסל מוכן ב-**Shufersal (סניף 413)**: ₪31.80'), 'הסל מוכן ב-**שופרסל**: ₪31.80');
+  assert.equal(withLocalizedStores(messages.ar, 'Rami Levy · store 039'), localizedStore(messages.ar, 'Rami Levy · store 039'));
+  assert.equal(withLocalizedStores(messages.he, 'קורנפלקס Victory'), 'קורנפלקס Victory');
+});
+
+test('a store is named without its branch number', () => {
+  assert.equal(localizedStore(messages.en, 'Rami Levy · store 039'), 'Rami Levy');
+  assert.equal(localizedStore(messages.he, 'Rami Levy · store 039 + Shufersal · store 413'), 'רמי לוי + שופרסל');
+  const shown = (lang: 'en' | 'he' | 'ar' | 'ru', text: string) => withLocalizedStores(messages[lang], text);
+  assert.equal(shown('en', 'Rami Levy · store 039: ₪67.26'), 'Rami Levy: ₪67.26');
+  assert.equal(shown('en', '**Rami Levy** (store 039) beats Shufersal, branch 413.'), '**Rami Levy** beats Shufersal.');
+  assert.equal(shown('he', 'הסל ברמי לוי (סניף 039) זול יותר משופרסל סניף 413.'), 'הסל ברמי לוי זול יותר משופרסל.');
+  assert.equal(shown('ar', `السلة في ${messages.ar.retailerNames.rami_levy} فرع 39 جاهزة`), `السلة في ${messages.ar.retailerNames.rami_levy} جاهزة`);
+  assert.equal(shown('ru', 'Rami Levy, филиал 039'), messages.ru.retailerNames.rami_levy);
+  // Prices, amounts and ordinary words after a store name stay as they are.
+  for (const text of ['Rami Levy 39 ₪', 'Shufersal, 413 g', 'Rami Levy (store pickup)', 'At Rami Levy, store 390 g in the fridge']) assert.equal(shown('en', text), text);
+});
+
+test('a counted unit is singular or plural as its language writes it', () => {
+  const shown = (label: string) => (['he', 'en', 'ar', 'ru'] as const).map(lang => localizedQuantity(messages[lang], label));
+  assert.deepEqual(shown('3 can'), ['3 פחיות', '3 cans', '3 علب', '3 бан.']);
+  assert.deepEqual(shown('1 loaf'), ['1 כיכר', '1 loaf', '1 رغيف', '1 бух.']);
+  assert.deepEqual(shown('2–3 carton').slice(0, 2), ['2–3 קרטונים', '2–3 cartons']);
+  assert.deepEqual(shown('2 pack').slice(0, 2), ['2 אריזות', '2 packages']);
+  assert.deepEqual(shown('1 pack').slice(0, 2), ['1 אריזה', '1 package']);
+  // Arabic counts 11 and more in the singular.
+  assert.equal(localizedQuantity(messages.ar, '12 units'), '12 وحدة');
+  assert.equal(localizedQuantity(messages.ar, '6 units'), '6 وحدات');
+  assert.deepEqual(shown('1.5 kg'), ['1.5 ק״ג', '1.5 kg', '1.5 كغ', '1.5 кг']);
+  assert.equal(localizedQuantity(messages.he, 'one package'), messages.he.onePackage);
 });

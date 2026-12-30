@@ -35,3 +35,28 @@ test('one package for a request with no amount ("רוצה שוקולד") is the 
   two.items[0].sourceText = '2 שוקולד';
   assert.equal(validateDirectItems(two, 'רוצה 2 שוקולד')[0].quantity.amount, 2);
 });
+
+test('a list is accepted at once when only a quote mark or the tag of a stated percentage is off', async () => {
+  const { validateDirectItems } = await import('@/lib/shopping/request-items');
+  const message = 'תוסיף לסל 2 ליטר חלב 3%, קוטג׳ 5% ולחם אחיד';
+  const one = { amount: 1, unit: 'unspecified' };
+  const items = validateDirectItems({
+    requestText: "2 ליטר חלב 3%, קוטג' 5% ולחם אחיד",
+    items: [
+      { sourceText: '2 ליטר חלב 3%', product: 'חלב 3%', coreSearchTerm: 'חלב', quantity: { amount: 2, unit: 'l' } },
+      { sourceText: "קוטג' 5%", product: "קוטג'", coreSearchTerm: 'קוטג', quantity: one },
+      { sourceText: 'לחם אחיד', product: 'לחם אחיד', coreSearchTerm: 'לחם אחיד', quantity: one }
+    ]
+  }, message);
+  assert.deepEqual(items.map(item => item.product), ['חלב', 'קוטג׳', 'לחם אחיד']);
+  assert.deepEqual(items.map(item => item.requirements), [['3%'], ['5%'], []]);
+});
+
+test('a stated qualifier marked as optional is still refused', async () => {
+  const { validateDirectItems } = await import('@/lib/shopping/request-items');
+  assert.throws(() => validateDirectItems({
+    requestText: 'חלב 3%',
+    items: [{ sourceText: 'חלב 3%', product: 'חלב', coreSearchTerm: 'חלב', quantity: { amount: 0, unit: 'unspecified' },
+      constraintEvidence: [{ type: 'PREFERENCE', kind: 'OTHER', sourceText: '3%' }] }]
+  }, 'חלב 3%'), /as a requirement/u);
+});

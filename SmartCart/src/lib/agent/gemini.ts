@@ -1,6 +1,7 @@
 import { FunctionCallingConfigMode, GoogleGenAI, type Content, type FunctionDeclaration, type GenerateContentResponse } from '@google/genai';
 import type { CallModel } from '@engine/smartcart-matcher.mjs';
 import type { GeminiConfig } from '@/lib/env';
+import { withDeadline } from '@/lib/shared/deadline';
 import { errorMessage, ModelError } from '@/lib/shared/errors';
 
 export interface TokenUsage {
@@ -141,8 +142,7 @@ export function createGeminiMatcher(
 ): CallModel {
   const ai = geminiClient(config.apiKey);
   return async ({ prompt, declaration }) => {
-    const timeout = AbortSignal.timeout(options.timeoutMs ?? 90_000);
-    const response = await ai.models.generateContent({
+    const response = await withDeadline(options.timeoutMs ?? 90_000, options.signal, abortSignal => ai.models.generateContent({
       model: config.model,
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       config: {
@@ -150,9 +150,9 @@ export function createGeminiMatcher(
         tools: [{ functionDeclarations: [{ name: declaration.name, description: declaration.description, parametersJsonSchema: declaration.parameters }] }],
         toolConfig: { functionCallingConfig: { mode: FunctionCallingConfigMode.ANY, allowedFunctionNames: [declaration.name] } },
         temperature: 0,
-        abortSignal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
+        abortSignal
       }
-    });
+    }));
     const usage = response.usageMetadata;
     options.onUsage?.({
       promptTokens: usage?.promptTokenCount ?? 0,

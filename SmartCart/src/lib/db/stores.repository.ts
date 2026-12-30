@@ -1,7 +1,7 @@
 import type { Db } from 'mongodb';
 import { collections } from '@/lib/db/mongodb';
 import type { StoreDocument } from '@/lib/shared/types';
-import { activeStoreKeys } from '@/lib/catalog/production-stores';
+import { activeStoreKeys, isActiveStore } from '@/lib/catalog/production-stores';
 
 export async function findStores(db: Db): Promise<StoreDocument[]> {
   const keys = activeStoreKeys();
@@ -9,7 +9,8 @@ export async function findStores(db: Db): Promise<StoreDocument[]> {
 }
 
 export async function findStoresByKeys(db: Db, keys: string[]): Promise<Map<string, StoreDocument>> {
-  if (!keys.length) return new Map();
-  const rows = await collections.stores(db).find({ _id: { $in: [...new Set(keys)] } }).toArray();
+  const active = [...new Set(keys.filter(isActiveStore))];
+  if (!active.length) return new Map();
+  const rows = await collections.stores(db).find({ _id: { $in: active } }).toArray();
   return new Map(rows.map(row => [row._id, row]));
 }

@@ -7,10 +7,10 @@ import { ProductPhoto } from '@/components/cart/product-photo';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { api, type CartEditHandler, type SubstituteList, type UiCartOperation } from '@/lib/client/api';
-import { count, fill, formatIls } from '@/lib/client/format';
+import { fill, formatIls, friendlyAmount } from '@/lib/client/format';
 import { useSupplierProducts } from '@/lib/client/use-supplier-products';
 import { MixedText } from '@/components/ui/mixed-text';
-import { localizedError, localizedStore, useMessages } from '@/lib/i18n/locale';
+import { localizedError, localizedQuantity, localizedStore, useMessages } from '@/lib/i18n/locale';
 import { cn } from '@/lib/utils';
 
 
@@ -153,6 +153,8 @@ export function SubstitutePicker({ target, revision, busy, onEdit, onSaved, onAs
   const dictation = useDictation((text, searchText) => { setDraft(text); setQuery(searchText || text); }, target.originalProduct ?? target.product);
 
   useEffect(() => {
+    // The server only answers for the cart it has: wait until the last edit is saved and priced.
+    if (busy) return;
     let active = true;
     setLoading(true);
     setLoadFailed(false);
@@ -166,10 +168,16 @@ export function SubstitutePicker({ target, revision, busy, onEdit, onSaved, onAs
       if (active) setLoading(false);
     });
     return () => { active = false; };
-  }, [target.itemId, revision, storeChoice, query, onlineOnly]);
+  }, [target.itemId, revision, storeChoice, query, onlineOnly, busy]);
 
-  const options = result?.substitutes ?? [];
-  const supplier = useSupplierProducts(options.map(option => option.id));
+  const listed = result?.substitutes ?? [];
+  const supplier = useSupplierProducts(listed.map(option => option.id));
+  // A substitute the store does not have now is no substitute.
+  const options = listed.filter(option => option.current || supplier[option.id]?.offer?.stock !== 'outOfStock');
+  // The website's names are nicer to read, but often leave out the brand: then several look the same.
+  const siteName = (option: SubstituteList['substitutes'][number]) => supplier[option.id]?.name ?? option.name;
+  const nameCounts = new Map<string, number>();
+  for (const option of options) nameCounts.set(siteName(option), (nameCounts.get(siteName(option)) ?? 0) + 1);
 
   async function apply(operation: UiCartOperation) {
     if (busy || saving) return;
@@ -199,7 +207,7 @@ export function SubstitutePicker({ target, revision, busy, onEdit, onSaved, onAs
         <form className="flex items-center gap-2" onSubmit={event => { event.preventDefault(); setQuery(draft.trim()); }}>
           <Input
             value={draft}
-            dir="auto"
+            dir={draft ? 'auto' : undefined}
             onChange={event => setDraft(event.target.value)}
             placeholder={t.substituteSearchPlaceholder}
             aria-label={t.substituteSearchPlaceholder}
@@ -239,10 +247,12 @@ export function SubstitutePicker({ target, revision, busy, onEdit, onSaved, onAs
             <legend className="sr-only">{t.substituteTitle}</legend>
             {options.map(option => {
               const info = supplier[option.id];
-              const name = info?.name ?? option.name;
+              const name = nameCounts.get(siteName(option))! > 1 ? option.name : siteName(option);
               const unavailable = !onlineOnly && info?.offer?.stock === 'outOfStock';
               const onlinePrice = info?.offer?.priceIls;
-              const total = onlinePrice == null ? option.totalPriceIls : Math.round(onlinePrice * 100) * option.packageCount / 100;
+              const packages = option.packageCount;
+              const priced = onlinePrice != null && packages !== null;
+              const total = priced ? Math.round(onlinePrice * 100) * packages / 100 : option.totalPriceIls;
               return (
                 <label key={option.id} className={cn(
                   'flex min-w-0 items-start gap-3 rounded-2xl border bg-card p-2.5 focus-within:ring-2 focus-within:ring-ring/40',
@@ -253,10 +263,12 @@ export function SubstitutePicker({ target, revision, busy, onEdit, onSaved, onAs
                     disabled={working || option.current || unavailable} onChange={() => setSelected(option.id)} />
                   <ProductPhoto productId={option.id} name={name} src={info?.imageUrl ?? undefined} className="size-16" />
                   <span className="min-w-0 flex-1">
-                    <bdi className="line-clamp-2 text-sm font-semibold"><MixedText text={name} /></bdi>
-                    <span className="mt-1 block text-xs text-muted-foreground">{count(option.packageCount, 'package', 'packages')} × {option.packageLabel}</span>
+                    <span className="line-clamp-2 text-sm font-semibold"><bdi><MixedText text={name} /></bdi></span>
+                    <span className="mt-1 block text-xs text-muted-foreground">{packages === null
+                      ? <>≈ {localizedQuantity(t, friendlyAmount(option.packageLabel))}</>
+                      : <>{packages} × {localizedQuantity(t, friendlyAmount(option.packageLabel))}</>}</span>
                     <span className="mt-0.5 block text-sm font-semibold tabular-nums">{formatIls(total, t.lang)}</span>
-                    <span className="block text-[0.7rem] text-muted-foreground">{onlinePrice == null ? t.catalogPrice : t.onlinePrice}</span>
+                    <span className="block text-[0.7rem] text-muted-foreground">{packages === null ? t.weighedEstimate : priced ? t.onlinePrice : t.catalogPrice}</span>
                     {unavailable && <span className="mt-1 block text-xs font-medium text-gold-foreground">{t.onlineOutOfStock}</span>}
                     {option.current && <span className="mt-1 inline-block rounded-full bg-muted px-2 py-0.5 text-[0.7rem] font-semibold">{t.substituteCurrent}</span>}
                     {option.unmetRequirements.length > 0 && (
@@ -338,14 +350,15 @@ export function SubstituteDialog({ open, onOpenChange, trigger, title, descripti
   );
 }
 
-/** The "Substitutes" button on a cart line. */
-export function ItemSubstitutes({ target, revision, busy, onEdit, onAsk, storeKey }: {
+/** The "Substitutes" button on a cart line. For a line the store is out of, only confirmed stock there. */
+export function ItemSubstitutes({ target, revision, busy, onEdit, onAsk, storeKey, outOfStock = false }: {
   target: SubstituteTarget;
   revision: number;
   busy: boolean;
   onEdit: CartEditHandler;
   onAsk?: (text: string) => void;
   storeKey?: string;
+  outOfStock?: boolean;
 }) {
   const t = useMessages();
   const [open, setOpen] = useState(false);
@@ -355,11 +368,11 @@ export function ItemSubstitutes({ target, revision, busy, onEdit, onAsk, storeKe
       onOpenChange={setOpen}
       title={fill(t.substituteFor, { product: target.product })}
       description={t.substituteHelp}
-      trigger={<Button size="sm" variant="ghost" disabled={busy}><Sparkles />{t.substitutes}</Button>}
+      trigger={<Button size="sm" variant={outOfStock ? 'outline' : 'ghost'} disabled={busy}><Sparkles />{outOfStock ? t.chooseSubstitute : t.substitutes}</Button>}
     >
       {open && (
         <SubstitutePicker target={target} revision={revision} busy={busy} onEdit={onEdit} onAsk={onAsk} storeKey={storeKey}
-          onSaved={() => setOpen(false)} />
+          lockStore={outOfStock} onlineOnly={outOfStock} onSaved={() => setOpen(false)} />
       )}
     </SubstituteDialog>
   );

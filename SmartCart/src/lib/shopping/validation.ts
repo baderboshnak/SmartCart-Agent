@@ -1,5 +1,5 @@
 import { exactStoreKey } from '@engine/smartcart-pipeline-context.mjs';
-import { containerType, countsPackages, interpretPackage, normalizeAmount, normalizeRequestedQuantity } from '@engine/smartcart-package.mjs';
+import { buysSalePackages, containerType, interpretPackage, normalizeAmount, normalizeRequestedQuantity } from '@engine/smartcart-package.mjs';
 import { isLooseProduce, typicalUnitGrams } from '@engine/smartcart-produce-weights.mjs';
 import { corroborateRequirement, corroborateSizeRequirement, isKnownBrand, productIdentityConflict } from '@engine/smartcart-requirement-evidence.mjs';
 import type { CatalogRecord, EngineItem } from '@engine/engine-types.mjs';
@@ -49,7 +49,7 @@ function isUnspecified(item: EngineItem): boolean {
 /** Every distinct complete basket in an optimizer result. */
 export function basketsIn(result: BasketResult): Basket[] {
   const all = [
-    result.recommendedBasket, result.cheapestCompleteBasket, result.balancedBasket, result.preferencesFirstBasket,
+    result.recommendedBasket, result.cheapestCompleteBasket, result.preferencesFirstBasket,
     ...result.storeComparisons.flatMap(store => [store.cheapest, store.preferencesFirst])
   ].filter((basket): basket is Basket => Boolean(basket));
   return [...new Set(all)];
@@ -133,7 +133,7 @@ function verifyBasket(basket: Basket, items: EngineItem[], products: Map<string,
 
         // Recompute package reconciliation (for example, a 12-egg carton) from the catalog record.
         const plain = interpretPackage(record, { ...item, quantity: { amount: 0, unit: 'unspecified' } }, null);
-        const packagesWanted = Boolean(requested) && countsPackages(item.quantity?.unit, plain.packageAmount, record.package?.isWeighted);
+        const packagesWanted = Boolean(requested) && buysSalePackages(item.quantity?.unit, plain, record.package?.isWeighted);
         if (!packagesWanted) packageCountLine = false;
         const reconciled = packagesWanted ? plain : interpretPackage(record, item, requested);
         if (!reconciled.package || reconciled.package.quantity !== offer.package.quantity || reconciled.package.unit !== offer.package.unit) {
@@ -142,7 +142,8 @@ function verifyBasket(basket: Basket, items: EngineItem[], products: Map<string,
         const amount = normalizeAmount(offer.package.quantity, offer.package.unit);
         if (!amount) fail(`${label}: unusable package quantity.`);
         else if (requested && !packagesWanted && amount.family !== requested.family) fail(`${label}: package unit does not match the requested unit.`);
-        else lineTicks += Math.round(amount.amountBase * 1000) * offer.packageCount;
+        // One line may mix single cartons with a six-pack: each carton is one of the requested units.
+        else lineTicks += (packagesWanted ? 1000 : Math.round(amount.amountBase * 1000)) * offer.packageCount;
       }
 
       // Mandatory requirements: exactly one MET check each, independently re-corroborated.
@@ -239,14 +240,13 @@ export function verifyBasketResult(input: {
   items: EngineItem[];
   products: Map<string, CatalogRecord>;
   mode: ShoppingMode;
-  maxPremiumPct: number;
   budget: Budget | null;
 }): VerificationReport {
   const failures: string[] = [];
   const fail = (message: string) => {
     if (failures.length < MAX_REPORTED_FAILURES) failures.push(message);
   };
-  const { result, items, products, mode, maxPremiumPct, budget } = input;
+  const { result, items, products, mode, budget } = input;
   const baskets = basketsIn(result);
   let checkedLines = 0;
   if (input.split) checkedLines += verifySplit(input.split, items, products, budget, fail);
@@ -266,21 +266,9 @@ export function verifyBasketResult(input: {
     if (!result.cheapestCompleteBasket || cents(result.cheapestCompleteBasket.totalPriceIls) !== cheapestCents) {
       fail('The cheapest basket is not the lowest-priced complete basket.');
     }
-    const maxCents = Math.floor(cheapestCents * (1 + maxPremiumPct / 100) + 1e-7);
-    const budgetCents = budget ? cents(budget.amountIls) - (budget.exclusive ? 1 : 0) : Number.MAX_SAFE_INTEGER;
-    const balancedLimit = Math.min(maxCents, budgetCents);
-    if (result.balancedMaxPriceIls !== null && cents(result.balancedMaxPriceIls) !== balancedLimit) {
-      fail('The balanced price limit is not the cheapest total plus the premium.');
-    }
     const bestPreferences = Math.max(...variants.map(basket => basket.preferencesSatisfied));
-    const bestWithinLimit = Math.max(...variants.filter(basket => cents(basket.totalPriceIls) <= balancedLimit).map(basket => basket.preferencesSatisfied));
     if (mode === 'cheapest' && cents(recommended.totalPriceIls) !== cheapestCents) fail('Cheapest mode did not recommend the lowest total.');
     if (mode === 'preferences-first' && recommended.preferencesSatisfied !== bestPreferences) fail('Preferences-first mode did not maximize satisfied preferences.');
-    // Balanced mode may choose an intermediate per-store variant that storeComparisons does not list,
-    // so it must satisfy at least as many preferences as any listed variant within the limit.
-    if (mode === 'balanced' && (cents(recommended.totalPriceIls) > balancedLimit || recommended.preferencesSatisfied < bestWithinLimit)) {
-      fail('Balanced mode recommendation is outside the premium limit or misses available preferences.');
-    }
   }
 
   return { passed: failures.length === 0, checkedBaskets: baskets.length, checkedLines, failures, checkedAt: new Date() };

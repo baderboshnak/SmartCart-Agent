@@ -301,28 +301,6 @@
   .aurora {
     animation: sc-aurora 14s ease-in-out infinite;
   }
-  /*
-   * A feature card with a colored top edge (blue, green or violet), as in the book's home screen.
-   * Set --edge on the element; the edge and the hover glow follow it.
-   */
-  .edge-card {
-    position: relative;
-    overflow: hidden;
-    --edge: var(--primary);
-    border: 1px solid color-mix(in oklch, var(--edge) 38%, var(--border));
-  }
-  .edge-card::before {
-    content: "";
-    position: absolute;
-    inset-inline: 0;
-    top: 0;
-    height: 3px;
-    background: linear-gradient(90deg, color-mix(in oklch, var(--edge) 40%, transparent), var(--edge), color-mix(in oklch, var(--edge) 40%, transparent));
-  }
-  .edge-card:hover {
-    border-color: color-mix(in oklch, var(--edge) 70%, transparent);
-    box-shadow: 0 0 0 1px color-mix(in oklch, var(--edge) 35%, transparent), 0 16px 40px -18px color-mix(in oklch, var(--edge) 70%, transparent);
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

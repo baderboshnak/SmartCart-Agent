@@ -172,16 +172,13 @@ test('original four-item request produces an audited complete basket from the ca
   assert.ok(result.weightedEstimatesExcluded.some(row => row.itemIndex === 3));
 });
 
-test('single-item balance allows a soft Tnuva preference only within the total premium', async () => {
+test('a soft Tnuva preference raises the price only in preferences-first mode', async () => {
   const plan = await extract(`I want ${milk.sourceText}`, [milk]);
   const [{ options }] = await buildItemOptions(plan);
-  const balanced = optimizeBaskets([options], { request: plan });
-  assert.equal(balanced.cheapestCompleteBasket.totalPriceIls, 12.82);
-  assert.equal(balanced.recommendedBasket.totalPriceIls, 14.4);
-  assert.equal(balanced.recommendedBasket.preferencesSatisfied, 1);
-  assert.equal(optimizeBaskets([options], { maxPremiumPct: 10 }).recommendedBasket.totalPriceIls, 12.82);
-  assert.equal(optimizeBaskets([options], { mode: 'cheapest' }).recommendedBasket.totalPriceIls, 12.82);
-  assert.equal(optimizeBaskets([options], { mode: 'preferences-first' }).recommendedBasket.totalPriceIls, 14.4);
+  assert.equal(optimizeBaskets([options], { request: plan }).recommendedBasket.totalPriceIls, 12.82);
+  const preferred = optimizeBaskets([options], { request: plan, mode: 'preferences-first' }).recommendedBasket;
+  assert.equal(preferred.totalPriceIls, 14.4);
+  assert.equal(preferred.preferencesSatisfied, 1);
 });
 
 test('hard Tnuva and shredded-form requirements hold before basket comparison in every mode', async () => {
@@ -191,7 +188,7 @@ test('hard Tnuva and shredded-form requirements hold before basket comparison in
   const [{ matches, options }] = await buildItemOptions(plan);
   assert.ok(matches.uncertain.some(row => row.product._id === indexes.shufersal + '7290014692817'));
   assert.ok(!matches.matches.some(row => row.product._id === indexes.ramiLevy + '7290014692817'));
-  for (const mode of ['cheapest', 'balanced', 'preferences-first']) {
+  for (const mode of ['cheapest', 'preferences-first']) {
     const result = optimizeBaskets([options], { mode });
     assert.equal(result.recommendedBasket.items[0].products[0].productId, indexes.shufersal + '7290110324025');
     assert.equal(result.recommendedBasket.totalPriceIls, 41.5);
@@ -274,7 +271,7 @@ test('file-based CLIs carry the item index from search through the complete bask
   assert.equal((await read('basket-results.json')).recommendedBasket.totalPriceIls, 67.26);
 });
 
-test('basket chooses a cheaper mixed-SKU quantity within one exact store', () => {
+test('basket fills an item with one product even when mixing two would be cheaper', () => {
   const plan = { userRequest: 'I want 500 grams of rice', items: [{
     product: 'rice', searchTerms: ['אורז'], requirements: [], preferences: [],
     quantity: { amount: 500, unit: 'g' }
@@ -289,9 +286,10 @@ test('basket chooses a cheaper mixed-SKU quantity within one exact store', () =>
   }));
   const options = buildQuantityPriceOptions({ item, context: createItemContext(plan, 0), matches: rows });
   const { recommendedBasket } = optimizeBaskets([options]);
-  assert.equal(recommendedBasket.totalPriceIls, 9);
-  assert.equal(recommendedBasket.items[0].products.length, 2);
-  assert.equal(recommendedBasket.items[0].overbuy.amount, 0);
+  // 200 g + 300 g would cost 9 for exactly 500 g, but adds a second product to the store cart.
+  assert.equal(recommendedBasket.totalPriceIls, 10);
+  assert.deepEqual(recommendedBasket.items[0].products.map(row => [row.productId, row.packageCount]), [['rice-300', 2]]);
+  assert.equal(recommendedBasket.items[0].overbuy.amount, 100);
 });
 
 test('six 500 ml bottles cannot be replaced by a cheaper pack with the same total volume', async () => {

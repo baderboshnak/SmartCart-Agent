@@ -1,4 +1,4 @@
-import { corroborateUnitSize, countsPackages, interpretPackage, normalizeAmount, parseUnit } from './smartcart-package.mjs';
+import { buysSalePackages, corroborateUnitSize, interpretPackage, normalizeAmount, parseUnit } from './smartcart-package.mjs';
 
 const MILK = /(?<!\p{L})(?:חלב|milk|حليب|لبن|молоко)(?!\p{L})/iu;
 const SPECIALTY_MILK = [
@@ -73,6 +73,8 @@ const metrics = [
 
 const norm = value => String(value ?? '').normalize('NFKC').toLowerCase()
   .replace(/[״“”]/gu, '"').replace(/['’‘]/gu, '׳')
+  // The stores write "ג'ילט" and "גילט", "צ'ילי" and "צילי" for the same word.
+  .replace(/([גזצ])׳(?=[א-ת])/gu, '$1')
   .replace(/[٠-٩]/gu, digit => String(digit.charCodeAt(0) - 0x0660))
   .replace(/[۰-۹]/gu, digit => String(digit.charCodeAt(0) - 0x06f0))
   .replace(/٪/gu, '%').replace(/٫/gu, '.')
@@ -118,8 +120,7 @@ export function corroborateSizeRequirement(requirement, product, item) {
   if (!normalized || normalized.family === 'count') return null;
   // "2 packs of 500 g pasta" or "3 units of 1 l milk": the size is the size of each sale package.
   const plainItem = { ...item, quantity: { amount: 0, unit: 'unspecified' } };
-  const perPackage = countsPackages(item.quantity?.unit, interpretPackage(product, plainItem, null).packageAmount,
-    product.package?.isWeighted);
+  const perPackage = buysSalePackages(item.quantity?.unit, interpretPackage(product, plainItem, null), product.package?.isWeighted);
   if (!perPackage && parseUnit(item.quantity?.unit)?.family === 'count') {
     return corroborateUnitSize(product, item, amount, unit);
   }

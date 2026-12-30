@@ -1,6 +1,6 @@
 import type { ConstraintEvidence, EngineQuantity, PackageInterpretation, RequirementCheck, SellablePackage } from './engine-types.mjs';
 
-export type BasketMode = 'balanced' | 'cheapest' | 'preferences-first';
+export type BasketMode = 'cheapest' | 'preferences-first';
 
 export interface BasketProductLine {
   productId: string;
@@ -65,7 +65,6 @@ export interface MissingItem {
 export interface BasketResult {
   settings: {
     mode: BasketMode;
-    maxPremiumPct: number;
     budgetIls?: number;
     budgetExclusive?: boolean;
     [key: string]: unknown;
@@ -84,10 +83,8 @@ export interface BasketResult {
   completeStores: number;
   noCompleteBasket: boolean;
   cheapestCompleteBasket: Basket | null;
-  balancedBasket: Basket | null;
   preferencesFirstBasket: Basket | null;
   recommendedBasket: Basket | null;
-  balancedMaxPriceIls: number | null;
   storeComparisons: Array<{ storeKey: string; retailer: string; storeId: string; cheapest: Basket; preferencesFirst: Basket }>;
   excludedStores: Array<{
     storeKey: string;
@@ -111,7 +108,6 @@ export interface BasketResult {
 /** A basket split between stores: one single-store part per store used. */
 export interface SplitBasket {
   mode: BasketMode;
-  maxPremiumPct: number;
   /** Every requested item (or one alternative per choice group) is in some store part. */
   complete: boolean;
   storeCount: number;
@@ -127,10 +123,10 @@ export interface SplitBasket {
 
 export function optimizeSplitBasket(
   itemFiles: unknown[],
-  options?: { mode?: BasketMode; maxPremiumPct?: number; request?: unknown }
+  options?: { mode?: BasketMode; request?: unknown }
 ): SplitBasket;
 
 export function optimizeBaskets(
   itemFiles: unknown[],
-  options?: { mode?: BasketMode; maxPremiumPct?: number; request?: unknown }
+  options?: { mode?: BasketMode; request?: unknown }
 ): BasketResult;

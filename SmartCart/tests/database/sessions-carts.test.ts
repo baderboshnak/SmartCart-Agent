@@ -3,14 +3,14 @@ import { after, before, describe, test } from 'node:test';
 import type { CatalogRecord, EngineItem } from '@engine/engine-types.mjs';
 import type { MatchDecision } from '@engine/smartcart-matcher.mjs';
 import { countRecentRuns, createAgentRun, finishAgentRun, getAgentRun } from '@/lib/db/agent-runs.repository';
-import { getCart, getOrCreateCart, mutableFields, restoreRemovedItem, saveCart, undoCart } from '@/lib/db/carts.repository';
+import { CART_HISTORY_LIMIT, getCart, getOrCreateCart, mutableFields, restoreRemovedItem, saveCart, undoCart } from '@/lib/db/carts.repository';
 import { invalidateProducts, saveCachedDecisions } from '@/lib/db/match-cache.repository';
 import { collections } from '@/lib/db/mongodb';
 import {
   acquireRunLock, appendMessages, authenticateSession, createSession, MAX_STORED_MESSAGES, releaseRunLock, updateSessionState
 } from '@/lib/db/sessions.repository';
 import { ConflictError, RateLimitError, UnauthorizedError } from '@/lib/shared/errors';
-import type { ChatMessage } from '@/lib/shared/types';
+import type { Cart, ChatMessage } from '@/lib/shared/types';
 import { applyCartOperations } from '@/lib/shopping/cart-ops';
 import { engineItemCore } from '@/lib/shopping/engine-items';
 import { matchCacheKey, matchItemCandidates, matchItemKey, matchProductFingerprint } from '@/lib/shopping/matching';
@@ -40,20 +40,23 @@ describe('sessions, carts and runs in MongoDB', { skip: databaseSkipReason }, ()
     // Removing a product lists it; prices-only saves add no undo step.
     cart = await saveCart(testDb.db, session._id, cart.revision, mutableFields(applyCartOperations(cart, [{ op: 'remove_items', itemIds: [bread.id] }]).cart));
     assert.deepEqual(cart.removedItems?.map(entry => entry.item.product), ['לחם']);
-    const steps = cart.history?.length;
+    const undoSteps = async () => (await collections.carts(testDb.db).findOne({ sessionId: session._id }))?.history?.length;
+    assert.equal(await undoSteps(), 3);
     cart = await saveCart(testDb.db, session._id, cart.revision, { ...mutableFields(cart) });
-    assert.equal(cart.history?.length, steps);
+    assert.equal(await undoSteps(), 3);
 
     cart = await restoreRemovedItem(testDb.db, session._id, cart.revision, bread.id);
-    assert.deepEqual(cart.items.map(item => item.product), ['חלב', 'לחם']);
+    assert.deepEqual(cart.items.map(item => item.product), ['לחם', 'חלב'], 'back in its old place');
     assert.deepEqual(cart.removedItems, []);
 
     // One chat request saves twice; undo takes both saves back.
     cart = await saveCart(testDb.db, session._id, cart.revision, mutableFields(applyCartOperations(cart, [add('ביצים')]).cart), { group: 'msg_1' });
     cart = await saveCart(testDb.db, session._id, cart.revision, mutableFields(applyCartOperations(cart, [add('גבינה')]).cart), { group: 'msg_1' });
     const versionBefore = cart.itemsVersion;
+    assert.equal(await undoSteps(), 5);
     cart = await undoCart(testDb.db, session._id, cart.revision);
-    assert.deepEqual(cart.items.map(item => item.product), ['חלב', 'לחם']);
+    assert.equal(await undoSteps(), 4);
+    assert.deepEqual(cart.items.map(item => item.product), ['לחם', 'חלב']);
     assert.equal(cart.calculation, null);
     assert.ok(cart.itemsVersion > versionBefore, 'no earlier calculation looks current');
 
@@ -61,6 +64,46 @@ describe('sessions, carts and runs in MongoDB', { skip: databaseSkipReason }, ()
     cart = await undoCart(testDb.db, session._id, cart.revision);
     assert.deepEqual(cart.items.map(item => item.product), ['חלב']);
     assert.deepEqual(cart.removedItems?.map(entry => entry.item.product), []);
+  });
+
+  test('a save returns what MongoDB holds although it sends only the changes, and undo steps stay bounded', async () => {
+    const { session } = await createSession(testDb.db);
+    const stored = async () => (await collections.carts(testDb.db).findOne({ sessionId: session._id }))!;
+    const content = ({ history: _history, ...cart }: Cart) => cart;
+    let cart = await getOrCreateCart(testDb.db, session._id);
+    const calculation = { itemsVersion: 1, mode: 'cheapest', calculatedAt: new Date(), result: { storeComparisons: [] } } as unknown as Cart['calculation'];
+    cart = await saveCart(testDb.db, session._id, cart.revision, {
+      ...mutableFields(cart), items: [{ ...referenceItems()[0]!, catalogProductCode: undefined }], itemsVersion: 1, calculation
+    }, { loaded: cart });
+    assert.deepEqual(content(cart), content(await stored()));
+
+    // A price-only save after an optional field was stored as null is still not an undo step.
+    const newer = { ...cart.calculation!, calculatedAt: new Date(cart.calculation!.calculatedAt.getTime() + 1) };
+    cart = await saveCart(testDb.db, session._id, cart.revision, { ...mutableFields(cart), calculation: newer }, { loaded: cart });
+    assert.deepEqual(content(cart), content(await stored()));
+    assert.equal((await stored()).history?.length, 1);
+
+    // Other choices leave the stored prices and products alone, with or without the loaded cart.
+    for (let amountIls = 1; amountIls <= CART_HISTORY_LIMIT + 1; amountIls++) {
+      const fields = { ...mutableFields(cart), budget: { amountIls, exclusive: false } };
+      cart = await saveCart(testDb.db, session._id, cart.revision, fields, amountIls % 2 ? { loaded: cart } : {});
+    }
+    assert.deepEqual(content(cart), content(await stored()));
+    assert.deepEqual((await stored()).calculation, newer);
+    assert.equal((await stored()).history?.length, CART_HISTORY_LIMIT);
+
+    cart = await undoCart(testDb.db, session._id, cart.revision, cart);
+    assert.equal(cart.budget?.amountIls, CART_HISTORY_LIMIT);
+    assert.equal(cart.calculation, null);
+    assert.deepEqual(content(cart), content(await stored()));
+    assert.equal((await stored()).history?.length, CART_HISTORY_LIMIT - 1);
+
+    // A cart loaded before someone else's change cannot overwrite it.
+    const outdated = cart;
+    cart = await saveCart(testDb.db, session._id, cart.revision, { ...mutableFields(cart), budget: null }, { loaded: cart });
+    await assert.rejects(saveCart(testDb.db, session._id, outdated.revision, mutableFields(outdated), { loaded: outdated }), ConflictError);
+    await assert.rejects(undoCart(testDb.db, session._id, outdated.revision, outdated), ConflictError);
+    assert.equal((await stored()).revision, cart.revision);
   });
 
   test('25. the cart is persisted in MongoDB and survives reloads', async () => {
@@ -117,6 +160,29 @@ describe('sessions, carts and runs in MongoDB', { skip: databaseSkipReason }, ()
     const cartA = await getOrCreateCart(testDb.db, first.session._id);
     const cartB = await getOrCreateCart(testDb.db, second.session._id);
     assert.notEqual(cartA._id, cartB._id);
+  });
+
+  test('a cart saved in the removed balanced mode opens, saves and undoes in cheapest mode', async () => {
+    const { session } = await createSession(testDb.db);
+    const carts = collections.carts(testDb.db);
+    await getOrCreateCart(testDb.db, session._id);
+    const legacy = { mode: 'balanced', maxPremiumPct: 15 } as object;
+    await carts.updateOne({ sessionId: session._id }, { $set: { ...legacy, calculation: { mode: 'balanced', itemsVersion: 0 } as never } });
+
+    let cart = (await getCart(testDb.db, session._id))!;
+    assert.equal(cart.mode, 'cheapest');
+    assert.equal(cart.calculation, null, 'balanced prices are recalculated');
+    assert.equal((await getOrCreateCart(testDb.db, session._id)).mode, 'cheapest');
+
+    cart = await saveCart(testDb.db, session._id, cart.revision, mutableFields(cart));
+    assert.equal(cart.mode, 'cheapest');
+    assert.equal(cart.history?.length ?? 0, 0, 'the migration is not an undo step');
+
+    const { items, itemsVersion, budget, recipePlans, selectedStoreKey } = cart;
+    await carts.updateOne({ sessionId: session._id }, {
+      $set: { history: [{ items, itemsVersion, budget, recipePlans, selectedStoreKey, at: new Date(), ...legacy } as never] }
+    });
+    assert.equal((await undoCart(testDb.db, session._id, cart.revision)).mode, 'cheapest');
   });
 
   test('29. concurrent edits with the same revision: exactly one wins', async () => {

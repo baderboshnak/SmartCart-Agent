@@ -4,6 +4,7 @@ import { basketTransferLines } from '@/lib/checkout/service';
 import { getOrCreateCart, mutableFields, saveCart } from '@/lib/db/carts.repository';
 import { createSession } from '@/lib/db/sessions.repository';
 import { ValidationError } from '@/lib/shared/errors';
+import type { ShoppingMode } from '@/lib/shared/types';
 import { applyUiCartEdit } from '@/lib/shopping/cart-service';
 import { toCartView } from '@/lib/shopping/cart-view';
 import { itemSubstitutes } from '@/lib/shopping/substitutions';
@@ -20,10 +21,10 @@ describe('substitutes and baskets split between stores', { skip: databaseSkipRea
   before(async () => { testDb = await createTestDatabase({ seed: true }); });
   after(async () => { await testDb?.cleanup(); });
 
-  async function cartWith(items: ReturnType<typeof referenceItems>) {
+  async function cartWith(items: ReturnType<typeof referenceItems>, mode: ShoppingMode = 'cheapest') {
     const { session } = await createSession(testDb.db);
     const empty = await getOrCreateCart(testDb.db, session._id);
-    await saveCart(testDb.db, session._id, empty.revision, { ...mutableFields(empty), items, itemsVersion: 1 });
+    await saveCart(testDb.db, session._id, empty.revision, { ...mutableFields(empty), items, mode, itemsVersion: 1 });
     const priced = await applyUiCartEdit(testDb.db, session._id, { expectedRevision: 1, operation: { op: 'recalculate' } }, deps());
     assert.equal(priced.recalculationError, null);
     return { sessionId: session._id, cart: priced.cart };
@@ -60,9 +61,6 @@ describe('substitutes and baskets split between stores', { skip: databaseSkipRea
     assert.equal(ramiLevy.retailer, 'rami_levy');
     assert.deepEqual(shufersal.lines.map(line => [line.productCode, line.packageCount]), [['4820005192946', 2]]);
     assert.deepEqual(ramiLevy.lines.map(line => [line.productCode, line.packageCount]), [['2608509', 3]]);
-    const ramiImport = shown.basket?.parts.find(part => part.storeKey === STORES.ramiLevy)?.ramiLevyBasketUrl;
-    assert.ok(ramiImport);
-    assert.equal(new URL(ramiImport).searchParams.get('items'), '2608509,3');
     assert.throws(() => basketTransferLines(split.cart, 'rami_levy:1:1:999'), ValidationError);
     assert.throws(() => basketTransferLines(split.cart), ValidationError);
 
@@ -73,7 +71,8 @@ describe('substitutes and baskets split between stores', { skip: databaseSkipRea
 
   test('any line can take a substitute, found from suggestions or the customer\'s own words, and be reset', async () => {
     const [milk] = referenceItems();
-    const { sessionId, cart } = await cartWith([milk!]);
+    // The preferred Tnuva milk is bought at Rami Levy; the cheapest milk is at Shufersal.
+    const { sessionId, cart } = await cartWith([milk!], 'preferences-first');
 
     const suggestions = await itemSubstitutes(testDb.db, cart, { itemId: 'itm_milk', storeKey: STORES.ramiLevy });
     assert.equal(suggestions.storeKey, STORES.ramiLevy);

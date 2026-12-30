@@ -38,13 +38,21 @@ function matches(row: Row, filter: Filter): boolean {
   });
 }
 
+const updateOperators = ['$set', '$setOnInsert', '$inc', '$push', '$pop'];
+
 function apply(row: Row, update: Update) {
+  const unsupported = Object.keys(update).find(operator => !updateOperators.includes(operator));
+  if (unsupported) throw new Error(`Unsupported fixture update operator ${unsupported}`);
   Object.assign(row, structuredClone(update.$set ?? {}));
   for (const [key, increment] of Object.entries(update.$inc ?? {})) row[key] = Number(row[key]) + Number(increment);
   for (const [key, push] of Object.entries(update.$push ?? {})) {
     const { $each, $slice } = push as { $each: unknown[]; $slice?: number };
     const values = [...(row[key] as unknown[] ?? []), ...structuredClone($each)];
     row[key] = $slice === undefined ? values : $slice < 0 ? values.slice($slice) : values.slice(0, $slice);
+  }
+  for (const [key, end] of Object.entries(update.$pop ?? {})) {
+    const values = row[key] as unknown[] ?? [];
+    row[key] = Number(end) < 0 ? values.slice(1) : values.slice(0, -1);
   }
 }
 

@@ -3,10 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import {
-  ClarificationArgsSchema, EmptyArgsSchema, ExplainArgsSchema, ItemIdsArgsSchema,
-  SearchProductsArgsSchema, UpdateCartArgsSchema
-} from '@/lib/agent/schemas';
+import { withShopUnits } from '@/lib/agent/schemas';
+import { createShoppingTools } from '@/lib/agent/tools';
 import type { EvaluationCase, EvaluationSection } from './types';
 
 const DEFAULT_TRACE = new URL('../../logs/smartcart.log', import.meta.url);
@@ -24,11 +22,8 @@ const RecordedTurn = z.strictObject({
   tokens: z.strictObject({ in: z.number().int().nonnegative(), out: z.number().int().nonnegative(), thinking: z.number().int().nonnegative() })
 });
 
-const schemas: ReadonlyMap<string, z.ZodType> = new Map([
-  ['getCurrentCart', EmptyArgsSchema], ['updateCart', UpdateCartArgsSchema], ['searchProducts', SearchProductsArgsSchema],
-  ['matchProducts', ItemIdsArgsSchema], ['calculatePurchaseOptions', ItemIdsArgsSchema], ['optimizeBasket', EmptyArgsSchema],
-  ['compareStores', EmptyArgsSchema], ['explainRecommendation', ExplainArgsSchema], ['requestClarification', ClarificationArgsSchema]
-] as [string, z.ZodType][]);
+/** The argument schemas of the agent's own tools, so a new tool is replayed without a change here. */
+const schemas: ReadonlyMap<string, z.ZodType> = new Map(createShoppingTools({} as never).map(tool => [tool.name, tool.argsSchema]));
 
 type Recording = { line: number; turn: number; payload: string };
 
@@ -100,7 +95,7 @@ export async function runReplay(sources: readonly (string | URL)[] = [DEFAULT_TR
       for (const [index, call] of projection.toolCalls.entries()) {
         replayedCalls++;
         const schema = schemas.get(call.tool);
-        const validation = schema?.safeParse(call.arguments);
+        const validation = schema?.safeParse(withShopUnits(call.arguments));
         cases.push({
           id: `${id}-${index + 1}`, title: schema ? `Recorded ${call.tool} arguments` : 'Recorded unknown tool call',
           category: 'tool-schema', component: 'agent/schemas', status: validation?.success ? 'pass' : 'fail',

@@ -1,4 +1,4 @@
-import { ArrowUpRight, BadgeCheck, Cake, CheckCircle2, Keyboard, Languages, MessageSquareText, Mic, Pizza, ScanSearch, ShoppingBasket, Sparkles } from 'lucide-react';
+import { ArrowUpRight, Cake, Keyboard, Languages, Mic, Pizza, ShoppingBasket, Sparkles } from 'lucide-react';
 import { useMessages } from '@/lib/i18n/locale';
 import { cn } from '@/lib/utils';
 
@@ -8,10 +8,6 @@ const SUGGESTION_STYLES = [
   { icon: Cake, tile: 'bg-tint-rose/12 text-tint-rose' },
   { icon: Languages, tile: 'bg-tint-sky/12 text-tint-sky' }
 ];
-const STEP_ICONS = [MessageSquareText, ScanSearch, BadgeCheck];
-// The three signal colors of the book's home screen: talk (blue), compare (green), approve (violet).
-const STEP_EDGES = ['var(--primary)', 'var(--success)', 'var(--violet)'];
-const STEP_TEXT = ['text-primary', 'text-success', 'text-violet'];
 // A playful row of groceries at the top of the hero. Purely decorative.
 const TILES = [
   { emoji: '🥛', tilt: '-rotate-6', delay: '0s' },
@@ -88,31 +84,6 @@ export function Welcome({ onPick, onVoice, disabled }: { onPick: (text: string) 
           })}
         </div>
       </section>
-
-      <section aria-labelledby="how-title" className="space-y-4 animate-in fade-in slide-in-from-bottom-2 delay-200 duration-500 fill-mode-both">
-        <h2 id="how-title" className={sectionTitle}>{t.howTitle}</h2>
-        <ol className="grid gap-4 sm:grid-cols-3">
-          {t.howSteps.map((step, index) => {
-            const Icon = STEP_ICONS[index] ?? BadgeCheck;
-            return (
-              <li key={step.title} className="edge-card rounded-3xl bg-card/75 p-5 shadow-soft backdrop-blur transition-all duration-200" style={{ ['--edge' as string]: STEP_EDGES[index] }}>
-                <div className="flex items-center justify-between">
-                  <span className={cn('flex size-9 items-center justify-center rounded-full border border-current/40 bg-current/10 font-display text-sm font-bold', STEP_TEXT[index])}>{index + 1}</span>
-                  <Icon className={cn('size-5', STEP_TEXT[index])} />
-                </div>
-                <p className="mt-4 text-[1.05rem] font-semibold">{step.title}</p>
-                <p className="mt-1.5 text-[0.95rem] leading-relaxed text-muted-foreground">{step.body}</p>
-              </li>
-            );
-          })}
-        </ol>
-      </section>
-
-      <ul className="flex flex-wrap justify-center gap-x-6 gap-y-2 text-[0.95rem] text-muted-foreground">
-        {t.trust.map(text => (
-          <li key={text} className="flex items-center gap-2"><CheckCircle2 className="size-[1.1rem] text-success" />{text}</li>
-        ))}
-      </ul>
     </div>
   );
 }

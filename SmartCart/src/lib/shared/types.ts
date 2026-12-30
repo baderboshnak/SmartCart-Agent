@@ -1,5 +1,6 @@
 import type { ConstraintEvidence, EngineQuantity } from '@engine/engine-types.mjs';
 import type { BasketMode, BasketResult, SplitBasket } from '@engine/smartcart-basket-optimizer.mjs';
+import type { Language } from '@/lib/i18n/language';
 import type { MoveInState } from '@/lib/shared/move-in';
 import type { ReceiptReview } from '@/lib/shared/receipt';
 
@@ -8,8 +9,9 @@ export type { CatalogRecord, ConstraintEvidence, EngineItem, RequirementCheck } 
 export type ShoppingMode = BasketMode;
 export const BASKET_CHOICE_MODES = ['cheapest', 'preferences-first'] as const satisfies readonly ShoppingMode[];
 export type BasketChoiceMode = (typeof BASKET_CHOICE_MODES)[number];
-export const SHOPPING_MODES = ['balanced', ...BASKET_CHOICE_MODES] as const satisfies readonly ShoppingMode[];
-export const DEFAULT_MAX_PREMIUM_PCT = 15;
+export const DEFAULT_SHOPPING_MODE: ShoppingMode = 'cheapest';
+/** Stored carts can still hold the removed "balanced" mode; they use the default instead. */
+export const supportedMode = (mode: string): ShoppingMode => BASKET_CHOICE_MODES.find(known => known === mode) ?? DEFAULT_SHOPPING_MODE;
 /** selectedStoreKey value for the basket split between stores. */
 export const SPLIT_STORE_KEY = 'split';
 
@@ -96,6 +98,8 @@ export interface ItemDiagnostics {
   cachedDecisions: number;
   modelCalls: number;
   uncertainExamples: string[];
+  /** Catalog names nearest to the request, when no product was accepted in any store. */
+  closestProducts?: string[];
 }
 
 export interface CartCalculation {
@@ -105,12 +109,13 @@ export interface CartCalculation {
   itemsVersion: number;
   requestFingerprint: string;
   mode: ShoppingMode;
-  maxPremiumPct: number;
   /** Cart item ids in the engine's item order (itemIndex -> item id). */
   itemIds: string[];
   result: BasketResult;
   /** The list bought across several stores (two or more store parts); null when no such split exists. */
   split?: SplitBasket | null;
+  /** The split in the other mode, or 'same' when it buys the same products. Lets the mode change without comparing the stores again. */
+  otherSplit?: SplitBasket | 'same' | null;
   /** Verified estimates for changing the mode while keeping a split order. */
   splitChoices?: Record<BasketChoiceMode, { totalPriceIls: number; storeKeys: string[] } | null>;
   verification: VerificationReport;
@@ -126,7 +131,6 @@ export interface Cart {
   revision: number;
   itemsVersion: number;
   mode: ShoppingMode;
-  maxPremiumPct: number;
   budget: Budget | null;
   items: CartItem[];
   recipePlans: RecipePlan[];
@@ -145,7 +149,6 @@ export interface CartSnapshot {
   items: CartItem[];
   itemsVersion: number;
   mode: ShoppingMode;
-  maxPremiumPct: number;
   budget: Budget | null;
   recipePlans: RecipePlan[];
   selectedStoreKey: string | null;
@@ -157,6 +160,23 @@ export interface CartSnapshot {
 export interface RemovedCartItem {
   item: CartItem;
   removedAt: Date;
+  /** Where it was in the cart, so putting it back keeps the order. */
+  position?: number;
+}
+
+/** Several questions answered together. The reply names one answer per line. */
+export interface QuestionForm {
+  language: Language;
+  /** Shown above the fields; the message content holds the full question as text. */
+  intro: string;
+  /** 'repeat' starts with the last choice, already selected. 'choice' waits for the customer to pick. */
+  groups: Array<{ id: 'repeat' | 'choice' | 'cart'; title?: string; options: string[] }>;
+  checklist?: {
+    title: string; hint: string; items: string[]; have: string; buy: string; numberSelections?: true;
+    /** The items that matter for each option of the 'repeat' or 'choice' group, in the same order. */
+    perOption?: string[][];
+  };
+  submit: string;
 }
 
 export interface ChatMessage {
@@ -166,6 +186,7 @@ export interface ChatMessage {
   content: string;
   kind: 'text' | 'clarification' | 'error';
   options?: string[];
+  form?: QuestionForm;
   attachment?: ChatAttachment;
   /** Set when the customer spoke the message. */
   via?: 'voice';
@@ -180,6 +201,8 @@ export interface ProductPhotoCandidate {
 
 export type ChatAttachment =
   | { type: 'toppingPoll'; token: string }
+  /** The button that moves the current basket to the store's site. */
+  | { type: 'basketTransfer' }
   | { type: 'productPhotos'; candidates: ProductPhotoCandidate[] };
 
 export interface ProductIdentification {
@@ -193,6 +216,14 @@ export interface ShoppingChoice {
   description: string;
   /** A particular offer from the catalog, when the customer is choosing an exact product. */
   productId?: string;
+  /** What the preparation needs, so the products at home are asked about together with the choice. */
+  ingredients?: Array<{ name: string; searchTerms: string[] }>;
+}
+
+/** A remembered product to check before buying it again. */
+export interface PantryCheck {
+  topic: string;
+  product: string;
 }
 
 export interface ShoppingChoiceMenu {
@@ -201,7 +232,15 @@ export interface ShoppingChoiceMenu {
   requestText: string;
   sourceMessageId: string;
   options: Array<ShoppingChoice & { button: string }>;
+  /** Set when the first option repeats the last choice: the button that asks for other options. */
   differentButton?: string;
+}
+
+/** The ordered offers shown together for one cart revision. */
+export interface QuantityPromotionQuestion {
+  revision: number;
+  offerKeys: string[];
+  messageId?: string;
 }
 
 export interface PendingClarification {
@@ -210,8 +249,12 @@ export interface PendingClarification {
   shopping?: ShoppingChoiceMenu;
   continuation?: ShoppingContinuation;
   confirmation?: 'cart' | 'pantry';
+  /** Used by pending single-product questions saved before pantryItems. */
   pantryTopic?: string;
+  pantryItems?: PantryCheck[];
+  form?: QuestionForm;
   savings?: { revision: number; offerKey: string };
+  quantityPromotion?: QuantityPromotionQuestion;
   productIdentification?: ProductIdentification;
   receiptReview?: ReceiptReview;
 }
@@ -219,8 +262,12 @@ export interface PendingClarification {
 export interface ShoppingContinuation {
   sourceMessageId: string;
   destination?: 'append' | 'replace';
+  /** Held until a confirmed replacement has a validated list to save. */
+  replacementBudget?: Budget | null;
   itemsVersion?: number;
   pantryAnswers?: Record<string, boolean>;
+  /** The customer already went through the products at home. Anything not mentioned is bought. */
+  pantryAsked?: boolean;
   selected?: { menu: ShoppingChoiceMenu; selection: ShoppingChoiceMenu['options'][number] };
 }
 
@@ -232,6 +279,8 @@ export interface ShoppingSession {
   messages: ChatMessage[];
   intent: string | null;
   pendingClarification: PendingClarification | null;
+  /** Quantity offers already shown in this conversation, so they are not brought up again unasked. */
+  offeredPromotions?: string[];
   activeRun: { runId: string; expiresAt: Date } | null;
   createdAt: Date;
   updatedAt: Date;

@@ -3,7 +3,7 @@
  *
  * Usage:
  *   node smartcart-basket-optimizer.mjs shopping-options.json
- *   node smartcart-basket-optimizer.mjs --mode balanced --max-premium-pct 15 shopping-options-0.json shopping-options-1.json
+ *   node smartcart-basket-optimizer.mjs --mode cheapest shopping-options-0.json shopping-options-1.json
  *   node smartcart-basket-optimizer.mjs --mode preferences-first --output basket-results.json shopping-options-0.json shopping-options-1.json
  *
  * Input: one Step-4 shopping-options.json file PER requested shopping item.
@@ -11,7 +11,8 @@
  * - Only fixed-size packages are eligible for automatic recommendations.
  * - Weighted offers are reported as unverified estimates only.
  * - Preferences are SOFT, mandatory matching is handled by Step 3.
- * - Mixed fixed-package SKUs are supported within ONE requested item and store.
+ * - Each requested item is filled with ONE product. Different SKUs are combined within an item
+ *   and store only when no single product fits the requested quantity range.
  * - Prices are catalog snapshots, not live availability or checkout offers.
  */
 import { readFile, writeFile } from 'node:fs/promises';
@@ -21,7 +22,8 @@ import { countsPackages, normalizeAmount, normalizeRequestedQuantity } from './s
 import { isLooseProduce } from './smartcart-produce-weights.mjs';
 import { assertItemContext, createItemContext, exactStoreKey, hasConfirmedRequirements } from './smartcart-pipeline-context.mjs';
 
-const DEFAULT_PREMIUM_PERCENT = 15;
+const MODES = ['cheapest', 'preferences-first'];
+const DEFAULT_MODE = 'cheapest';
 const MAX_STATES_PER_ITEM_STORE = 30000;
 const MAX_PREFERENCES_PER_ITEM = 15;
 const round = (n, digits = 3) => Number(n.toFixed(digits));
@@ -192,7 +194,10 @@ function optionFromPurchases(products, counts, totalTicks, costCents, mask, requ
   };
 }
 
-/** Find the cheapest mixed-SKU fixed-package plan for each possible satisfied-preference count. */
+/**
+ * Find the cheapest fixed-package plan for each possible satisfied-preference count: one product
+ * where any single product fits the requested quantity, otherwise a mix of products.
+ */
 function optimizeItemStore(file, store) {
   const item = file.item;
   const preferences = Array.isArray(item.preferences) ? [...new Set(item.preferences.filter(x => typeof x==='string' && x.trim()))] : [];
@@ -232,6 +237,25 @@ function optimizeItemStore(file, store) {
     return {variants:[...bestByScore.values()].sort((a,b)=>a.costCents-b.costCents),reason:null};
   }
 
+  // One product per item, even when mixing two products would be cheaper: customers read a second
+  // product in the store cart as a mistake.
+  let overflowed = false;
+  for (const [i,p] of products.entries()) {
+    const count = Math.ceil(target.ticks / p.ticks);
+    const totalTicks = count * p.ticks, costCents = count * p.costCents;
+    if (target.maxTicks !== null && totalTicks > target.maxTicks) continue;
+    if (!Number.isSafeInteger(totalTicks) || !Number.isSafeInteger(costCents)) {
+      overflowed = true;
+      continue;
+    }
+    const counts = products.map((_,j) => i===j?count:0);
+    offer(optionFromPurchases(products,counts,totalTicks,costCents,p.mask,target,preferences));
+  }
+  if (bestByScore.size) {
+    return {variants:[...bestByScore.values()].sort((a,b)=>a.costCents-b.costCents),reason:null};
+  }
+
+  // No single product fits the range, so combine products.
   // Unbounded shortest path on (quantity capped to target, satisfied-preferences mask).
   // Cap to target because purchasing more than requested never improves an option.
   const initialMask = (1 << preferences.length) - 1;
@@ -239,7 +263,6 @@ function optimizeItemStore(file, store) {
     costCents:0,packages:0,counts:new Array(products.length).fill(0) };
   const heap = new MinHeap(); heap.push(first);
   const best = new Map([[first.key, first]]);
-  let overflowed = false;
   while (heap.length) {
     const current = heap.pop();
     if (best.get(current.key) !== current) continue;
@@ -429,19 +452,15 @@ function orderedItemFiles(files, request) {
 
 /**
  * Accept Step-4 outputs as an ordered array (one file per requested item).
- * Default balanced: among complete baskets costing at most 15% above the
- * absolute cheapest complete fixed-package basket, maximize fulfilled preferences,
- * then minimize total price. Customer can choose cheapest/preferences-first modes.
+ * Default cheapest: the lowest complete fixed-package basket; fulfilled preferences only
+ * break price ties. preferences-first maximizes fulfilled preferences, then minimizes price.
  */
-export function optimizeBaskets(itemFiles, {mode='balanced',maxPremiumPct=DEFAULT_PREMIUM_PERCENT,request}={}) {
+export function optimizeBaskets(itemFiles, {mode=DEFAULT_MODE,request}={}) {
   if (!Array.isArray(itemFiles) || !itemFiles.length ||
       itemFiles.some(f => !f || !f.item || !Array.isArray(f.stores))) {
     throw new Error('Provide at least one valid Step-4 shopping-options.json file, one per item.');
   }
-  if (!['balanced','cheapest','preferences-first'].includes(mode)) throw new Error('Mode must be balanced, cheapest or preferences-first.');
-  if (!Number.isFinite(maxPremiumPct) || maxPremiumPct < 0 || maxPremiumPct > 100) {
-    throw new Error('maxPremiumPct must be a number between 0 and 100.');
-  }
+  if (!MODES.includes(mode)) throw new Error('Mode must be cheapest or preferences-first.');
   itemFiles = orderedItemFiles(itemFiles, request);
   const groups = groupItems(itemFiles);
   const { budgetIls, budgetExclusive } = itemFiles[0].context ?? {};
@@ -483,13 +502,8 @@ export function optimizeBaskets(itemFiles, {mode='balanced',maxPremiumPct=DEFAUL
       preferencesFirst:summaryBasket([...variants].sort(byPreferences)[0])});
   }
   const cheapest = [...completeVariants].sort(byCheapest)[0]??null;
-  const maxCostCents = cheapest
-    ? Math.min(budgetCents ?? Number.MAX_SAFE_INTEGER,
-      Math.floor(cheapest.costCents * (1 + maxPremiumPct / 100) + 1e-7)) : null;
-  const withinBudget = completeVariants.filter(x => x.costCents <= maxCostCents);
-  const balanced = [...withinBudget].sort(byPreferences)[0]??null;
   const preferencesFirst = [...completeVariants].sort(byPreferences)[0]??null;
-  const chosen = {balanced,cheapest,'preferences-first':preferencesFirst}[mode];
+  const chosen = mode === 'cheapest' ? cheapest : preferencesFirst;
   // Loose produce is priced as an estimated weighed line; other weighed goods stay out of baskets.
   const weightedEstimatesExcluded = itemFiles.flatMap((f,i) => isLooseProduce(f.item) ? [] : f.stores.flatMap(s => s.options
     .filter(o => o.type === 'WEIGHTED')
@@ -497,7 +511,7 @@ export function optimizeBaskets(itemFiles, {mode='balanced',maxPremiumPct=DEFAUL
       productName:o.productName,estimatedPriceIls:o.totalPriceIls,
       status:'ESTIMATE_REQUIRES_QUANTITY_CONFIRMATION'}))));
   return {
-    settings:{mode,maxPremiumPct,balancedUsesGlobalBasketPremium:true,
+    settings:{mode,
       pricingField:'pricing.listedPriceIls',weightedAutomaticallyPurchasable:false,looseProducePricing:'estimated weight',
       ...(budgetIls === undefined ? {} : { budgetIls, budgetExclusive: budgetExclusive === true }),
       note:'All complete baskets are restricted to one exact store. Prices are catalog snapshots, not live availability, promotions, delivery fees or checkout.'},
@@ -508,10 +522,8 @@ export function optimizeBaskets(itemFiles, {mode='balanced',maxPremiumPct=DEFAUL
     storesCompared:storeKeys.length,completeStores:storeSummaries.length,
     noCompleteBasket:!cheapest,
     cheapestCompleteBasket:summaryBasket(cheapest),
-    balancedBasket:summaryBasket(balanced),
     preferencesFirstBasket:summaryBasket(preferencesFirst),
     recommendedBasket:summaryBasket(chosen),
-    balancedMaxPriceIls:maxCostCents===null?null:money(maxCostCents),
     storeComparisons:storeSummaries,
     excludedStores,
     weightedEstimatesExcluded,
@@ -535,18 +547,13 @@ function bySplitPreferences(a, b) {
  * every requested item (or one alternative of a choice group) is bought in the store that serves it
  * best for the mode. Each store's part has the same shape as a single-store basket. The same
  * fixed-package, confirmed-requirement rules apply; nothing uncertain or weighted is used.
- * Balanced mode applies the premium per item: the most preferences within maxPremiumPct of that
- * item's cheapest offer.
  */
-export function optimizeSplitBasket(itemFiles, {mode='balanced',maxPremiumPct=DEFAULT_PREMIUM_PERCENT,request}={}) {
+export function optimizeSplitBasket(itemFiles, {mode=DEFAULT_MODE,request}={}) {
   if (!Array.isArray(itemFiles) || !itemFiles.length ||
       itemFiles.some(f => !f || !f.item || !Array.isArray(f.stores))) {
     throw new Error('Provide at least one valid Step-4 shopping-options.json file, one per item.');
   }
-  if (!['balanced','cheapest','preferences-first'].includes(mode)) throw new Error('Mode must be balanced, cheapest or preferences-first.');
-  if (!Number.isFinite(maxPremiumPct) || maxPremiumPct < 0 || maxPremiumPct > 100) {
-    throw new Error('maxPremiumPct must be a number between 0 and 100.');
-  }
+  if (!MODES.includes(mode)) throw new Error('Mode must be cheapest or preferences-first.');
   itemFiles = orderedItemFiles(itemFiles, request);
   const groups = groupItems(itemFiles);
   const { budgetIls, budgetExclusive } = itemFiles[0].context ?? {};
@@ -576,14 +583,7 @@ export function optimizeSplitBasket(itemFiles, {mode='balanced',maxPremiumPct=DE
       }
       continue;
     }
-    const cheapest = [...offers].sort(bySplitCheapest)[0];
-    let pick = cheapest;
-    if (mode === 'preferences-first') pick = [...offers].sort(bySplitPreferences)[0];
-    else if (mode === 'balanced') {
-      const limit = Math.floor(cheapest.line.costCents * (1 + maxPremiumPct / 100) + 1e-7);
-      pick = offers.filter(offer => offer.line.costCents <= limit).sort(bySplitPreferences)[0];
-    }
-    chosen.push(pick);
+    chosen.push(offers.sort(mode === 'cheapest' ? bySplitCheapest : bySplitPreferences)[0]);
   }
 
   const stores = storeKeys.filter(storeKey => chosen.some(entry => entry.storeKey === storeKey)).map(storeKey => {
@@ -602,7 +602,7 @@ export function optimizeSplitBasket(itemFiles, {mode='balanced',maxPremiumPct=DE
   });
   const totalCents = chosen.reduce((sum, entry) => sum + entry.line.costCents, 0);
   return {
-    mode, maxPremiumPct,
+    mode,
     complete: missingItems.length === 0,
     storeCount: stores.length,
     totalPriceIls: money(totalCents),
@@ -617,15 +617,14 @@ export function optimizeSplitBasket(itemFiles, {mode='balanced',maxPremiumPct=DE
 }
 
 function usage() {
-  return `Usage:\n  node smartcart-basket-optimizer.mjs [--mode balanced|cheapest|preferences-first] [--max-premium-pct 15] [--request shopping-request.json] [--output basket-results.json] shopping-options-0.json [shopping-options-1.json ...]\n\nDefault mode: balanced; default max basket price premium: 15%.`;
+  return `Usage:\n  node smartcart-basket-optimizer.mjs [--mode cheapest|preferences-first] [--request shopping-request.json] [--output basket-results.json] shopping-options-0.json [shopping-options-1.json ...]\n\nDefault mode: ${DEFAULT_MODE}.`;
 }
 async function main() {
   const args=process.argv.slice(2), inputs=[];
-  let mode='balanced',maxPremiumPct=DEFAULT_PREMIUM_PERCENT,output='basket-results.json',requestPath;
+  let mode=DEFAULT_MODE,output='basket-results.json',requestPath;
   for (let i=0;i<args.length;i++) {
     const arg=args[i];
     if (arg==='--mode') mode=args[++i];
-    else if (arg==='--max-premium-pct') maxPremiumPct=Number(args[++i]);
     else if (arg==='--output') output=args[++i];
     else if (arg==='--request') {
       requestPath = args[++i];
@@ -642,7 +641,7 @@ async function main() {
     throw new Error('Shopping-options files lack request context. Regenerate them through search, match and quantity.');
   }
   const request = requestPath ? JSON.parse(await readFile(resolve(/*turbopackIgnore: true*/ requestPath), 'utf8')) : undefined;
-  const result=optimizeBaskets(files,{mode,maxPremiumPct,request});
+  const result=optimizeBaskets(files,{mode,request});
   await writeFile(resolve(/*turbopackIgnore: true*/ output),JSON.stringify(result,null,2)+'\n','utf8');
   console.log(`Saved ${resolve(/*turbopackIgnore: true*/ output)} | ${result.completeStores} complete store(s) of ${result.storesCompared} checked.`);
   if (result.recommendedBasket) {

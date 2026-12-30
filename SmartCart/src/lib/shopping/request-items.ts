@@ -1,5 +1,5 @@
 import { validateShoppingPlan, type ValidatedPlanItem } from '@engine/smartcart-request-plan.mjs';
-import { REQUEST_UNITS, shoppingDetailsIn } from '@engine/smartcart-request-coverage.mjs';
+import { REQUEST_UNITS, requiredQualifiersIn, shoppingDetailsIn } from '@engine/smartcart-request-coverage.mjs';
 import { isCatalogSearchTerm } from '@engine/smartcart-search.mjs';
 import { CONTAINER_UNITS, containerType, normalizeRequestedQuantity } from '@engine/smartcart-package.mjs';
 import { isKnownBrand } from '@engine/smartcart-requirement-evidence.mjs';
@@ -37,6 +37,34 @@ export function assertUserQuote(userMessage: string, quote: string | undefined, 
     throw new ValidationError(`${purpose}: userQuote "${value.slice(0, 80)}" is not in the user's latest message. Copy the words exactly, or do not make this change.`);
   }
   return value;
+}
+
+const plainMarks = (value: string) => value.replace(/['׳’‘`´]/gu, "'").replace(/["״“”„]/gu, '"');
+
+/** The customer's own characters for a quote that differs only in its marks: קוטג' for קוטג׳. */
+function asWritten(text: string, quote: string): string {
+  const index = quote ? plainMarks(text).indexOf(plainMarks(quote)) : -1;
+  return index === -1 ? quote : text.slice(index, index + quote.length);
+}
+
+/**
+ * Settle what the wording itself decides, instead of asking Gemini to send the whole list again:
+ * quote marks, a stated qualifier missing from constraintEvidence ("3%"), and a percentage left
+ * inside the product name, which is a requirement and not part of what the product is.
+ */
+function settleExtraction(item: ExtractedItemArgs, requestText: string): ExtractedItemArgs {
+  const sourceText = asWritten(requestText, item.sourceText);
+  const constraintEvidence = (item.constraintEvidence ?? []).map(entry => ({ ...entry, sourceText: asWritten(sourceText, entry.sourceText) }));
+  for (const qualifier of requiredQualifiersIn(sourceText)) {
+    if (constraintEvidence.some(entry => fold(entry.sourceText).includes(fold(qualifier)))) continue;
+    constraintEvidence.push({ type: 'REQUIREMENT', kind: isKnownBrand(qualifier) ? 'BRAND' : 'OTHER', sourceText: qualifier });
+  }
+  let product = asWritten(sourceText, item.product);
+  for (const { sourceText: qualifier } of constraintEvidence) {
+    if (!/^\d+(?:[.,]\d+)?\s*[%٪]$/u.test(qualifier) || !product.endsWith(` ${qualifier}`)) continue;
+    product = product.slice(0, -qualifier.length).trim();
+  }
+  return { ...item, sourceText, product, constraintEvidence };
 }
 
 function spansOf(text: string, quote: string): Array<{ start: number; end: number }> {
@@ -147,16 +175,42 @@ export function asksWhichVersion(question: string, message: string): boolean {
 const UNSTATED_QUANTITY = /has a quantity that wasn't specified in the request/u;
 const isDefaultOne = (unit: string) => unit === 'units' || containerType(unit) !== undefined;
 
+// A whole message can include separate planning and price-comparison sentences.
+// Strip only recognized instructions outside the list. An unknown word, an item,
+// a restriction, or a budget without a matching tool quote keeps the original text.
+const FAMILY_INTRO = /^(?:אני )?(?:(?:רוצה|צריך|צריכה) )?(?:לעשות )?קניות(?: למשפחה(?: של \d+ (?:אנשים|נפשות))?)?(?: לשבוע)?[.!]$/u;
+const PRICE_INSTRUCTION = /^(?:תשווה מחירים|(?:תמצא|תבחר)(?: לי)? (?:את )?(?:האפשרות|הסל) (?:הכי )?(?:ה)?זולה?|תשמור על הכמויות|(?:תנסה )?לקנות (?:את )?הכ[ו]?ל (?:מאותה חנות|בחנות אחת)|אם התקציב לא מספיק|תגיד לי בכמה חרגתי|תציע חלופות)[.!?]?$/u;
+
+function isPriceInstruction(sentence: string): boolean {
+  return sentence.split(/,\s*|\s+ו(?=ת)/u).every(part => PRICE_INSTRUCTION.test(part));
+}
+
+function shoppingClause(text: string, coveredQuotes: string[]): string {
+  const sentences = text.split(/(?<=[.!?])\s+/u);
+  if (sentences.length === 1) return text;
+  let intro = sentences[0]!;
+  for (const quote of coveredQuotes) {
+    if (/^(?:בתקציב של|עד) \d+(?:[.,]\d+)? (?:שקל|שקלים|₪)$/u.test(quote)) intro = intro.replace(' ' + quote, '');
+  }
+  if (FAMILY_INTRO.test(intro)) sentences.shift();
+  while (sentences.length > 1 && isPriceInstruction(sentences.at(-1)!)) sentences.pop();
+  const clause = sentences.join(' ');
+  return text.includes(clause) ? clause : text;
+}
+
 export function validateDirectItems(
   args: { requestText: string; items: ExtractedItemArgs[] },
   userMessage: string,
   coveredQuotes: string[] = []
 ): ValidatedPlanItem[] {
-  const requestText = args.requestText.trim();
-  if (!requestText || !userMessage.includes(requestText)) {
+  const quote = asWritten(userMessage, args.requestText.trim());
+  if (!quote || !userMessage.includes(quote)) {
     throw new ValidationError('requestText must be copied verbatim from the user\'s latest message.');
   }
-  args.items.forEach((item, index) => {
+  const requestText = shoppingClause(quote, coveredQuotes);
+  const items = args.items.map(item => settleExtraction(item, requestText));
+  const quantities = items.map(item => item.quantity);
+  items.forEach((item, index) => {
     if (isVagueProductRequest(item.product) || isVagueProductRequest(item.sourceText)) {
       throw new ValidationError(
         `Item ${index + 1} ("${item.sourceText}") is not a specific product, so it cannot be searched or priced. ` +
@@ -167,26 +221,46 @@ export function validateDirectItems(
     }
   });
   const validate = (oneIsDefault: boolean) => validateShoppingPlan({
-    items: args.items.map(item => ({
+    items: items.map((item, index) => ({
       sourceText: item.sourceText,
       product: item.product,
       coreSearchTerm: item.coreSearchTerm,
       searchTerms: item.searchTerms ?? [],
       constraintEvidence: item.constraintEvidence ?? [],
       // Gemini sometimes represents the default one package as 1 unspecified, or as 1 unit or pack.
-      quantity: item.quantity.amount === 1 && item.quantity.maxAmount === undefined &&
-        (item.quantity.unit === 'unspecified' || (oneIsDefault && isDefaultOne(item.quantity.unit)))
-        ? { amount: 0, unit: 'unspecified' } : item.quantity
+      quantity: quantities[index]!.amount === 1 && quantities[index]!.maxAmount === undefined &&
+        (quantities[index]!.unit === 'unspecified' || (oneIsDefault && isDefaultOne(quantities[index]!.unit)))
+        ? { amount: 0, unit: 'unspecified' } : quantities[index]!
     }))
   }, requestText);
+  /**
+   * "2 jars of honey" sent as 2 units: the amount is right and the wording itself names the kind
+   * of package, so it is settled here instead of asking Gemini to send the whole list again.
+   */
+  const settleUnit = (error: unknown): boolean => {
+    const stated = (error as { statedQuantity?: { index: number; amount: number; unit: string; certain: boolean } }).statedQuantity;
+    const sent = stated && quantities[stated.index];
+    if (!stated || !sent || sent.maxAmount !== undefined || (sent.amount === stated.amount && sent.unit === stated.unit)) return false;
+    if (!stated.certain && (sent.amount !== stated.amount || !isDefaultOne(sent.unit) || !isDefaultOne(stated.unit))) return false;
+    quantities[stated.index] = { amount: stated.amount, unit: stated.unit as typeof sent.unit };
+    return true;
+  };
+  const settled = (oneIsDefault: boolean): ReturnType<typeof validate> => {
+    try {
+      return validate(oneIsDefault);
+    } catch (error) {
+      if (settleUnit(error)) return settled(oneIsDefault);
+      throw error;
+    }
+  };
   let plan;
   try {
-    plan = validate(false);
+    plan = settled(false);
   } catch (error) {
     // "I want chocolate" with quantity 1 package: one package is what an unstated amount buys anyway.
     if (!UNSTATED_QUANTITY.test(errorMessage(error))) throw new ValidationError(`The extracted items do not match the request wording: ${errorMessage(error)}`);
     try {
-      plan = validate(true);
+      plan = settled(true);
     } catch (retry) {
       throw new ValidationError(`The extracted items do not match the request wording: ${errorMessage(retry)}`);
     }
@@ -269,12 +343,14 @@ export function assertShoppingPlanHeadcount(message: string, quote: string, serv
  * Recipe amounts are estimates, so near misses are corrected instead of refused: an "unspecified"
  * unit or a zero amount means one package, and part of a counted item (0.5 onion) is one whole item.
  * A container in Gemini's own plan ("1 bag of flour") is a count of sale packages: the customer
- * did not ask for that container, and most catalog records never say "bag", so it would match nothing.
+ * did not ask for that container, so any package of the ingredient will do. Bottles and cans are
+ * counted one by one, because "6 bottles of water" are often sold as one six-pack.
  * Negative or missing amounts are still refused.
  */
 function recipeQuantity(quantity: { amount: number; unit: string }): { amount: number; unit: string } {
   if (!(quantity.amount >= 0)) return quantity;
   if (quantity.unit === 'unspecified' || quantity.amount === 0) return { amount: 0, unit: 'unspecified' };
+  if (quantity.unit === 'bottle' || quantity.unit === 'can') return { amount: Math.ceil(quantity.amount), unit: 'units' };
   if (CONTAINER_UNITS.includes(quantity.unit)) return { amount: Math.ceil(quantity.amount), unit: 'pack' };
   if (quantity.unit === 'units' && !Number.isInteger(quantity.amount)) return { amount: Math.ceil(quantity.amount), unit: 'units' };
   return quantity;

@@ -5,6 +5,7 @@ import { ramiLevyOnlineStock, shufersalOnlineStock, shufersalPurchaseLimit } fro
 import { COLLECTIONS, collections } from '@/lib/db/mongodb';
 import { findProductsByIds } from '@/lib/db/products.repository';
 import { getCheckoutConfig } from '@/lib/env';
+import { withDeadline } from '@/lib/shared/deadline';
 import { errorMessage } from '@/lib/shared/errors';
 import { parseRamiBundlePromotions, type BundlePromotion } from './bundle-promotions';
 
@@ -15,6 +16,8 @@ import { parseRamiBundlePromotions, type BundlePromotion } from './bundle-promot
 // - Rami Levy: POST /api/catalog { store, items, itemsBy: "barcode" } returns name and images.small
 //   ("/product/<barcode>/small.jpg" on img.rami-levy.co.il) for products its online store sells. The
 //   API silently answers empty when called too often, so empty batches are cached only briefly.
+//   Checked again on 2026-12-29: it leaves out products the asked store cannot deliver now, even when
+//   other stores have them. So a barcode missing from an answer with other products is out of stock.
 // Results are cached in MongoDB (supplier_products, TTL index) and in memory.
 
 export interface SupplierProduct {
@@ -47,8 +50,10 @@ const FOUND_TTL_MS = 3 * 60 * 1000;
 const MISSING_TTL_MS = 2 * 60 * 1000;
 const THROTTLED_TTL_MS = 30 * 1000;
 const REQUEST_TIMEOUT_MS = 8_000;
-const SHUFERSAL_CONCURRENCY = 4;
+const SHUFERSAL_CONCURRENCY = 6;
 const MAX_FETCHES_PER_CALL = 24;
+// Rami Levy answers for a whole list in one request.
+const MAX_RAMI_LEVY_PER_CALL = 400;
 const MEMORY_LIMIT = 2_000;
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
 const SHUFERSAL_ORIGIN = 'https://www.shufersal.co.il';
@@ -59,10 +64,10 @@ type Cached = SupplierProduct & { expiresAt: number };
 type PhotoDocument = { _id: string; url: string; verifiedAt: Date };
 const globalStore = globalThis as typeof globalThis & {
   __smartcartSupplierProducts?: Map<string, Cached>;
-  __smartcartSupplierInflight?: Map<string, Promise<Cached>>;
+  __smartcartSupplierLookups?: Map<string, Promise<Cached>>;
 };
 const memory = (globalStore.__smartcartSupplierProducts ??= new Map());
-const inflight = (globalStore.__smartcartSupplierInflight ??= new Map());
+const inflight = (globalStore.__smartcartSupplierLookups ??= new Map());
 
 const keyOf = (record: Pick<CatalogRecord, 'retailer' | 'productCode'>) =>
   `offer-v1:${record.retailer}:${record.retailer === 'shufersal' ? 'web' : getCheckoutConfig().ramiLevyDefaultStoreId}:${record.productCode}`;
@@ -189,14 +194,24 @@ export function parseRamiLevyOffer(item: { price?: { price?: unknown }; availabl
   };
 }
 
-async function fetchShufersal(record: CatalogRecord, signal?: AbortSignal): Promise<Cached> {
+/** The store's website answered, and it does not sell this product now. */
+const notSoldOnline = () => ({ priceIls: null, stock: 'outOfStock' as const, checkedAt: new Date().toISOString() });
+
+const fetchShufersal = (record: CatalogRecord, signal?: AbortSignal, backfill = false): Promise<Cached> =>
+  withDeadline(REQUEST_TIMEOUT_MS, signal, limited => readShufersalPage(record, limited, backfill));
+
+async function readShufersalPage(record: CatalogRecord, signal: AbortSignal, backfill: boolean): Promise<Cached> {
+  let answers = 0;
+  let notFound = 0;
   for (const code of shufersalCodeCandidates(record.productCode)) {
     const response = await fetch(shufersalProductUrl(encodeURIComponent(code)), {
       headers: { Accept: 'text/html', 'User-Agent': USER_AGENT },
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal,
       cache: 'no-store'
     });
     const page = new URL(response.url || shufersalProductUrl(code));
+    answers++;
+    if (response.status === 404) notFound++;
     if (!response.ok || page.origin !== SHUFERSAL_ORIGIN || !page.pathname.includes('/p/')) {
       // Never await: inside Next.js route handlers a tee'd body's cancel() can wait forever.
       void response.body?.cancel().catch(() => {});
@@ -205,14 +220,20 @@ async function fetchShufersal(record: CatalogRecord, signal?: AbortSignal): Prom
     }
     const html = await response.text();
     const { name, imageUrl } = parseShufersalProductPage(html);
+    if (backfill && !name && !imageUrl) throw new Error('Shufersal did not return a product page.');
     const limit = shufersalPurchaseLimit(html);
     const offer = { ...parseShufersalOffer(html), checkedAt: new Date().toISOString(), ...(limit !== undefined && { purchaseLimit: limit }) };
     return { name, imageUrl, url: page.href, online: true, offer, expiresAt: Date.now() + FOUND_TTL_MS };
   }
-  return { name: null, imageUrl: null, url: shufersalSearchUrl(record.name), online: false, expiresAt: Date.now() + MISSING_TTL_MS };
+  return { name: null, imageUrl: null, url: shufersalSearchUrl(record.name), online: false,
+    // Any other answer (a redirect, a block page) does not prove the product is gone.
+    ...(answers > 0 && notFound === answers ? { offer: notSoldOnline() } : {}), expiresAt: Date.now() + MISSING_TTL_MS };
 }
 
-async function fetchRamiLevy(records: CatalogRecord[], signal?: AbortSignal): Promise<Map<string, Cached>> {
+const fetchRamiLevy = (records: CatalogRecord[], signal?: AbortSignal, backfill = false): Promise<Map<string, Cached>> =>
+  withDeadline(REQUEST_TIMEOUT_MS, signal, limited => readRamiLevyCatalog(records, limited, backfill));
+
+async function readRamiLevyCatalog(records: CatalogRecord[], signal: AbortSignal, backfill: boolean): Promise<Map<string, Cached>> {
   const barcodes = [...new Set(records.map(record => record.productCode.replace(/^0+/u, '')).filter(code => /^\d{1,18}$/u.test(code)))];
   const found = new Map<string, { name: string; image: string | null; offer: NonNullable<SupplierProduct['offer']> }>();
   const store = getCheckoutConfig().ramiLevyDefaultStoreId;
@@ -221,11 +242,12 @@ async function fetchRamiLevy(records: CatalogRecord[], signal?: AbortSignal): Pr
       method: 'POST',
       headers: { 'Content-Type': 'application/json;charset=UTF-8', Accept: 'application/json', Locale: 'he', 'User-Agent': USER_AGENT },
       body: JSON.stringify({ store, items: barcodes.join(','), itemsBy: 'barcode', size: barcodes.length + 20 }),
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal,
       cache: 'no-store'
     });
     if (!response.ok) throw new Error(`Rami Levy answered HTTP ${response.status}.`);
     const data = await response.json() as { data?: Array<{ barcode: number | string; name?: string; images?: { small?: string }; price?: { price?: unknown }; available_in?: unknown; sale?: unknown }> };
+    if (backfill && !Array.isArray(data.data)) throw new Error('Rami Levy did not return a catalog listing.');
     for (const item of data.data ?? []) {
       const barcode = String(item.barcode).replace(/^0+/u, '');
       const small = item.images?.small;
@@ -257,35 +279,48 @@ async function fetchRamiLevy(records: CatalogRecord[], signal?: AbortSignal): Pr
           imageUrl: /^\d{1,18}$/u.test(barcode) ? `${RAMI_LEVY_IMAGES}/product/${barcode}/small.jpg` : null,
           url: ramiLevySearchUrl(record.name),
           online: false,
+          ...(found.size && barcodes.includes(barcode) ? { offer: notSoldOnline() } : {}),
           expiresAt: Date.now() + missingTtl
         });
   }
   return result;
 }
 
-async function fetchMissing(records: CatalogRecord[], signal?: AbortSignal): Promise<Map<string, Cached>> {
+async function fetchMissing(records: CatalogRecord[], signal?: AbortSignal, backfill = false): Promise<Map<string, Cached>> {
   const result = new Map<string, Cached>();
   const shufersal = records.filter(record => record.retailer === 'shufersal');
   const ramiLevy = records.filter(record => record.retailer !== 'shufersal');
   const jobs: Array<Promise<void>> = [];
   if (ramiLevy.length) {
-    jobs.push(fetchRamiLevy(ramiLevy, signal).then(found => { for (const [key, value] of found) result.set(key, value); }));
+    jobs.push(fetchRamiLevy(ramiLevy, signal, backfill).then(found => { for (const [key, value] of found) result.set(key, value); }));
   }
   let next = 0;
   const worker = async () => {
     while (next < shufersal.length && !signal?.aborted) {
       const record = shufersal[next++]!;
       try {
-        result.set(keyOf(record), await fetchShufersal(record, signal));
+        result.set(keyOf(record), await fetchShufersal(record, signal, backfill));
       } catch (error) {
+        if (backfill) throw error;
         if (!signal?.aborted) console.warn('[catalog] Shufersal product page failed', errorMessage(error).slice(0, 120));
       }
     }
   };
   jobs.push(...Array.from({ length: Math.min(SHUFERSAL_CONCURRENCY, shufersal.length) }, worker));
   const settled = await Promise.allSettled(jobs);
-  for (const outcome of settled) if (outcome.status === 'rejected' && !signal?.aborted) console.warn('[catalog] Supplier lookup failed', errorMessage(outcome.reason).slice(0, 120));
+  for (const outcome of settled) if (outcome.status === 'rejected') {
+    if (backfill) throw outcome.reason;
+    if (!signal?.aborted) console.warn('[catalog] Supplier lookup failed', errorMessage(outcome.reason).slice(0, 120));
+  }
   return result;
+}
+
+/** Shufersal needs a request per product; Rami Levy answers for many at once. */
+function withinFetchLimits<T>(entries: T[], record: (entry: T) => CatalogRecord): T[] {
+  let pages = 0;
+  let listed = 0;
+  return entries.filter(entry => record(entry).retailer === 'shufersal'
+    ? pages++ < MAX_FETCHES_PER_CALL : listed++ < MAX_RAMI_LEVY_PER_CALL);
 }
 
 const publicView = ({ name, imageUrl, imageFromSupplier, url, online, offer }: SupplierProduct): SupplierProduct => ({
@@ -293,13 +328,14 @@ const publicView = ({ name, imageUrl, imageFromSupplier, url, online, offer }: S
 });
 
 /** Fetch missing verified photos without updating the stock and price cache. */
-export async function backfillSupplierPhotos(db: Db, records: CatalogRecord[]): Promise<{ lookedUp: number; saved: number }> {
+export async function backfillSupplierPhotos(db: Db, records: CatalogRecord[], signal?: AbortSignal): Promise<{ lookedUp: number; saved: number }> {
   if (records.length > MAX_FETCHES_PER_CALL) throw new Error(`Photo backfill accepts at most ${MAX_FETCHES_PER_CALL} products per batch.`);
   const candidates = records.filter(record => supportsSupplierProduct(record));
   const known = await savedPhotos(db, candidates);
   const missing = candidates.filter(record => !known.has(photoKey(record)));
   if (!missing.length) return { lookedUp: 0, saved: 0 };
-  const offers = await fetchMissing(missing);
+  const offers = await fetchMissing(missing, signal, true);
+  signal?.throwIfAborted();
   return { lookedUp: missing.length, saved: await savePhotos(db, missing, offers) };
 }
 
@@ -311,11 +347,14 @@ export async function supplierPhotoUrl(db: Db, id: string): Promise<string | nul
   return photo ?? (await supplierProducts(db, [id]))[id]?.imageUrl ?? null;
 }
 
-/** Supplier details or a barcode-matched photo by catalog id. Unknown ids are left out. */
-export async function supplierProducts(db: Db, ids: string[], options?: { signal?: AbortSignal; fresh?: boolean }): Promise<Record<string, SupplierProduct>> {
+/**
+ * Supplier details or a barcode-matched photo by catalog id. Unknown ids are left out.
+ * With saveLater the answer does not wait for MongoDB: saving 100 offers takes longer than fetching them.
+ */
+export async function supplierProducts(db: Db, ids: string[], options?: { signal?: AbortSignal; fresh?: boolean; saveLater?: boolean }): Promise<Record<string, SupplierProduct>> {
   const records = [...(await findProductsByIds(db, ids)).values()].filter(record => supportsSupplierProduct(record, options?.fresh));
   if (options?.fresh) {
-    const offers = await fetchMissing(records.slice(0, MAX_FETCHES_PER_CALL), options.signal);
+    const offers = await fetchMissing(withinFetchLimits(records, record => record), options.signal);
     return Object.fromEntries(records.flatMap(record => {
       const offer = offers.get(keyOf(record));
       return offer ? [[record._id, publicView(offer)]] : [];
@@ -342,7 +381,7 @@ export async function supplierProducts(db: Db, ids: string[], options?: { signal
   }
 
   // Fetch what is still missing; requests already running for the same products are shared.
-  const toFetch = [...wanted.entries()].filter(([key]) => !inflight.has(key)).slice(0, MAX_FETCHES_PER_CALL);
+  const toFetch = withinFetchLimits([...wanted.entries()].filter(([key]) => !inflight.has(key)), ([, record]) => record);
   if (toFetch.length) {
     const batch = fetchMissing(toFetch.map(([, record]) => record), options?.signal);
     for (const [key] of toFetch) {
@@ -364,8 +403,9 @@ export async function supplierProducts(db: Db, ids: string[], options?: { signal
         };
         return { replaceOne: { filter: { _id: key }, replacement: document, upsert: true } };
       }), { ordered: false }).catch(error => console.warn('[catalog] Could not cache supplier products', errorMessage(error).slice(0, 120)));
-      await Promise.all([cacheOffers, savePhotos(db, toFetch.map(([, record]) => record), found)
+      const saved = Promise.all([cacheOffers, savePhotos(db, toFetch.map(([, record]) => record), found)
         .catch(error => console.warn('[catalog] Could not save product photos', errorMessage(error).slice(0, 120)))]);
+      if (!options?.saveLater) await saved;
     }
     for (const [key, value] of found) {
       byKey.set(key, value);
@@ -376,7 +416,7 @@ export async function supplierProducts(db: Db, ids: string[], options?: { signal
     if (byKey.has(key)) continue;
     const pending = inflight.get(key);
     if (pending) {
-      const value = await pending.catch(() => null);
+      const value = await withDeadline<Cached>(REQUEST_TIMEOUT_MS, options?.signal, () => pending).catch(() => null);
       if (value) byKey.set(key, value);
     }
   }

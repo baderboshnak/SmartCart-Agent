@@ -18,7 +18,7 @@ function basket(items: EngineItem[], records: CatalogRecord[]) {
   } as never));
   const result = optimizeBaskets(files as never);
   const products = new Map(records.map(entry => [String((entry as unknown as { _id: string })._id), entry]));
-  const verify = (candidate = result) => verifyBasketResult({ result: candidate, items, products, mode: 'balanced', maxPremiumPct: 15, budget: null });
+  const verify = (candidate = result) => verifyBasketResult({ result: candidate, items, products, mode: 'cheapest', budget: null });
   return { result, verify };
 }
 
@@ -46,7 +46,7 @@ test('weighed goods that are not loose produce never pass verification', () => {
   const cheese = item('גבינה צהובה', 2, 'units');
   const failures = verifyBasketResult({
     result: { ...result, recommendedBasket: { ...result.recommendedBasket!, items: [{ ...result.recommendedBasket!.items[0]!, item: 'גבינה צהובה' }] } },
-    items: [cheese], products: new Map([['onion', record('onion', 'בצל יבש', 5)]]), mode: 'balanced', maxPremiumPct: 15, budget: null
+    items: [cheese], products: new Map([['onion', record('onion', 'בצל יבש', 5)]]), mode: 'cheapest', budget: null
   }).failures;
   assert.match(failures.join('\n'), /unverified weighted offer/u);
 });

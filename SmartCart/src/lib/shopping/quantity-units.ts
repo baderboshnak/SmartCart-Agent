@@ -11,6 +11,12 @@ const packageUnits = ['unspecified', 'pack'] as const;
 
 export type EditedQuantity = Quantity & { unit: QuantityUnit };
 
+export function formatQuantity(quantity: Quantity): string {
+  if (quantity.unit === 'unspecified') return 'one package';
+  const unit = quantity.unit === 'units' ? (quantity.amount === 1 && quantity.maxAmount === undefined ? 'unit' : 'units') : quantity.unit;
+  return quantity.maxAmount !== undefined ? `${quantity.amount}–${quantity.maxAmount} ${unit}` : `${quantity.amount} ${unit}`;
+}
+
 export function parseQuantityEdit(minimum: string, maximum: string, unit: QuantityUnit): EditedQuantity | null {
   if (unit === 'unspecified') return { amount: 0, unit };
   const amount = Number(minimum);

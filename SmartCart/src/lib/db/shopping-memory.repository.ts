@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import type { Db } from 'mongodb';
 import { collections } from '@/lib/db/mongodb';
-import type { Cart, ConstraintEvidence, ShoppingChoice } from '@/lib/shared/types';
+import { supportedMode, type Cart, type ConstraintEvidence, type ShoppingChoice } from '@/lib/shared/types';
 
-type CartSnapshot = Pick<Cart, 'items' | 'recipePlans' | 'mode' | 'maxPremiumPct' | 'budget' | 'selectedStoreKey'>;
+type CartSnapshot = Pick<Cart, 'items' | 'recipePlans' | 'mode' | 'budget' | 'selectedStoreKey'>;
 
 export type ShoppingMemory =
   | { type: 'choice'; topic: string; kind: 'recipe' | 'product'; choice: ShoppingChoice }
@@ -43,9 +43,16 @@ export async function saveShoppingMemory(db: Db, ownerId: string, entry: Shoppin
   }, { upsert: true });
 }
 
-function snapshotOf(cart: Cart): CartSnapshot {
-  const { items, recipePlans, mode, maxPremiumPct, budget, selectedStoreKey } = cart;
-  return { items, recipePlans, mode, maxPremiumPct, budget, selectedStoreKey };
+/** Products the customer now has to buy are no longer assumed to be at home in later requests. */
+export async function savePantryAnswers(db: Db, ownerId: string, memory: ShoppingMemory[], answers: Record<string, boolean> = {}): Promise<void> {
+  const missing = memory.filter((entry): entry is PantryMemory => entry.type === 'pantry' && entry.inStock && answers[entry.topic] === false);
+  for (const entry of missing) entry.inStock = false;
+  await Promise.all(missing.map(entry => saveShoppingMemory(db, ownerId, { ...entry, recordedAt: new Date().toISOString() })));
+}
+
+function snapshotOf(cart: CartSnapshot): CartSnapshot {
+  const { items, recipePlans, mode, budget, selectedStoreKey } = cart;
+  return { items, recipePlans, mode: supportedMode(mode), budget, selectedStoreKey };
 }
 
 export async function archiveCart(db: Db, ownerId: string, cart: Cart): Promise<void> {
@@ -54,7 +61,7 @@ export async function archiveCart(db: Db, ownerId: string, cart: Cart): Promise<
 
 export async function previousCart(db: Db, ownerId: string, currentSessionId: string): Promise<CartSnapshot | null> {
   const saved = await collections.shoppingMemory(db).findOne({ ownerId, type: 'cart', topic: 'previous' });
-  if (saved?.type === 'cart') return saved.snapshot;
+  if (saved?.type === 'cart') return snapshotOf(saved.snapshot);
   // Older sessions did not archive the cart, but an unexpired cart can still belong to this shopper.
   const sessions = await collections.sessions(db).find({
     _id: { $ne: currentSessionId }, $or: [{ _id: ownerId }, { checkoutOwnerId: ownerId }], expiresAt: { $gt: new Date() }

@@ -1,8 +1,9 @@
 import type { Db } from 'mongodb';
 import type { CatalogRecord } from '@engine/engine-types.mjs';
-import { tokenize } from '@engine/smartcart-search.mjs';
+import { websiteSearchWords } from '@engine/smartcart-search.mjs';
 import { collections } from '@/lib/db/mongodb';
 import { CATALOG_RECORD_PROJECTION, storeKeyOf } from '@/lib/catalog/normalize';
+import { isActiveStore } from '@/lib/catalog/production-stores';
 import { getCheckoutConfig } from '@/lib/env';
 import { errorMessage } from '@/lib/shared/errors';
 
@@ -16,12 +17,23 @@ import { errorMessage } from '@/lib/shared/errors';
 // - Rami Levy: POST /api/catalog { q, store, aggs: 1, size } returns { data: [{ barcode, name }] }.
 // Results are cached in MongoDB (supplier_searches, TTL index) and in memory.
 
+/** One product in a store's own search results, as its website names it. */
+export interface StoreSearchHit {
+  code: string;
+  name?: string;
+  brand?: string;
+  /** The pack size when the website shows it apart from the name ("30 גלילים"). */
+  size?: string;
+}
+
 export interface SupplierSearchDocument {
   _id: string;
   retailer: string;
   query: string;
   /** The store's own product codes, in the order its website shows them. */
   codes: string[];
+  /** The same products with their website names. Older documents have only codes. */
+  hits?: StoreSearchHit[];
   fetchedAt: Date;
   expiresAt: Date;
 }
@@ -34,13 +46,13 @@ const RESULT_LIMIT = 60;
 const MEMORY_LIMIT = 500;
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
 
-type Cached = { codes: string[]; expiresAt: number };
+type Cached = { hits: StoreSearchHit[]; expiresAt: number };
 const globalStore = globalThis as typeof globalThis & {
-  __smartcartSupplierSearch?: Map<string, Cached>;
-  __smartcartSupplierSearchInflight?: Map<string, Promise<string[]>>;
+  __smartcartSupplierSearchHits?: Map<string, Cached>;
+  __smartcartSupplierSearchHitsInflight?: Map<string, Promise<StoreSearchHit[]>>;
 };
-const memory = (globalStore.__smartcartSupplierSearch ??= new Map());
-const inflight = (globalStore.__smartcartSupplierSearchInflight ??= new Map());
+const memory = (globalStore.__smartcartSupplierSearchHits ??= new Map());
+const inflight = (globalStore.__smartcartSupplierSearchHitsInflight ??= new Map());
 
 /** Shufersal's short code as the price list writes it, plus the code itself. */
 export function catalogCodesForSupplierCode(retailer: string, code: string): string[] {
@@ -51,21 +63,25 @@ export function catalogCodesForSupplierCode(retailer: string, code: string): str
 }
 
 export function normalizeSupplierQuery(query: string): string {
-  return tokenize(query).slice(0, 6).join(' ').slice(0, 80);
+  return websiteSearchWords(query).slice(0, 6).join(' ').slice(0, 80);
 }
 
-async function fetchShufersal(query: string): Promise<string[]> {
+const label = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim().slice(0, 160) : undefined;
+
+async function fetchShufersal(query: string): Promise<StoreSearchHit[]> {
   const url = `https://www.shufersal.co.il/online/he/search/results?q=${encodeURIComponent(query)}&limit=${RESULT_LIMIT}`;
   const response = await fetch(url, { headers: { Accept: 'application/json', 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), cache: 'no-store' });
   if (!response.ok) {
     void response.body?.cancel().catch(() => {});
     throw new Error(`Shufersal search answered HTTP ${response.status}.`);
   }
-  const data = await response.json() as { results?: Array<{ code?: string }> };
-  return (data.results ?? []).map(item => String(item.code ?? '')).filter(Boolean);
+  const data = await response.json() as { results?: Array<{ code?: string; name?: unknown; brandName?: unknown; unitDescription?: unknown }> };
+  return (data.results ?? []).map(item => ({
+    code: String(item.code ?? ''), name: label(item.name), brand: label(item.brandName), size: label(item.unitDescription)
+  })).filter(hit => hit.code);
 }
 
-async function fetchRamiLevy(query: string): Promise<string[]> {
+async function fetchRamiLevy(query: string): Promise<StoreSearchHit[]> {
   const response = await fetch('https://www.rami-levy.co.il/api/catalog', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json;charset=UTF-8', Accept: 'application/json', Locale: 'he', 'User-Agent': USER_AGENT },
@@ -77,12 +93,14 @@ async function fetchRamiLevy(query: string): Promise<string[]> {
     void response.body?.cancel().catch(() => {});
     throw new Error(`Rami Levy search answered HTTP ${response.status}.`);
   }
-  const data = await response.json() as { data?: Array<{ barcode?: number | string }> };
-  return (data.data ?? []).map(item => String(item.barcode ?? '')).filter(Boolean);
+  const data = await response.json() as { data?: Array<{ barcode?: number | string; name?: unknown; gs?: { BrandName?: unknown } | null }> };
+  return (data.data ?? []).map(item => ({
+    code: String(item.barcode ?? ''), name: label(item.name), brand: label(item.gs?.BrandName)
+  })).filter(hit => hit.code);
 }
 
-type StoreSearch = (retailer: string, query: string) => Promise<string[]>;
-const liveSearch: StoreSearch = (retailer, query) => retailer === 'shufersal' ? fetchShufersal(query) : fetchRamiLevy(query);
+type StoreSearch = (retailer: string, query: string) => Promise<Array<string | StoreSearchHit>>;
+const liveSearch = (retailer: string, query: string) => retailer === 'shufersal' ? fetchShufersal(query) : fetchRamiLevy(query);
 let storeSearch: StoreSearch = liveSearch;
 
 /** Tests replace the websites with fixed results (or none); null restores the live sites and clears the caches. */
@@ -100,34 +118,39 @@ function remember(key: string, value: Cached): void {
 
 /** The store's product codes for a search, in the store's own order. Empty when the site cannot be reached. */
 export async function supplierSearchCodes(db: Db, retailer: string, rawQuery: string): Promise<string[]> {
+  return (await supplierSearchHits(db, retailer, rawQuery)).map(hit => hit.code);
+}
+
+/** The store's search results with their website names, in the store's own order. */
+export async function supplierSearchHits(db: Db, retailer: string, rawQuery: string): Promise<StoreSearchHit[]> {
   if (retailer !== 'shufersal' && retailer !== 'rami_levy') return [];
   const query = normalizeSupplierQuery(rawQuery);
   if (!query) return [];
   const key = `${retailer}:${query}`;
   const cached = memory.get(key);
   const testing = storeSearch !== liveSearch;
-  if (cached && cached.expiresAt > Date.now() && !testing) return cached.codes;
+  if (cached && cached.expiresAt > Date.now() && !testing) return cached.hits;
   const running = inflight.get(key);
   if (running) return running;
 
   const job = (async () => {
-    const stored = testing ? null : await collections.supplierSearches(db).findOne({ _id: key, expiresAt: { $gt: new Date() } }).catch(() => null);
-    if (stored) {
-      remember(key, { codes: stored.codes, expiresAt: stored.expiresAt.getTime() });
-      return stored.codes;
+    const stored = testing ? null : await collections.supplierSearches(db).findOne({ _id: key, hits: { $exists: true }, expiresAt: { $gt: new Date() } }).catch(() => null);
+    if (stored?.hits) {
+      remember(key, { hits: stored.hits, expiresAt: stored.expiresAt.getTime() });
+      return stored.hits;
     }
     try {
-      const codes = await storeSearch(retailer, query);
-      if (testing) return codes;
-      const expiresAt = new Date(Date.now() + (codes.length ? FOUND_TTL_MS : EMPTY_TTL_MS));
-      remember(key, { codes, expiresAt: expiresAt.getTime() });
-      const document: SupplierSearchDocument = { _id: key, retailer, query, codes, fetchedAt: new Date(), expiresAt };
+      const hits = (await storeSearch(retailer, query)).map(hit => typeof hit === 'string' ? { code: hit } : hit);
+      if (testing) return hits;
+      const expiresAt = new Date(Date.now() + (hits.length ? FOUND_TTL_MS : EMPTY_TTL_MS));
+      remember(key, { hits, expiresAt: expiresAt.getTime() });
+      const document: SupplierSearchDocument = { _id: key, retailer, query, codes: hits.map(hit => hit.code), hits, fetchedAt: new Date(), expiresAt };
       await collections.supplierSearches(db).replaceOne({ _id: key }, document, { upsert: true })
         .catch(error => console.warn('[catalog] Could not cache a store search', errorMessage(error).slice(0, 120)));
-      return codes;
+      return hits;
     } catch (error) {
       console.warn('[catalog] Store search failed', retailer, errorMessage(error).slice(0, 120));
-      remember(key, { codes: [], expiresAt: Date.now() + FAILED_TTL_MS });
+      remember(key, { hits: [], expiresAt: Date.now() + FAILED_TTL_MS });
       return [];
     }
   })();
@@ -158,6 +181,7 @@ export interface SupplierRanking {
 
 /** Catalog products of one store ranked as the store's own website ranks them for a search. */
 export async function supplierRanking(db: Db, storeKey: string, query: string): Promise<SupplierRanking> {
+  if (!isActiveStore(storeKey)) return { records: [], rank: new Map() };
   const retailer = storeKey.split(':')[0] ?? '';
   const codes = await supplierSearchCodes(db, retailer, query);
   if (!codes.length) return { records: [], rank: new Map() };

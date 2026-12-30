@@ -18,17 +18,17 @@ import { createFakeMatcher } from '../helpers/fake-models';
 
 const products = new Map(catalogFixture.map(record => [record._id, record]));
 
-function cartOf(items: CartItem[], mode: ShoppingMode = 'balanced', maxPremiumPct = 15): Cart {
+function cartOf(items: CartItem[], mode: ShoppingMode = 'cheapest'): Cart {
   const now = new Date('2026-11-19T10:00:00Z');
   return {
-    _id: 'cart_unit', sessionId: 'session_unit', revision: 1, itemsVersion: 1, mode, maxPremiumPct, budget: null,
+    _id: 'cart_unit', sessionId: 'session_unit', revision: 1, itemsVersion: 1, mode, budget: null,
     items, recipePlans: [], selectedStoreKey: null, calculation: null, createdAt: now, updatedAt: now, expiresAt: now
   };
 }
 
 /** The deterministic pipeline offline: engine search over the fixture, fake matcher, real pricing and optimizer. */
-async function calculate(items: CartItem[], mode: ShoppingMode = 'balanced', maxPremiumPct = 15) {
-  const cart = cartOf(items, mode, maxPremiumPct);
+async function calculate(items: CartItem[], mode: ShoppingMode = 'cheapest') {
+  const cart = cartOf(items, mode);
   const { plan, contexts } = buildEnginePlan(cart);
   const matcher = createFakeMatcher();
   const matches: MatchResults[] = [];
@@ -38,8 +38,8 @@ async function calculate(items: CartItem[], mode: ShoppingMode = 'balanced', max
     matches.push(outcome.results);
     files.push(buildItemOptions(outcome.results, plan.items[index]!, contexts[index]!));
   }
-  const result = optimizeCart(files, plan, mode, maxPremiumPct);
-  const verification = verifyBasketResult({ result, items: plan.items, products, mode, maxPremiumPct, budget: null });
+  const result = optimizeCart(files, plan, mode);
+  const verification = verifyBasketResult({ result, items: plan.items, products, mode, budget: null });
   return { cart, plan, matches, files, result, verification, matcher };
 }
 
@@ -71,7 +71,7 @@ describe('matching through the TypeScript adapter', () => {
 
   test('9. "only Tnuva" shredded mozzarella never falls back to an unverified brand', async () => {
     const item = cartItem({ product: 'mozzarella', searchTerms: ['מוצרלה'], quantity: { amount: 500, unit: 'g' }, requirements: ['shredded', 'Tnuva'] });
-    for (const mode of ['cheapest', 'balanced', 'preferences-first'] as const) {
+    for (const mode of ['cheapest', 'preferences-first'] as const) {
       const { result, verification } = await calculate([item], mode);
       assert.equal(verification.passed, true, verification.failures.join('\n'));
       assert.deepEqual(ids(result), [[`${STORES.shufersal}:7290110324025`]]);
@@ -152,16 +152,14 @@ describe('saved checks: which product changes need a new check', () => {
 });
 
 describe('soft preferences and modes', () => {
-  test('10/16/17. Tnuva is preferred only within the 15% balanced premium', async () => {
+  test('10/16/17. a soft Tnuva preference costs extra only in preferences-first mode', async () => {
     const [milk] = referenceItems();
-    const balanced = await calculate([milk!], 'balanced');
-    assert.equal(balanced.result.cheapestCompleteBasket?.totalPriceIls, 12.82);
-    assert.equal(balanced.result.recommendedBasket?.totalPriceIls, 14.4);
-    assert.equal(balanced.result.recommendedBasket?.preferencesSatisfied, 1);
-    assert.equal((await calculate([milk!], 'balanced', 10)).result.recommendedBasket?.totalPriceIls, 12.82);
-    assert.equal((await calculate([milk!], 'cheapest')).result.recommendedBasket?.totalPriceIls, 12.82);
+    const cheapest = await calculate([milk!]);
+    assert.equal(cheapest.result.recommendedBasket?.totalPriceIls, 12.82);
+    assert.equal(cheapest.result.recommendedBasket?.preferencesSatisfied, 0);
     const preferencesFirst = await calculate([milk!], 'preferences-first');
     assert.equal(preferencesFirst.result.recommendedBasket?.totalPriceIls, 14.4);
+    assert.equal(preferencesFirst.result.recommendedBasket?.preferencesSatisfied, 1);
     assert.equal(preferencesFirst.verification.passed, true);
   });
 
@@ -175,7 +173,7 @@ describe('soft preferences and modes', () => {
 
 describe('quantities, packages and prices', () => {
   test('11/13/14/16/18. the four-item request produces a complete, verified single-store basket', async () => {
-    const { result, verification } = await calculate(referenceItems(), 'balanced');
+    const { result, verification } = await calculate(referenceItems());
     assert.equal(verification.passed, true, verification.failures.join('\n'));
     assert.equal(result.completeStores, 2);
     const basket = result.recommendedBasket!;
@@ -195,7 +193,7 @@ describe('quantities, packages and prices', () => {
   });
 
   test('12. a 12-egg carton listed as "1 unit" is one package of 12 eggs', async () => {
-    const { result } = await calculate(referenceItems(), 'balanced');
+    const { result } = await calculate(referenceItems());
     const shufersal = result.storeComparisons.find(store => store.storeKey === STORES.shufersal)!.cheapest;
     const egg = shufersal.items[1]!.products[0]!;
     assert.equal(egg.productId, `${STORES.shufersal}:7290001201572`);
@@ -237,11 +235,11 @@ describe('quantities, packages and prices', () => {
   });
 
   test('basket choices use the recommendation scope or the user-selected store', async () => {
-    const { cart, result, verification } = await calculate(referenceItems(), 'balanced');
+    const { cart, result, verification } = await calculate(referenceItems());
     const priced: Cart = {
       ...cart,
       calculation: {
-        status: 'COMPLETE', itemsVersion: cart.itemsVersion, requestFingerprint: 'x', mode: 'balanced', maxPremiumPct: 15,
+        status: 'COMPLETE', itemsVersion: cart.itemsVersion, requestFingerprint: 'x', mode: 'cheapest',
         itemIds: cart.items.map(item => item.id), result, verification, itemDiagnostics: [],
         catalog: { snapshotDates: [], priceUpdatedAtRange: { min: null, max: null } }, calculatedAt: new Date(), durationMs: 1
       }
@@ -269,7 +267,7 @@ describe('32. independent server-side verification', () => {
     assert.equal(verification.passed, true);
     assert.ok(verification.checkedLines >= 8);
     const verify = (tampered: BasketResult, catalog = products) =>
-      verifyBasketResult({ result: tampered, items: plan.items, products: catalog, mode: 'balanced', maxPremiumPct: 15, budget: null });
+      verifyBasketResult({ result: tampered, items: plan.items, products: catalog, mode: 'cheapest', budget: null });
 
     const cheaper = structuredClone(result);
     cheaper.recommendedBasket!.items[0]!.products[0]!.listedUnitPriceIls = 1;
@@ -339,7 +337,7 @@ describe('basket split between stores', () => {
     assert.equal(view.basketChoices.cheapest.storeName, view.basketChoices['preferences-first'].storeName);
 
     const older = toCartView({ ...selected, calculation: { ...calculation, splitChoices: undefined } });
-    assert.deepEqual(older.basketChoices, {});
+    assert.deepEqual(Object.keys(older.basketChoices ?? {}), ['cheapest'], 'only the active mode has a known price');
   });
 
   test('verification accepts an honest split basket and catches a tampered one', async () => {
@@ -349,11 +347,11 @@ describe('basket split between stores', () => {
       ...file,
       stores: file.stores.filter(store => store.storeKey === (index % 2 ? STORES.shufersal : STORES.ramiLevy))
     }));
-    const split = optimizeSplit(halves, plan, 'cheapest', 15);
+    const split = optimizeSplit(halves, plan, 'cheapest');
     assert.ok(split, 'two stores are used');
     assert.equal(split.complete, true);
     assert.equal(split.storeCount, 2);
-    const verify = (candidate: typeof split) => verifyBasketResult({ result, split: candidate, items: plan.items, products, mode: 'cheapest', maxPremiumPct: 15, budget: null });
+    const verify = (candidate: typeof split) => verifyBasketResult({ result, split: candidate, items: plan.items, products, mode: 'cheapest', budget: null });
     assert.deepEqual(verify(split).failures, []);
     assert.equal(verifySplitChoice(split, plan.items, products, null), true);
 

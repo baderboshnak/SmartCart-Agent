@@ -13,5 +13,5 @@ test('"בק." in a catalog name is one bottle', () => {
 test('"בק" inside a longer word is not a bottle', () => {
   const product = { name: 'בקלה מעושנת 200 גרם', package: { quantity: 200, unit: 'g' } };
   const result = interpretPackage(product, { ...item, product: 'בקלה', searchTerms: ['בקלה'] }, normalizeRequestedQuantity(item.quantity));
-  assert.equal(result.packageAmount, null);
+  assert.ok(!result.packageInterpretation.evidence.some(entry => entry.container), 'the name proves no bottle');
 });

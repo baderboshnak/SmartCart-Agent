@@ -19,7 +19,7 @@ function measurement(quantity: Ingredient['quantity']): Ingredient['quantity'] |
   if (quantity.amount <= 0 || quantity.unit === 'unspecified') return null;
   if (!['l', 'ml', 'kg', 'g'].includes(quantity.unit)) return { amount: quantity.amount, unit: quantity.unit };
   const normalized = normalizeAmount(quantity.amount, quantity.unit);
-  return normalized ? { amount: normalized.amountBase, unit: normalized.base } : { amount: quantity.amount, unit: quantity.unit };
+  return normalized && normalized.base !== 'm' ? { amount: normalized.amountBase, unit: normalized.base } : { amount: quantity.amount, unit: quantity.unit };
 }
 
 /** Sum each meal's explicit consumption before the quantity engine rounds to sold packages. */

@@ -9,10 +9,18 @@ import { availableSplit, isCalculationFresh, shownBaskets } from '@/lib/shopping
  */
 export type AnswerProblem = 'price' | 'amount' | 'store' | 'stock' | 'added' | 'language';
 
+/** Remove only optional examples, never a price from a product line or a total. */
+export function withoutPriceExamples(text: string): string {
+  return text.replace(/[ \t]*\((?:למשל|לדוגמה|לדוגמא|for example|e\.g\.|مثلاً?|على سبيل المثال|например)(?=[,\s،])[^()\n]*\)/giu,
+    example => example.match(QUOTED_PRICE) ? '' : example).trim();
+}
+
 const QUOTED_PRICE = /₪\s?(\d+(?:[.,]\d{1,2})?)|(\d+(?:[.,]\d{1,2})?)\s?(?:₪|ש"ח|ש״ח|שקלים|שקל|شيكل|شيقل|شواكل|NIS|ILS)/giu;
 const COUNTED_AMOUNT = /(\d+(?:[.,]\d+)?)\s*(?:×\s*)?(?:packages?|packs?|units?|bottles?|cans?|loaves|loaf|liters?|litres?|ml|kg|grams?|יחידות|יחידה|אריזות|אריזה|חבילות|חבילה|בקבוקים|בקבוק|ליטרים|ליטר|גרם|ק"ג|ק״ג|קילו|מ"ל|מ״ל|عبوات|عبوة|زجاجات|زجاجة|لتر|غرام|كيلو)(?![\p{L}])/giu;
 // SmartCart has no live stock information, so these claims are never true.
 const STOCK_CLAIM = /\bguaranteed\b|\bin stock (?:right )?now\b|\bavailable right now\b|במלאי עכשיו|מובטח במלאי|متوفر الآن|مضمون التوفر/iu;
+// "אינו זמין כרגע במלאי" about a product SmartCart only failed to recognise is just as untrue.
+const OUT_OF_STOCK_CLAIM = /(?<!\p{L})(?:(?:לא|אינו|אינה|אינם|אינן|איננו|איננה|אין)\s+(?:(?!אם\s)\p{L}+\s+){0,3}במלאי|אזלו?|אזלה)(?!\p{L})|\bout of stock\b|\bsold out\b|\b(?:not|isn['’]t|aren['’]t) (?:currently )?in stock\b|(?:غير متوفرة?|نفدت?|نفذت?) (?:حاليا |حالياً )?(?:في|من) المخزون|нет в наличии|распродан/iu;
 const ADDED_CLAIM = /(?:^|[^\p{L}])added\b|הוספתי|הוספנו|أضفت|أضفنا/iu;
 const CHAINS = [
   { retailer: 'shufersal', name: /shufersal|שופרסל|شوفرسال/iu },
@@ -56,6 +64,17 @@ function collectStrings(value: unknown, key: string, into: Set<string>) {
       else collectStrings(entry, key, into);
     }
   }
+}
+
+/** Every missing item is one that no store's price list matched, so no stock was ever checked for it. */
+function onlyUnidentifiedMissing(cart: Cart): boolean {
+  const calculation = cart.calculation && isCalculationFresh(cart) ? cart.calculation : null;
+  if (!calculation || shownBaskets(cart).parts.length) return false;
+  const { excludedStores } = calculation.result;
+  // No store is listed at all when none of them has any of the items.
+  const missing = new Set(excludedStores.length
+    ? excludedStores.flatMap(store => store.missingItems.map(item => calculation.itemIds[item.itemIndex])) : calculation.itemIds);
+  return missing.size > 0 && [...missing].every(id => calculation.itemDiagnostics.find(entry => entry.itemId === id)?.matched === 0);
 }
 
 export function answerProblems(text: string, context: {
@@ -111,7 +130,7 @@ export function answerProblems(text: string, context: {
   if (CHAINS.some(chain => chain.name.test(text) && !retailers.has(chain.retailer))) problems.add('store');
   for (const match of scanned.matchAll(STORE_NUMBER)) if (!storeIds.has(String(Number(match[1])))) problems.add('store');
 
-  if (STOCK_CLAIM.test(text)) problems.add('stock');
+  if (STOCK_CLAIM.test(text) || (OUT_OF_STOCK_CLAIM.test(text) && onlyUnidentifiedMissing(cart))) problems.add('stock');
   if (!context.cartChanged && ADDED_CLAIM.test(text)) problems.add('added');
   const written = detectLanguage(text);
   if (written && written !== context.language) problems.add('language');

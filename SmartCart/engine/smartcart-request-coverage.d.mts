@@ -5,6 +5,8 @@ export interface ShoppingDetail {
   text: string;
 }
 
+/** The shop unit a unit word means ("jar" is a pack), or null when it is not one. */
+export function requestUnit(label: string): string | null;
 export function shoppingDetailsIn(text: string): ShoppingDetail[];
 export function requiredQualifiersIn(text: string): string[];
 export function assertGroceryRequest(request: string): void;

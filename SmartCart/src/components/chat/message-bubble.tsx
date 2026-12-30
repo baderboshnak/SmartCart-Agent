@@ -1,12 +1,12 @@
 import { Fragment, type ReactNode } from 'react';
-import { ChevronRight, CloudAlert, ImageIcon, Mic, RotateCw } from 'lucide-react';
+import { CloudAlert, ImageIcon, RotateCw } from 'lucide-react';
 import { LogoMark } from '@/components/brand/logo-mark';
+import { QuestionFields } from '@/components/chat/question-fields';
 import { ChatAttachment } from '@/components/chat/chat-attachment';
-import { StepList } from '@/components/chat/agent-activity';
 import { Button } from '@/components/ui/button';
 import { MixedText } from '@/components/ui/mixed-text';
 import type { ClientMessage } from '@/lib/client/api';
-import { count } from '@/lib/client/format';
+import { detectLanguage, type Language } from '@/lib/i18n/language';
 import { useMessages } from '@/lib/i18n/locale';
 
 
@@ -44,12 +44,18 @@ function RichText({ content }: { content: string }) {
     else blocks.push(<div key={blocks.length} className="h-1.5" />);
   }
   flush();
-  return <div className="space-y-1.5">{blocks}</div>;
+  // dir="auto" ignores text inside children that set their own dir, so the side of the list dots is set here.
+  const language = detectLanguage(content);
+  return <div dir={language ? (language === 'he' || language === 'ar' ? 'rtl' : 'ltr') : undefined} className="space-y-1.5">{blocks}</div>;
 }
 
-export function MessageBubble({ message, onOption, onRetry, disabled }: {
+export function MessageBubble({ message, transfer, onOption, onForm, onRetry, disabled }: {
   message: ClientMessage;
+  /** The live transfer button, on the latest answer that offered to move the basket. */
+  transfer?: ReactNode;
   onOption: (text: string) => void;
+  /** Set on the latest message while its questions can still be answered together. */
+  onForm?: (text: string, language: Language) => void;
   /** Offered on the latest failed answer: sends the customer's last message again. */
   onRetry?: () => void;
   disabled?: boolean;
@@ -62,9 +68,6 @@ export function MessageBubble({ message, onOption, onRetry, disabled }: {
           <div dir="auto" className="rounded-3xl rounded-se-md border border-primary/55 bg-linear-to-br from-primary/22 to-primary-strong/14 px-5 py-3 text-base leading-relaxed whitespace-pre-wrap text-foreground shadow-glow-primary [unicode-bidi:plaintext]">
             <MixedText text={message.content} />
           </div>
-          {message.via === 'voice' && (
-            <span className="flex items-center gap-1 px-1 text-xs text-muted-foreground"><Mic className="size-3" aria-hidden />{t.spoken}</span>
-          )}
           {message.hasPhoto && <span className="flex items-center gap-1 px-1 text-xs text-muted-foreground"><ImageIcon className="size-3" aria-hidden />{t.photoAttached}</span>}
         </div>
       </div>
@@ -72,6 +75,7 @@ export function MessageBubble({ message, onOption, onRetry, disabled }: {
   }
 
   const isError = message.kind === 'error';
+  const form = onForm && message.form;
   return (
     <div className="flex gap-3 animate-in fade-in slide-in-from-bottom-1 duration-300">
       {isError
@@ -90,10 +94,12 @@ export function MessageBubble({ message, onOption, onRetry, disabled }: {
           </div>
         ) : (
           <div dir="auto" className="rounded-3xl rounded-ss-md border border-success/35 bg-card/85 px-5 py-4 text-base leading-relaxed shadow-soft backdrop-blur">
-            <RichText content={message.content} />
+            <RichText content={form ? form.intro : message.content} />
+            {form && <QuestionFields form={form} disabled={disabled} onSubmit={text => onForm(text, form.language)} />}
           </div>
         )}
-        {message.attachment && <ChatAttachment attachment={message.attachment} />}
+        {message.attachment?.type === 'basketTransfer' ? transfer
+          : message.attachment && <ChatAttachment attachment={message.attachment} />}
         {message.kind === 'clarification' && !!message.options?.length && (
           <div className="flex flex-wrap gap-2">
             {message.options.map(option => (
@@ -109,15 +115,6 @@ export function MessageBubble({ message, onOption, onRetry, disabled }: {
               </button>
             ))}
           </div>
-        )}
-        {!!message.steps?.length && (
-          <details className="group">
-            <summary className="inline-flex cursor-pointer list-none items-center gap-1 rounded-full px-2.5 py-1 text-sm font-medium text-muted-foreground transition select-none hover:bg-accent/60 hover:text-foreground [&::-webkit-details-marker]:hidden">
-              <ChevronRight className="size-3.5 transition-transform group-open:rotate-90 rtl:-scale-x-100" />
-              {t.howIDidIt} · {count(message.steps.length, t.step, t.steps)}
-            </summary>
-            <div className="mt-2 rounded-2xl border border-border/70 bg-card/60 p-4 backdrop-blur"><StepList steps={message.steps} /></div>
-          </details>
         )}
       </div>
     </div>

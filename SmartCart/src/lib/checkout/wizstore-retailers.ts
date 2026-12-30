@@ -3,6 +3,10 @@ import { isStoreRetailer, STORE_CART_URLS } from '@/lib/checkout/types';
 interface WizStoreRetailer {
   chain: string;
   storefront: string;
+  /**
+   * The link opens a list that the customer adds to the cart. On Shufersal's site (checked in December 2026)
+   * a product already in the cart keeps its quantity there and cannot be added again, and no link removes one.
+   */
   reviewList?: true;
   replacesCart?: true;
   reviewUnconfirmed?: true;

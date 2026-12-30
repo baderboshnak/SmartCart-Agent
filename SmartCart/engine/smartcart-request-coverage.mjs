@@ -47,30 +47,61 @@ const QUALIFIERS = [
 ];
 const HARD_VALUE = /(?<!\p{L})(?:only|exclusively|רק|אך ורק)\s+(?:the\s+)?(?!\p{N}|(?:want|need|buy|get|order|add|looking|רוצה|צריך|צריכה)\s)(.+?)(?=\s*(?:[,،;!?\n]|\b(?:and|plus|preferably|please)\b|$))/giu;
 const ITEM_SEPARATOR = /(?<!\p{N})[,،]|[,،](?!\p{N})|[;؛\n]|(?<!\p{L})(?:and|plus|as well as|וגם|וכן|ثم)(?!\p{L})/giu;
-const DETAIL_WORD = /^(?:a|an|the|of|for|from|by|with|in|at|as|is|be|to|but|or|made|size|brand|type|each|per|x|any|another|same|של|עם|מסוג|בגודל|גרם|גרמים|ליטר|ליטרים|מיליליטר|מיליליטרים|יחידות|יחידה|من|في|مع|كل|لكل|واحد|واحدة)$/iu;
+const DETAIL_WORD = /^(?:a|an|the|of|for|from|by|with|in|at|as|is|be|to|but|or|made|size|brand|type|each|per|x|any|another|same|של|עם|מסוג|בגודל|גרם|גרמים|ליטר|ליטרים|מיליליטר|מיליליטרים|יחידות|יחידה|من|في|مع|كل|لكل|واحد|واحدة|few|little|bit|more|כמה|קצת|עוד|شوية|شوي|بعض|كمان|كم|немного|несколько|чуть)$/iu;
+// Jars, tubs, cups of yogurt, trays and tubes are how the product is sold, so each one is a sale package.
+// A bunch or a head is one piece of produce.
+const SHOP_WORDS = {
+  pack: ['jar', 'jars', 'cup', 'cups', 'tub', 'tubs', 'tray', 'trays', 'tube', 'tubes', 'pouch', 'pouches', 'container', 'containers',
+    'צנצנת', 'צנצנות', 'גביע', 'גביעי', 'גביעים', 'חפיסה', 'חפיסת', 'חפיסות', 'מגש', 'מגשי', 'מגשים', 'תבנית', 'תבניות',
+    'שפופרת', 'שפופרות', 'מארז', 'מארזי', 'מארזים', 'מיכל', 'מכל', 'מיכלי', 'מיכלים',
+    'عبوة', 'عبوات', 'مرطبان', 'مرطبانات', 'برطمان', 'ربطة', 'ربطات', 'علبة', 'علب', 'صينية', 'لوح', 'ألواح', 'الواح',
+    'упаковка', 'упаковку', 'упаковки', 'упаковок', 'пачка', 'пачку', 'пачки', 'пачек', 'коробка', 'коробку', 'коробки', 'коробок',
+    'банка', 'банку', 'банки', 'банок', 'баночка', 'баночку', 'баночки', 'пакет', 'пакета', 'пакеты', 'пакетов', 'тюбик', 'тюбика', 'тюбиков',
+    'плитка', 'плитку', 'плитки', 'плиток', 'стаканчик', 'стаканчика', 'стаканчиков', 'лоток', 'лотка'],
+  units: ['bar', 'bars', 'bunch', 'bunches', 'head', 'heads', 'צרור', 'צרורות', 'ראש', 'ראשי', 'ראשים',
+    'حبة', 'حبات', 'حبّة', 'حبّات', 'رأس', 'راس', 'ضمة', 'штука', 'штуку', 'штуки', 'штук', 'шт', 'пучок', 'пучка', 'пучков', 'головка', 'головку', 'головки'],
+  can: ['tin', 'tins'],
+  bottle: ['קנקן', 'قنينة', 'قناني', 'قنان', 'бутылка', 'бутылку', 'бутылки', 'бутылок'],
+  carton: ['كرتونة', 'كرتون', 'كراتين', 'كرتونات'],
+  loaf: ['буханка', 'буханку', 'буханки', 'буханок', 'батон', 'батона', 'батонов'],
+  roll: ['لفة', 'لفات', 'رول', 'رولات', 'рулон', 'рулона', 'рулоны', 'рулонов'],
+  g: ['غم', 'جم'],
+  kg: ['كيلوهات', 'كيلوات']
+};
 const LOCALIZED_UNITS = new Map([
+  ...Object.entries(SHOP_WORDS).flatMap(([unit, labels]) => labels.map(label => [label, unit])),
   ['литр', 'l'], ['литра', 'l'], ['литров', 'l'], ['л', 'l'], ['миллилитр', 'ml'], ['миллилитра', 'ml'], ['миллилитров', 'ml'], ['мл', 'ml'],
   ['килограмм', 'kg'], ['килограмма', 'kg'], ['килограммов', 'kg'], ['кило', 'kg'], ['кг', 'kg'], ['грамм', 'g'], ['грамма', 'g'], ['граммов', 'g'], ['г', 'g'],
-  ['штука', 'units'], ['штуку', 'units'], ['штуки', 'units'], ['штук', 'units'], ['шт', 'units'],
-  ['упаковка', 'pack'], ['упаковку', 'pack'], ['упаковки', 'pack'], ['упаковок', 'pack'], ['пачка', 'pack'], ['пачку', 'pack'], ['пачки', 'pack'], ['пачек', 'pack'],
-  ['бутылка', 'bottle'], ['бутылку', 'bottle'], ['бутылки', 'bottle'], ['бутылок', 'bottle'],
   ['لتر', 'l'], ['ليتر', 'l'], ['لترات', 'l'], ['ليترات', 'l'],
   ['مل', 'ml'], ['مليلتر', 'ml'], ['مليلترات', 'ml'],
   ['غ', 'g'], ['غرام', 'g'], ['غرامات', 'g'], ['جرام', 'g'], ['جرامات', 'g'],
   ['كغ', 'kg'], ['كجم', 'kg'], ['كيلو', 'kg'], ['كيلوغرام', 'kg'], ['كيلوجرام', 'kg'],
   ['وحدة', 'units'], ['وحدات', 'units'], ['قطعة', 'units'], ['قطع', 'units'],
-  // علبة is any box, carton or tin (علبة شاي, علبة تونة), so it is a sale package, not a can.
-  ['زجاجة', 'bottle'], ['زجاجات', 'bottle'], ['علبة', 'pack'], ['علب', 'pack'],
+  // علبة is any box, carton or tin (علبة شاي, علبة تونة), so it is a sale package above, not a can.
+  ['زجاجة', 'bottle'], ['زجاجات', 'bottle'],
   ['رغيف', 'loaf'], ['أرغفة', 'loaf'], ['كيس', 'bag'], ['أكياس', 'bag']
 ]);
+/** One word that states both the amount and the unit: "علبتين" is two packages, "полкило" half a kilo. */
 const DUAL_UNITS = new Map([
-  ['لتران', 'l'], ['لترين', 'l'], ['ليتران', 'l'], ['ليترين', 'l'],
-  ['كيلوان', 'kg'], ['كيلوين', 'kg'], ['كيلوغرامان', 'kg'], ['كيلوغرامين', 'kg'],
-  ['علبتان', 'pack'], ['علبتين', 'pack'], ['زجاجتان', 'bottle'], ['زجاجتين', 'bottle'],
-  ['كيسان', 'bag'], ['كيسين', 'bag'], ['رغيفان', 'loaf'], ['رغيفين', 'loaf']
+  ...Object.entries({
+    l: ['لتران', 'لترين', 'ليتران', 'ليترين'], kg: ['كيلوان', 'كيلوين', 'كيلوغرامان', 'كيلوغرامين'],
+    pack: ['علبتان', 'علبتين', 'عبوتان', 'عبوتين', 'باكيتين', 'ربطتين', 'مرطبانين', 'لوحين'],
+    bottle: ['زجاجتان', 'زجاجتين', 'قنينتان', 'قنينتين'], bag: ['كيسان', 'كيسين'], loaf: ['رغيفان', 'رغيفين'],
+    carton: ['كرتونتان', 'كرتونتين'], roll: ['لفتين', 'رولين'], units: ['حبتان', 'حبتين', 'قطعتان', 'قطعتين', 'وحدتين', 'راسين', 'رأسين']
+  }).flatMap(([unit, labels]) => labels.map(label => [label, { amount: 2, unit }])),
+  ['полкило', { amount: 0.5, unit: 'kg' }], ['поллитра', { amount: 0.5, unit: 'l' }], ['пол-литра', { amount: 0.5, unit: 'l' }]
 ]);
 const WORD_AMOUNTS = new Map([
   ['один', 1], ['одна', 1], ['одну', 1], ['одно', 1], ['два', 2], ['две', 2], ['три', 3], ['четыре', 4], ['пять', 5], ['шесть', 6], ['семь', 7], ['восемь', 8], ['девять', 9], ['десять', 10], ['двенадцать', 12], ['половина', 0.5],
+  ['пол', 0.5], ['полтора', 1.5], ['полторы', 1.5], ['четверть', 0.25], ['пара', 2], ['пару', 2], ['десяток', 10], ['дюжина', 12], ['дюжину', 12],
+  ['пятнадцать', 15], ['двадцать', 20], ['тридцать', 30],
+  ['a quarter of a', 0.25], ['a quarter', 0.25], ['quarter', 0.25], ['three quarters of a', 0.75], ['three quarter', 0.75],
+  ['רבע', 0.25], ['שלושת רבעי', 0.75], ['ربع', 0.25], ['ثلاثة أرباع', 0.75], ['ثلاث أرباع', 0.75],
+  ['a couple', 2], ['couple', 2], ['a pair', 2], ['pair', 2], ['זוג', 2], ['צמד', 2], ['زوج', 2],
+  ['half a dozen', 6], ['half dozen', 6], ['חצי תריסר', 6], ['two dozen', 24], ['fifteen', 15], ['eighteen', 18], ['twenty', 20], ['thirty', 30], ['forty', 40], ['fifty', 50],
+  ['אחת עשרה', 11], ['אחד עשר', 11], ['שתים עשרה', 12], ['שתיים עשרה', 12], ['שנים עשר', 12], ['שניים עשר', 12], ['חמש עשרה', 15], ['חמישה עשר', 15],
+  ['שמונה עשרה', 18], ['שמונה עשר', 18], ['עשרים', 20], ['שלושים', 30], ['ארבעים', 40], ['חמישים', 50],
+  ['عشرين', 20], ['عشرون', 20], ['ثلاثين', 30], ['تلاتين', 30], ['ثلاثون', 30], ['أربعين', 40], ['اربعين', 40], ['خمسين', 50],
   ['zero', 0], ['אפס', 0], ['half a', 0.5], ['half an', 0.5], ['half', 0.5], ['חצי', 0.5],
   ['a', 1], ['an', 1], ['one', 1], ['אחד', 1], ['אחת', 1],
   ['two', 2], ['שני', 2], ['שתי', 2], ['שניים', 2], ['שתיים', 2],
@@ -80,16 +111,23 @@ const WORD_AMOUNTS = new Map([
   ['nine', 9], ['תשעה', 9], ['תשע', 9], ['ten', 10], ['עשרה', 10], ['עשר', 10],
   ['eleven', 11], ['twelve', 12], ['a dozen', 12], ['dozen', 12], ['תריסר', 12],
   ['نص', 0.5], ['نصف', 0.5], ['واحد', 1], ['واحدة', 1],
-  ['اثنين', 2], ['اثنان', 2], ['إثنين', 2], ['تنين', 2],
+  ['اثنين', 2], ['اثنان', 2], ['إثنين', 2], ['تنين', 2], ['تنتين', 2], ['ثنتين', 2], ['اثنتين', 2],
   ['ثلاث', 3], ['ثلاثة', 3], ['تلات', 3], ['تلاتة', 3], ['أربع', 4], ['أربعة', 4], ['اربع', 4], ['اربعة', 4],
   ['خمس', 5], ['خمسة', 5], ['ست', 6], ['ستة', 6], ['سبع', 7], ['سبعة', 7],
   ['ثماني', 8], ['ثمانية', 8], ['تماني', 8], ['تمانية', 8], ['تسع', 9], ['تسعة', 9],
   ['عشر', 10], ['عشرة', 10], ['دزينة', 12]
 ]);
 const POSTFIX_ONE = /(?<![\p{L}\p{N}])(?:אחד|אחת|one|واحد|واحدة|один|одна|одну|одно)\s*[.!?,]?\s*$/iu;
-// "ליטר וחצי", "2 kilos and a half", "كيلو ونص": the half after a unit adds 0.5.
+// "ליטר וחצי", "2 kilos and a half", "كيلو ونص": the half after a unit adds 0.5, a quarter 0.25.
 // The joined "and" may already be blanked by withoutJoinedAnd.
-const HALF_SUFFIX = /^\s*(?:ו?\s*חצי|and\s+a\s+half|و?\s*نصف?)(?![\p{L}\p{M}])/iu;
+const FRACTION_SUFFIX = /^\s*(?:(?<half>ו?\s*חצי|and\s+a\s+half|و?\s*نصف?|с\s+половиной)|(?:ו?\s*רבע|and\s+a\s+quarter|و?\s*ربع))(?![\p{L}\p{M}])/iu;
+const fractionOf = suffix => !suffix ? 0 : suffix.groups.half ? 0.5 : 0.25;
+/** "שישיית מים", "2 שישיות מים" and "a six-pack of water" count the bottles, not one package of any size. */
+const PACK_SIZES = new Map([
+  ...[[3, 'שלישי'], [4, 'רביעי'], [5, 'חמישי'], [6, 'שישי'], [8, 'שמיני'], [10, 'עשירי']]
+    .flatMap(([size, stem]) => ['יה', 'ה', 'ית', 'ות'].map(ending => [stem + ending, size])),
+  ['four', 4], ['six', 6], ['eight', 8], ['ten', 10], ['twelve', 12]
+]);
 const UNIT_TOKEN = /[\p{L}\p{M}][\p{L}\p{M}'׳"״.]*/gu;
 const AMOUNT_WORDS = [...WORD_AMOUNTS.keys()].sort((a, b) => b.length - a.length).join('|').replace(/ /g, '\\s+');
 const AMOUNT_NUMBER = String.raw`[+−-]?(?:${DIGIT}+(?:\s+${DIGIT}+)?\s*\/\s*${DIGIT}+|${DECIMAL})`;
@@ -97,6 +135,8 @@ const UNIT_LABEL = String.raw`[\p{L}'׳"״.]+`;
 const AMOUNT_WITH_LABEL = String.raw`(?:(?<number>${AMOUNT_NUMBER})\s*|(?<word>${AMOUNT_WORDS})\s+)(?<unit>${UNIT_LABEL})`;
 const AMOUNT_PREFIX = new RegExp(String.raw`^\s*(?:another\s+|(?:ו[-־]?|و)(?=\p{N}))?${AMOUNT_WITH_LABEL}`, 'iu');
 const LABELED_AMOUNT = new RegExp(String.raw`(?<![\p{L}\p{N}.,/])${AMOUNT_WITH_LABEL}`, 'giu');
+const HEBREW_PACKS = [...PACK_SIZES.keys()].filter(word => /[א-ת]/u.test(word)).join('|');
+const PACK_OF = new RegExp(String.raw`^\s*(?:(?<times>${DIGIT}+|${AMOUNT_WORDS})\s+)?(?:(?<hebrew>${HEBREW_PACKS})(?:\s+של)?|(?<english>${DIGIT}+|four|six|eight|ten|twelve)[-\s]?packs?(?:\s+of)?)(?![\p{L}\p{M}])`, 'iu');
 const RANGE_BOUND = String.raw`(?:${AMOUNT_NUMBER}|${AMOUNT_WORDS})`;
 const RANGE_AMOUNT = new RegExp(
   String.raw`(?<![\p{L}\p{N}.,/])(?:(?<between>between|בין)\s+)?(?<minimum>${RANGE_BOUND})` +
@@ -114,7 +154,15 @@ export const REQUEST_UNITS = ['l', 'ml', 'kg', 'g', 'units', 'unspecified', ...C
 const canonical = value => value.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim();
 const words = value => value.match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
 const hasWords = (text, phrase) => ` ${words(canonical(text)).join(' ')} `.includes(` ${words(canonical(phrase)).join(' ')} `);
-const sourceUnit = unit => LOCALIZED_UNITS.get(canonical(unit)) ?? unit;
+// Arabic is often typed with ه for the final ة ("علبه تونة").
+const sourceUnit = unit => LOCALIZED_UNITS.get(canonical(unit)) ?? LOCALIZED_UNITS.get(canonical(unit).replace(/ه$/u, 'ة')) ?? unit;
+/** The shop unit a unit word means ("jar" is a pack, "גרם" is g), or null when it is not one. */
+export function requestUnit(label) {
+  const unit = sourceUnit(String(label));
+  const measure = parseUnit(unit);
+  return containerType(unit) ?? (!measure || measure.family === 'length' ? null
+    : measure.family === 'count' ? 'units' : { g: ['g', 'kg'], ml: ['ml', 'l'] }[measure.base][measure.factor === 1 ? 0 : 1]);
+}
 const parseSourceUnit = unit => unit && parseUnit(sourceUnit(unit));
 const normalizeSourceAmount = (amount, unit) => normalizeAmount(amount, sourceUnit(unit));
 
@@ -122,12 +170,13 @@ function normalizeNumericText(text) {
   return text.replace(/[٠-٩۰-۹]/gu, digit => String(digit.codePointAt(0) % 16)).replace(/٫/gu, '.');
 }
 
-const isAmountWord = word => WORD_AMOUNTS.has(word) || DUAL_UNITS.has(word);
+const AMOUNT_WORD_PARTS = new Set([...WORD_AMOUNTS.keys()].flatMap(key => key.split(' ')));
+const isAmountWord = word => AMOUNT_WORD_PARTS.has(word) || DUAL_UNITS.has(word);
 
 /** A number word, a dual like "علبتين", or a unit word, with or without a joined "and" (ו, و). */
 function isQuantityWord(word) {
   const value = canonical(word);
-  if (isAmountWord(value) || parseSourceUnit(word)) return true;
+  if (isAmountWord(value) || PACK_SIZES.has(value) || parseSourceUnit(word)) return true;
   const rest = value.replace(/^(?:ו|و)/u, '');
   return rest !== value && rest.length > 1 && (isAmountWord(rest) || Boolean(parseSourceUnit(rest)));
 }
@@ -162,9 +211,14 @@ function bareUnit(source, item, identity) {
   return null;
 }
 
+// Only accept common Hebrew dictation variants in the command before the first product.
+const CART_COMMAND = /^\s*(?:בבקשה\s+)?(?:תוסיף|תוסיפי|להוסיף|תכניסי?)\s+(?:לי\s+)?(?:לעגלה|לעגנה|לסל)(?=\s|[,.:]|$)/u;
+const WANT_TO_MAKE = /^\s*(?:אני\s+)?(?:רוצה|רןצה)\s+לעשות\s*$/u;
+
 function assertGap(text, position, leading) {
   const reasonless = text.replace(RAN_OUT, ' ');
-  const gap = leading ? reasonless.replace(NEW_CART_INTRO, '').replace(SHOPPING_INTRO, '').replace(SHOPPING_LIST_INTRO, '') : reasonless;
+  const gap = leading ? reasonless.replace(CART_COMMAND, '').replace(WANT_TO_MAKE, '')
+    .replace(NEW_CART_INTRO, '').replace(SHOPPING_INTRO, '').replace(SHOPPING_LIST_INTRO, '') : reasonless;
   const unexpected = words(gap).find(word => !SEPARATOR.test(word) && !CLAUSE_INTRO.test(word) &&
     !(leading && (LEAD_IN.test(word) || GREETING.test(word))));
   if (unexpected) throw new Error(`Shopping item coverage leaves ${JSON.stringify(unexpected)} unassigned near character ${position + 1}.`);
@@ -362,16 +416,23 @@ export function assertRequestedQuantity(item, index) {
   const unspecified = item.quantity?.amount === 0;
   const dual = DUAL_PREFIX.exec(source)?.groups.dual;
   if (dual) {
-    const dualUnit = DUAL_UNITS.get(dual);
-    const expected = normalizeAmount(2, dualUnit);
+    const { amount: dualAmount, unit: dualUnit } = DUAL_UNITS.get(dual);
+    const expected = normalizeAmount(dualAmount, dualUnit);
     const container = containerType(dualUnit);
     if (actual?.family !== expected.family || actual.amountBase !== expected.amountBase ||
         (container && item.quantity.unit !== container)) {
-      throw new Error(`Item ${index + 1} changes the explicit quantity ${JSON.stringify(dual)}.${quantityHint(2, dualUnit)}`);
+      throw quantityError(index, dual, dualAmount, dualUnit);
     }
     return;
   }
   const identity = typeof item.product === 'string' && evidencePosition(original, item.product.trim());
+  const pack = packOf(source, identity);
+  if (pack) {
+    if (actual?.family !== 'count' || actual.amountBase !== pack.amount || item.quantity.unit === 'pack') {
+      throw quantityError(index, pack.text, pack.amount, 'units', true);
+    }
+    return;
+  }
   const prefix = AMOUNT_PREFIX.exec(source);
   const prefixAmount = prefix?.groups.number ?? prefix?.groups.word;
   const bareCount = prefix && !/^(?:a|an)$/iu.test(prefixAmount) &&
@@ -408,43 +469,60 @@ export function assertRequestedQuantity(item, index) {
   // An audit has no product field to distinguish a bare count from "7 Up".
   if (!explicitUnit && !identity) return;
   const end = match.index + match[0].length;
-  const half = explicitUnit ? HALF_SUFFIX.exec(source.slice(end)) : null;
-  const amount = (number ? numericAmount(number) : WORD_AMOUNTS.get(canonical(word))) + (half ? 0.5 : 0);
+  const fraction = explicitUnit ? FRACTION_SUFFIX.exec(source.slice(end)) : null;
+  const amount = (number ? numericAmount(number) : WORD_AMOUNTS.get(canonical(word))) + fractionOf(fraction);
   const unit = containerType(sourceUnit(match.groups.unit));
   const expected = normalizeSourceAmount(amount, explicitUnit ? match.groups.unit : 'units');
   // "a box of tea" or "a bottle of water": one package is what an unspecified amount buys anyway.
   const oneContainer = unit && amount === 1 && unspecified;
   if (!oneContainer && (!expected || actual?.family !== expected.family || actual?.amountBase !== expected.amountBase ||
-      (unit && item.quantity.unit !== unit))) {
-    const written = explicitUnit ? original.slice(match.index, end + (half ? half[0].length : 0)).trim() : amountText;
-    throw new Error(`Item ${index + 1} changes the explicit quantity ${JSON.stringify(written)}.${quantityHint(amount, explicitUnit ? match.groups.unit : 'units')}`);
+      (unit ? item.quantity.unit !== unit : containerType(item.quantity.unit) && !namesContainer(original)))) {
+    const written = explicitUnit ? original.slice(match.index, end + (fraction ? fraction[0].length : 0)).trim() : amountText;
+    throw quantityError(index, written, amount, explicitUnit ? match.groups.unit : 'units');
   }
 
-  assertComponentSize(item, unit, source.slice(end + (half ? half[0].length : 0)), index);
+  assertComponentSize(item, unit, source.slice(end + (fraction ? fraction[0].length : 0)), index);
 }
 
-/** The quantity the wording states, so the agent can correct its call in one retry. */
-function quantityHint(amount, unit) {
+/** The number of pieces in "שתי שישיות מים". "6 packs of pasta" stays six packages. */
+function packOf(source, identity) {
+  const match = PACK_OF.exec(source);
+  if (!match || (identity && identity.start < match[0].length)) return null;
+  const { times, hebrew, english } = match.groups;
+  if (english && !times && /\spacks/iu.test(match[0])) return null;
+  const size = PACK_SIZES.get(canonical(hebrew ?? english)) ?? numericAmount(english);
+  const count = !times ? 1 : WORD_AMOUNTS.get(canonical(times)) ?? numericAmount(times);
+  return size > 1 && Number.isInteger(size * count) ? { amount: size * count, text: match[0].trim() } : null;
+}
+
+/** "30 eggs" are not 30 packs, but "3 קולה בפחית" may be three cans. */
+const namesContainer = text => words(canonical(text)).some(word =>
+  containerType(sourceUnit(word)) || (word.startsWith('ב') && containerType(sourceUnit(word.slice(1)))));
+
+/** Names the quantity the wording states, so the call is corrected in one retry or by the caller. */
+function quantityError(index, written, amount, unit, certain = false) {
   const shopUnit = containerType(sourceUnit(unit)) ?? parseSourceUnit(unit)?.aliases[0];
-  return shopUnit && Number.isFinite(amount) ? ` Use amount ${amount}, unit "${shopUnit}".` : '';
+  const known = Boolean(shopUnit) && Number.isFinite(amount);
+  const error = new Error(`Item ${index + 1} changes the explicit quantity ${JSON.stringify(written)}.${known ? ` Use amount ${amount}, unit "${shopUnit}".` : ''}`);
+  return known ? Object.assign(error, { statedQuantity: { index, amount, unit: shopUnit, certain } }) : error;
 }
 
 /** A unit word without a number means one of it, or one and a half with "וחצי" after it. */
 function assertBareUnit(item, source, bare, { actual, unspecified }, index) {
-  const half = HALF_SUFFIX.exec(source.slice(bare.end));
-  const end = bare.end + (half ? half[0].length : 0);
+  const fraction = FRACTION_SUFFIX.exec(source.slice(bare.end));
+  const end = bare.end + (fraction ? fraction[0].length : 0);
   const unit = sourceUnit(bare.text);
   const container = containerType(unit);
   // A container or count word may be plural ("bottles of water", "علب تونة"), so no amount is fine too.
   // A measure word is singular in practice: "קילו עגבניות" is one kilo, as "a kilo" is.
-  if (unspecified && !half && parseSourceUnit(bare.text)?.family === 'count') {
+  if (unspecified && !fraction && parseSourceUnit(bare.text)?.family === 'count') {
     assertComponentSize(item, container, source.slice(end), index);
     return;
   }
-  const expected = normalizeAmount(half ? 1.5 : 1, unit);
+  const expected = normalizeAmount(1 + fractionOf(fraction), unit);
   if (!expected || actual?.family !== expected.family || actual.amountBase !== expected.amountBase ||
       (container && item.quantity.unit !== container)) {
-    throw new Error(`Item ${index + 1} changes the explicit quantity ${JSON.stringify(item.sourceText.slice(bare.start, end).trim())}.${quantityHint(half ? 1.5 : 1, unit)}`);
+    throw quantityError(index, item.sourceText.slice(bare.start, end).trim(), 1 + fractionOf(fraction), unit);
   }
   assertComponentSize(item, container, source.slice(end), index);
 }

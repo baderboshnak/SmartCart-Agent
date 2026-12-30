@@ -24,6 +24,8 @@ describe('spoken requests become checkable text', () => {
     assert.equal(normalizeSpokenRequest('חלב 3 אחוזים'), 'חלב 3%');
     assert.equal(normalizeSpokenRequest('حليب ثلاثة بالمئة'), 'حليب 3%');
     assert.equal(normalizeSpokenRequest('حليب ٣ في المئة'), 'حليب 3%');
+    assert.equal(normalizeSpokenRequest('علبتين من التونة بالماء وكילו سكر'), 'علبتين من التونة بالماء وكيلو سكر', 'one script per word');
+    assert.equal(normalizeSpokenRequest('חלב وخبز'), 'חלב وخبز', 'whole words keep their script');
   });
 
   test('ordinary text is unchanged', () => {

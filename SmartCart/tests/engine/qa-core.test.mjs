@@ -379,12 +379,13 @@ for (const [number, title, purchaseItem, product, count, amount, total, overbuy]
 }
 
 for (const number of [58, 86]) {
-  scenario(number, 'mix fixed package sizes in one exact store', () => {
+  scenario(number, 'fill an item with one product instead of mixing package sizes', () => {
     const result = optimizeBaskets([pricing(mozzarella, [packagedCheese('small', 200, 12), packagedCheese('large', 300, 15)])]);
     const line = result.recommendedBasket.items[0];
-    assert.equal(line.totalPriceIls, 27);
-    assert.deepEqual(line.purchasedQuantity, { amount: 500, unit: 'g' });
-    assert.deepEqual(line.products.map(row => [row.productId, row.packageCount]), [['small', 1], ['large', 1]]);
+    // small + large would cost 27 for exactly 500 g.
+    assert.equal(line.totalPriceIls, 30);
+    assert.deepEqual(line.purchasedQuantity, { amount: 600, unit: 'g' });
+    assert.deepEqual(line.products.map(row => [row.productId, row.packageCount]), [['large', 2]]);
   });
 }
 
@@ -468,7 +469,10 @@ scenario(74, 'very large package counts hit validation and optimizer limits', ()
   const abundant = catalogOffer('single', 'Tiny packet', { price: 5 });
   const safeRange = pricing(huge, [abundant]);
   assert.equal(priceOffer(safeRange).packageCount, 100_000);
-  assert.throws(() => optimizeBaskets([safeRange]), /too many package combinations/iu);
+  assert.equal(optimizeBaskets([safeRange]).recommendedBasket.packageCount, 100_000);
+  const needsMix = pricing(shoppingItem('tiny packets', 100_001, 'units', { maxAmount: 100_001 }),
+    [catalogOffer('pair', 'Tiny packets', { size: 2, price: 5 }), catalogOffer('triple', 'Tiny packets', { size: 3, price: 7 })]);
+  assert.throws(() => optimizeBaskets([needsMix]), /too many package combinations/iu);
   assert.throws(() => pricing(shoppingItem('large', Number.MAX_SAFE_INTEGER, 'units'), [abundant]), /unsupported requested quantity/iu);
 });
 
@@ -527,8 +531,8 @@ function preferredOptions(product, cheap, preferred, preference = 'preferred') {
 
 for (const [number, title, mode, regular, preferred, total, score] of [
   [79, 'cheapest mode rejects a pricier optional preference', 'cheapest', 10, 12, 10, 0],
-  [80, 'balanced mode buys a preference within 15 percent', 'balanced', 100, 110, 110, 1],
-  [81, 'balanced mode declines an excessive premium', 'balanced', 100, 120, 100, 0],
+  [80, 'the default mode does not pay extra for a preference', undefined, 100, 110, 100, 0],
+  [81, 'the default mode takes a preference at the same price', undefined, 100, 100, 100, 1],
   [82, 'preferences-first mode chooses a verified optional preference', 'preferences-first', 100, 120, 120, 1]
 ]) {
   scenario(number, title, () => {
@@ -538,9 +542,9 @@ for (const [number, title, mode, regular, preferred, total, score] of [
   });
 }
 
-scenario(83, 'balanced premium applies to the entire basket', () => {
+scenario(83, 'preferences-first pays for a preference within a complete basket', () => {
   const files = [preferredOptions('milk', 10, 20), countItem('eggs', [['101', 20]]), countItem('bread', [['101', 70]])];
-  const result = optimizeBaskets(files);
+  const result = optimizeBaskets(files, { mode: 'preferences-first' });
   assert.equal(result.cheapestCompleteBasket.totalPriceIls, 100);
   assert.equal(result.recommendedBasket.totalPriceIls, 110);
   assert.equal(result.recommendedBasket.preferencesSatisfied, 1);
@@ -571,7 +575,7 @@ scenario(85, 'very cheap wrong hard brand cannot enter any pricing mode', async 
     ] })
   });
   const file = buildQuantityPriceOptions(match);
-  for (const mode of ['cheapest', 'balanced', 'preferences-first']) {
+  for (const mode of ['cheapest', 'preferences-first']) {
     assert.equal(storeFor(optimizeBaskets([file], { mode })), '101');
   }
 });
@@ -659,7 +663,7 @@ scenario(93, 'complete basket arithmetic reconciles individual lines in cents', 
     total += subtotal;
   }
   assert.equal(total, cents(basket.totalPriceIls));
-  assert.equal(total, 6281);
+  assert.equal(total, 6592);
 });
 
 scenario(94, 'bound input files can be reordered without changing the best basket', () => {

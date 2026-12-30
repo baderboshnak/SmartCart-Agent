@@ -14,8 +14,8 @@ export const dynamic = 'force-dynamic';
 
 function publicSession(session: ShoppingSession) {
   return {
-    messages: session.messages.map(({ id, role, content, kind, options, via, hasPhoto, attachment, createdAt }) => ({
-      id, role, content, kind, ...(options?.length ? { options } : {}), ...(via ? { via } : {}), ...(hasPhoto ? { hasPhoto } : {}),
+    messages: session.messages.map(({ id, role, content, kind, options, form, via, hasPhoto, attachment, createdAt }) => ({
+      id, role, content, kind, ...(options?.length ? { options } : {}), ...(form ? { form } : {}), ...(via ? { via } : {}), ...(hasPhoto ? { hasPhoto } : {}),
       ...(attachment ? { attachment } : {}), createdAt
     })),
     pendingClarification: session.pendingClarification ? {

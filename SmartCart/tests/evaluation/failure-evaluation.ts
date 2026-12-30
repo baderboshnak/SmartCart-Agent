@@ -144,12 +144,12 @@ export async function runFailures(): Promise<EvaluationSection> {
       batches.push(parseMatcherPrompt(args.prompt).candidates.map(product => product.id));
       return batches.length === 1 ? { decisions: response.decisions.slice(0, 1) } : response;
     }, onCheckpoint: async checkpoint => { saved.push(checkpoint.decisions.length); } });
-    return { batches, saved, matched: result.matches.length };
+    return { batches, saved, decided: result.matches.length + result.rejected.length + result.uncertain.length };
   }, actual => {
     assert.deepEqual(actual.batches.map(batch => batch.length), [3, 2]);
     assert.deepEqual(actual.batches[1], actual.batches[0]?.slice(1));
     assert.deepEqual(actual.saved, [1, 3]);
-    assert.equal(actual.matched, 3);
+    assert.equal(actual.decided, 3);
   }, 'matching batch validator');
 
   await check('invalid-json-and-checkpoint', 'Keep successful batches when a later batch exhausts invalid-response retries', 'Save the valid decision, retry the invalid batch twice and surface the failure', async () => {
@@ -197,7 +197,7 @@ export async function runFinalResponses(): Promise<EvaluationSection> {
   assert.ok(offer, `Missing independently selected milk offer ${offerId}.`);
   const fixtureName = 'חלב תנובה 3% שומן 1 ל\' קרטון בד"צ';
   const storeKey = 'rami_levy:7290058140886:001:039';
-  const fixtureStore = 'Rami Levy · store 039';
+  const fixtureStore = 'Rami Levy';
   const input = '2 liters of 3% milk';
   const milkItem = {
     sourceText: input, product: 'milk', coreSearchTerm: 'חלב', quantity: { amount: 2, unit: 'l' },
@@ -267,7 +267,7 @@ export async function runFinalResponses(): Promise<EvaluationSection> {
     { id: 'wrong-size', field: 'size', wrong: 'Size 2 liters per package' },
     { id: 'wrong-unit-price', field: 'unitPrice', wrong: 'Unit price ₪0.01' },
     { id: 'wrong-total', field: 'total', wrong: 'Total ₪0.03' },
-    { id: 'wrong-store', field: 'store', wrong: 'Store Shufersal · store 413' },
+    { id: 'wrong-store', field: 'store', wrong: 'Store Shufersal' },
     { id: 'false-live-stock', field: 'availability', wrong: 'Guaranteed in stock right now' }
   ];
   // Prices, amounts, sizes, stores and stock claims are checked against the verified basket, and a

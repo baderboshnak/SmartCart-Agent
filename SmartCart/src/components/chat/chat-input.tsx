@@ -80,7 +80,7 @@ export function ChatInput({ onSend, onStop, running, disabled, voiceActive, onVo
       <textarea
         id="chat-input"
         ref={ref}
-        dir="auto"
+        dir={value ? 'auto' : undefined}
         rows={1}
         value={value}
         maxLength={MAX_LENGTH}

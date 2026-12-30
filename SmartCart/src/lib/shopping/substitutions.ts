@@ -1,32 +1,39 @@
 import type { Db } from 'mongodb';
 import type { CatalogRecord, ConstraintEvidence, EngineItem, RequirementCheck } from '@engine/engine-types.mjs';
-import type { MatchResults } from '@engine/smartcart-matcher.mjs';
 import { buildQuantityPriceOptions, type PurchaseOption } from '@engine/smartcart-quantity-price.mjs';
 import { containerType, normalizeAmount, normalizeRequestedQuantity } from '@engine/smartcart-package.mjs';
 import { corroborateRequirement, corroborateSizeRequirement, isKnownBrand } from '@engine/smartcart-requirement-evidence.mjs';
-import { tokenize } from '@engine/smartcart-search.mjs';
+import { catalogNameWords, searchWords, websiteSearchWords, wordMatches } from '@engine/smartcart-search.mjs';
+import type { MatchRelation, MatchResults } from '@engine/smartcart-matcher.mjs';
 import { storeDisplayName, storeKeyOf } from '@/lib/catalog/normalize';
 import { isStoreRetailer } from '@/lib/checkout/types';
 import { supplierProducts } from '@/lib/catalog/supplier-products';
-import { isActiveStore } from '@/lib/catalog/production-stores';
+import { activeStoreKeys, isActiveStore } from '@/lib/catalog/production-stores';
 import { siteGroup, supplierRanking } from '@/lib/catalog/supplier-search';
 import { findProducts, findProductsByIds } from '@/lib/db/products.repository';
+import { getCachedDecisions } from '@/lib/db/match-cache.repository';
 import { findStores } from '@/lib/db/stores.repository';
+import { getServerEnv } from '@/lib/env';
 import { ValidationError } from '@/lib/shared/errors';
 import { SPLIT_STORE_KEY, type Cart, type CartItem, type Quantity } from '@/lib/shared/types';
 import { engineItemCore } from '@/lib/shopping/engine-items';
+import { matchCacheKey, matchItemKey } from '@/lib/shopping/matching';
 import { isCalculationFresh, shownBaskets } from '@/lib/shopping/optimizer';
 
 // Substitutes for one cart line: other products the customer can pick in one store, priced for the
 // line's quantity with the same package math as the basket. Products that do not prove a required
 // attribute are still offered (labelled), because picking one is the customer's explicit choice;
 // that requirement is then dropped from the line.
+// Suggestions are only products of the same kind: pricing the cart already had Gemini say how each
+// candidate relates to the request, and those saved answers decide here, without a new model call.
+// The customer's own words search more widely.
 
 export interface StoreSubstitute {
   id: string;
   name: string;
   storeKey: string;
-  packageCount: number;
+  /** Null for products sold by weight: the store weighs them, so the price is an estimate. */
+  packageCount: number | null;
   packageLabel: string;
   totalPriceIls: number;
   /** Requirements of the line this product does not prove (dropped if the customer picks it). */
@@ -48,7 +55,7 @@ export interface SubstituteList {
 
 // Checking a product on the store's website: Rami Levy answers for many barcodes at once,
 // Shufersal needs one request per product.
-const ONLINE_CHECKS = { rami_levy: 16, shufersal: 8 } as const;
+const ONLINE_CHECKS = { rami_levy: 100, shufersal: 8 } as const;
 
 /** Keep substitutes confirmed by the retailer's own online catalog, in the same order. */
 async function soldOnline<T extends StoreSubstitute>(
@@ -61,8 +68,15 @@ async function soldOnline<T extends StoreSubstitute>(
   const offers = await supplierProducts(db, pool.map(entry => entry.id), { fresh: true, signal: AbortSignal.timeout(5_000) });
   return pool.filter(entry => {
     const offer = offers[entry.id]?.offer;
-    return offer?.stock === 'inStock' && (offer.purchaseLimit === undefined || entry.packageCount <= offer.purchaseLimit);
+    return offer?.stock === 'inStock' && (offer.purchaseLimit === undefined || (entry.packageCount ?? 0) <= offer.purchaseLimit);
   });
+}
+
+/** Leave out what Rami Levy's website does not sell now: about half of its price list. */
+async function withoutUnavailable<T extends StoreSubstitute>(db: Db, storeKey: string, substitutes: T[]): Promise<T[]> {
+  if (!activeStoreKeys() || !storeKey.startsWith('rami_levy:') || !substitutes.length) return substitutes;
+  const offers = await supplierProducts(db, substitutes.map(entry => entry.id), { signal: AbortSignal.timeout(4_000) }).catch(() => null);
+  return offers ? substitutes.filter(entry => entry.current || offers[entry.id]?.offer?.stock !== 'outOfStock') : substitutes;
 }
 
 const MILK = /(?<!\p{L})(?:חלב|(?:משקה|משקאות)\s+(?:סויה|שיבולת שועל|שקדים|אורז)|milk|حليب|لبن|молок\p{L}*)(?!\p{L})/iu;
@@ -140,12 +154,13 @@ function unmetRequirements(item: CartItem, record: CatalogRecord): string[] {
   return item.requirements.filter(value => catalogCheck(core, record, value, 'REQUIREMENT').result !== 'MET');
 }
 
-/** Fixed-package purchase options for these products, priced for the line's quantity. */
+/** Purchase options for these products, priced for the line's quantity; an estimate for products sold by weight. */
 function priceFor(item: CartItem, records: CatalogRecord[]): PurchaseOption[] {
   if (!records.length) return [];
   const priced = buildQuantityPriceOptions(approvedCatalogMatches(withoutRequirements(item), records));
   return priced.stores.flatMap(entry => entry.options).filter(option =>
-    option.status === 'CALCULATED_FIXED_PACKAGES' && option.packageCount !== null && option.totalPriceIls !== null
+    option.totalPriceIls !== null && (option.type === 'WEIGHTED' ? option.quantityToPurchase !== null
+      : option.status === 'CALCULATED_FIXED_PACKAGES' && option.packageCount !== null)
   );
 }
 
@@ -174,9 +189,26 @@ function currentProductIds(cart: Cart, itemId: string): Set<string> {
   return new Set(parts.flatMap(part => part.items.filter(line => line.itemIndex === index).flatMap(line => line.products.map(product => product.productId))));
 }
 
-function queryWords(query: string): string[] {
+function queryWords(query: string, words = searchWords): string[] {
   // Numbers stay ("1%" is tokenized as "1"): fat percentages and sizes matter.
-  return [...new Set(tokenize(query).filter(word => (word.length >= 2 || /^\d/u.test(word)) && !STOP_WORDS.has(word)))].slice(0, 8);
+  return [...new Set(words(query).filter(word => (word.length >= 2 || /^\d/u.test(word)) && !STOP_WORDS.has(word)))].slice(0, 8);
+}
+
+/** Letter words of the customer's query that a product name has. */
+function namedWords(record: CatalogRecord, letterWords: string[]): number {
+  const name = catalogNameWords(record.name);
+  return letterWords.filter(word => name.some(entry => wordMatches(entry, word))).length;
+}
+
+/**
+ * A store's own search fills a short result with products that have nothing to do with the words
+ * (toothpaste for "פנה"). Once a few products do have them, only products sharing a word stay.
+ */
+export function withoutSearchFiller(records: CatalogRecord[], query: string): CatalogRecord[] {
+  const letterWords = queryWords(query).filter(word => /\p{L}/u.test(word));
+  const named = records.map(record => namedWords(record, letterWords));
+  if (named.filter(shared => shared === letterWords.length).length < 3) return records;
+  return records.filter((_, index) => named[index]! > 0);
 }
 
 interface Relevance {
@@ -189,7 +221,7 @@ interface Relevance {
 }
 
 function relevanceScore(record: CatalogRecord, relevance: Relevance): number {
-  const tokens = tokenize(record.name);
+  const tokens = catalogNameWords(record.name);
   const position = tokens.slice(0, 3).findIndex(word => relevance.head.has(word));
   const head = position === -1 ? 0 : 3 - position;
   const overlap = Math.min(4, tokens.filter(word => relevance.words.has(word)).length);
@@ -197,15 +229,65 @@ function relevanceScore(record: CatalogRecord, relevance: Relevance): number {
   return head * 2 + overlap + family;
 }
 
+/** The line as it was matched when the cart was priced: a picked product hides the original request. */
+function requestedItem(item: CartItem): CartItem {
+  const { catalogProductCode: _picked, original, ...line } = item;
+  return original ? { ...line, ...original } : line;
+}
+
+/** How each product relates to the request, from the answers saved when carts were priced. */
+async function savedRelations(db: Db, item: CartItem, records: CatalogRecord[]): Promise<Map<string, MatchRelation>> {
+  const itemKey = matchItemKey(engineItemCore(requestedItem(item)), getServerEnv().GEMINI_MODEL);
+  const decisions = await getCachedDecisions(db, records.map(record => matchCacheKey(itemKey, record)));
+  return new Map([...decisions.values()].map(({ productId, decision }) => [productId, decision.relation]));
+}
+
+/** The name starts with the whole phrase's product word ("חלב תנובה"), not "body wash with milk". */
+function namedLike(record: CatalogRecord, phrases: string[][]): boolean {
+  const name = catalogNameWords(record.name);
+  const first = name.findIndex(word => /\p{L}/u.test(word) && !isKnownBrand(word));
+  return phrases.some(phrase => {
+    const head = phrase.find(word => /\p{L}/u.test(word));
+    return head !== undefined && first !== -1 && wordMatches(name[first]!, head) &&
+      phrase.every(word => name.some(entry => wordMatches(entry, word)));
+  });
+}
+
+/**
+ * Whether to suggest a product for a line without being asked for it by name. "The same product"
+ * always fits. A variant fits only when the line has requirements, because then it is usually the
+ * same product without one of them (3% milk of another brand); with no requirements a variant is
+ * something else (pickles for cucumbers). A product nobody judged yet is judged by its name.
+ * With a wider `kind`, variants of that kind fit too.
+ */
+export function isSuggestion(record: CatalogRecord, item: CartItem, relation: MatchRelation | undefined, family: string | null, kind?: string[]): boolean {
+  if (relation === 'SAME_PRODUCT') return true;
+  if (relation && relation !== 'UNCLEAR' && !(relation === 'SPECIAL_VARIANT' && (kind || requestedItem(item).requirements.length))) return false;
+  const size = normalizeAmount(record.package?.quantity, record.package?.unit)?.family;
+  if (family && size !== family) return false;
+  return namedLike(record, kind ? [kind, ...suggestionPhrases(item)] : suggestionPhrases(item));
+}
+
+function suggestionPhrases(item: CartItem): string[][] {
+  return [...item.searchTerms, requestedItem(item).product].map(searchWords).filter(words => words.length > 0);
+}
+
+/** What the product is, without brand and size: "גבינת מוצרלה מגורדת 200 גרם יורו" -> "גבינת מוצרלה". */
+function productKind(item: CartItem): string[] {
+  return searchWords(requestedItem(item).product).filter(word => /^\p{L}{2,}$/u.test(word) && !isKnownBrand(word)).slice(0, 2);
+}
+
 function lineFamily(item: CartItem, current: CatalogRecord | undefined): string | null {
   const requested = item.quantity.unit === 'unspecified' ? null : normalizeRequestedQuantity(item.quantity);
-  if (requested && containerType(item.quantity.unit) !== 'pack') return requested.family;
-  return current ? normalizeAmount(current.package?.quantity, current.package?.unit)?.family ?? null : null;
+  const bought = current ? normalizeAmount(current.package?.quantity, current.package?.unit)?.family ?? null : null;
+  if (!requested || containerType(item.quantity.unit) === 'pack') return bought;
+  // "1 unit" of a 200 g bag counts packages, so compare with what is bought.
+  return requested.family === 'count' ? bought : requested.family;
 }
 
 /** The words to search the store's own website with: the customer's words, or the line's main search term. */
 function siteQuery(item: CartItem, query: string | null): string {
-  if (query) return queryWords(query).join(' ');
+  if (query) return queryWords(query, websiteSearchWords).join(' ');
   return item.original ? item.original.product : (item.searchTerms[0] ?? item.product);
 }
 
@@ -222,13 +304,17 @@ async function candidates(db: Db, item: CartItem, storeKey: string, query: strin
       findProducts(db, { terms: [words.slice(0, 6).join(' ')], storeKeys: [storeKey], limit: 300 }),
       letterWords.length ? findProducts(db, { terms: letterWords, storeKeys: [storeKey], limit: 800 }) : Promise.resolve({ products: [] })
     ]);
-    return { records: [...exact.products, ...any.products], relevance };
+    // Once a few products have every word, the ones sharing just one of them are only noise.
+    const named = any.products.filter(record => namedWords(record, letterWords) === letterWords.length);
+    return { records: [...exact.products, ...(named.length >= 3 ? named : any.products)], relevance };
   }
-  const phrases = [...item.searchTerms, item.original?.product ?? item.product].map(tokenize);
+  const phrases = suggestionPhrases(item);
   const terms = [...new Set(phrases.map(words => words.find(word => /\p{L}/u.test(word))).filter((word): word is string => Boolean(word)))].slice(0, 4);
-  const relevance = { head: new Set(terms), words: new Set([...phrases.flat(), ...(current ? tokenize(current.name) : [])]), family };
+  const relevance = { head: new Set(terms), words: new Set([...phrases.flat(), ...(current ? searchWords(current.name) : [])]), family };
   if (!terms.length) return { records: [], relevance };
-  const { products } = await findProducts(db, { terms, storeKeys: [storeKey], limit: 800 });
+  const kind = productKind(item);
+  const searches = [...phrases.slice(0, 8), ...(kind.length ? [kind] : [])].map(words => words.slice(0, 6).join(' '));
+  const { products } = await findProducts(db, { terms: [...new Set(searches)], storeKeys: [storeKey], limit: 800 });
   return { records: products, relevance };
 }
 
@@ -251,9 +337,19 @@ export async function itemSubstitutes(db: Db, cart: Cart, input: { itemId: strin
   ]);
   const sitePosition = (id: string) => site.rank.get(id) ?? Number.POSITIVE_INFINITY;
   const unavailable = new Set(item.unavailableProductIds);
-  const unique = [...new Map([...site.records, ...records]
-    .filter(record => !record.package?.isWeighted && !unavailable.has(record._id))
+  const found = [...new Map([...site.records, ...records]
+    .filter(record => !unavailable.has(record._id))
     .map(record => [record._id, record])).values()];
+  const relations = query ? new Map<string, MatchRelation>() : await savedRelations(db, item, found);
+  const family = lineFamily(item, currentRecord);
+  const suggested = (kind?: string[]) => found.filter(record =>
+    current.has(record._id) || isSuggestion(record, item, relations.get(record._id), family, kind));
+  let unique = query ? withoutSearchFiller(found, query) : suggested();
+  // An exact product name matches only itself: then look for the same kind of product.
+  if (!query && unique.length < 4) {
+    const kind = productKind(item);
+    if (kind.length === 2) unique = [...new Set([...unique, ...suggested(kind)])];
+  }
   // Price only the most relevant candidates: pricing is cheap, but hundreds of names are not useful.
   const ranked = unique.map(record => ({ record, score: relevanceScore(record, relevance) }))
     .sort((a, b) => sitePosition(a.record._id) - sitePosition(b.record._id) || b.score - a.score)
@@ -268,8 +364,9 @@ export async function itemSubstitutes(db: Db, cart: Cart, input: { itemId: strin
       id: option.productId,
       name: option.productName,
       storeKey: option.storeKey,
-      packageCount: option.packageCount!,
-      packageLabel: `${option.package.quantity} ${option.package.unit}`,
+      packageCount: option.type === 'WEIGHTED' ? null : option.packageCount,
+      packageLabel: option.type === 'WEIGHTED'
+        ? `${option.quantityToPurchase!.amount} ${option.quantityToPurchase!.unit}` : `${option.package.quantity} ${option.package.unit}`,
       totalPriceIls: option.totalPriceIls!,
       unmetRequirements: unmetRequirements(item, record),
       preferencesMet: option.preferencesMet,
@@ -296,7 +393,7 @@ export async function itemSubstitutes(db: Db, cart: Cart, input: { itemId: strin
     a.totalPriceIls - b.totalPriceIls);
 
   const onlineOnly = Boolean(input.onlineOnly);
-  const offered = onlineOnly ? await soldOnline(db, storeKey, substitutes, byId) : substitutes;
+  const offered = onlineOnly ? await soldOnline(db, storeKey, substitutes, byId) : await withoutUnavailable(db, storeKey, substitutes);
   return {
     itemId: item.id,
     storeKey,
@@ -326,7 +423,6 @@ export async function substituteChoice(db: Db, cart: Cart, itemId: string, produ
   if (!product) throw new ValidationError('This product is no longer in the catalog.');
   const stores = await substituteStores(db, cart);
   if (!stores.includes(storeKeyOf(product))) throw new ValidationError('This product is from a store SmartCart does not compare.');
-  if (product.package?.isWeighted) throw new ValidationError('Products sold by weight cannot be picked automatically.');
   const quantity = keepMilkAmount ? milkReplacementQuantity(cart, item) : undefined;
   const options = priceFor(quantity ? { ...item, quantity } : item, [product]);
   if (!options.length) {

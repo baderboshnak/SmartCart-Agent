@@ -27,7 +27,17 @@ export interface WizStoreHandoff {
   addManually: string[];
   replacesExistingCart: boolean;
   stockIssues?: BasketStockIssue[];
+  /** Products (ids) the customer asked to keep that the store no longer supplies. */
+  notKept?: string[];
   validUntil?: number;
+}
+
+/** A product moved to this retailer earlier that the customer keeps, although the basket no longer has it. */
+export interface KeptProduct {
+  productCode: string | null;
+  productName: string;
+  packageCount: number;
+  package: { isWeighted: boolean };
 }
 
 /** Record every issue against the SmartCart item that needs a replacement. */
@@ -66,9 +76,12 @@ export function wizStoreCartLinkKey(): string | undefined {
   return process.env.SMARTCART_WIZSTORE_CART_LINK_KEY?.trim() || process.env.SMARTCART_KESHET_CART_LINK_KEY?.trim();
 }
 
-/** Build a link only for the verified basket shown to this customer. */
+/**
+ * Build a link only for the verified basket shown to this customer. `kept` adds products from an earlier
+ * move, for a retailer whose link replaces the whole cart; the basket's own quantities win.
+ */
 export async function prepareWizStoreHandoff(cart: Cart, expectedRevision: number, storeKey: string,
-  key: string, fetchImpl = fetch, excludedProductIds?: ReadonlySet<string>): Promise<WizStoreHandoff> {
+  key: string, fetchImpl = fetch, kept: KeptProduct[] = []): Promise<WizStoreHandoff> {
   if (cart.revision !== expectedRevision) throw new ConflictError();
   const basket = shownBaskets(cart).parts.find(part => part.storeKey === storeKey);
   const retailer = basket && wizStoreRetailer(basket.retailer);
@@ -76,8 +89,9 @@ export async function prepareWizStoreHandoff(cart: Cart, expectedRevision: numbe
 
   const addManually = new Set<string>();
   const quantities = new Map<string, number>();
-  for (const product of basket.items.flatMap(item => item.products)) {
-    if (excludedProductIds?.has(product.productId)) continue;
+  const basketProducts = basket.items.flatMap(item => item.products);
+  const basketCodes = new Set(basketProducts.map(product => product.productCode));
+  for (const product of [...basketProducts, ...kept.filter(entry => !basketCodes.has(entry.productCode))]) {
     const code = product.productCode;
     if (product.package.isWeighted || !code || !/^\d{1,18}$/u.test(code) ||
         !Number.isSafeInteger(product.packageCount) || product.packageCount < 1) {

@@ -147,6 +147,8 @@ interface Run {
   view: CartView;
   turns: Array<{ message: string; outcome: string; reply: string; error?: string }>;
   evidence: ItemEvidence[];
+  /** Tool calls Gemini had to correct, with the reason. */
+  rejectedCalls: string[];
 }
 
 /** What one cart item searched for and Gemini's verdicts on the products found. */
@@ -163,8 +165,9 @@ interface ItemEvidence {
  * A debug trace kept in memory: the pipeline's "Search for" and "Product checks for" details,
  * so the report shows why an item found nothing or why one product was chosen over another.
  */
-function evidenceTrace(): { trace: TerminalTrace; items: Map<string, ItemEvidence> } {
+function evidenceTrace(): { trace: TerminalTrace; items: Map<string, ItemEvidence>; rejectedCalls: string[] } {
   const items = new Map<string, ItemEvidence>();
+  const rejectedCalls: string[] = [];
   const entry = (name: string) => {
     if (!items.has(name)) items.set(name, { item: name });
     return items.get(name)!;
@@ -176,6 +179,7 @@ function evidenceTrace(): { trace: TerminalTrace; items: Map<string, ItemEvidenc
   const trace = Object.assign(() => {}, {
     mode: 'on' as const,
     detail(step: string, content: unknown) {
+      if (/^tool \S+: (?:failed|Gemini's arguments were rejected)/u.test(step)) rejectedCalls.push(`${step} ${JSON.stringify(content)}`.slice(0, 900));
       const search = /^Search for "(.+)": (\d+) candidates/u.exec(step);
       if (search) Object.assign(entry(search[1]!), { searchTerms: (content as { searchTerms?: string[] } | null)?.searchTerms, candidates: Number(search[2]) });
       const checks = /^Product checks for "(.+)":/u.exec(step);
@@ -185,7 +189,7 @@ function evidenceTrace(): { trace: TerminalTrace; items: Map<string, ItemEvidenc
       }
     }
   }) as TerminalTrace;
-  return { trace, items };
+  return { trace, items, rejectedCalls };
 }
 
 /** One line per item for the console: what it searched and what was accepted or turned down. */
@@ -206,7 +210,7 @@ async function runScenario(scenario: Scenario, live: null | { model: AgentModel;
   const sessionId = (await createSession(db)).session._id;
   const scripted = controlledMatcher(labelledProducts(scenario));
   const turns: Run['turns'] = [];
-  const { trace, items } = evidenceTrace();
+  const { trace, items, rejectedCalls } = evidenceTrace();
   let final: RunAgentResult | undefined;
   for (const turn of scenario.turns) {
     final = await runShoppingAgent({
@@ -220,7 +224,7 @@ async function runScenario(scenario: Scenario, live: null | { model: AgentModel;
     turns.push({ message: turn.message, outcome: final.status, reply: final.message.content, ...(error ? { error } : {}) });
   }
   const cart = (await getCart(db, sessionId))!;
-  return { final: final!, cart, view: toCartView(cart), turns, evidence: [...items.values()] };
+  return { final: final!, cart, view: toCartView(cart), turns, evidence: [...items.values()], rejectedCalls };
 }
 
 const EMPTY_CART = /cart is empty|העגלה שלך ריקה|سلة المشتريات فارغة/iu;
@@ -369,7 +373,7 @@ async function main() {
           replies: run.turns.map(turn => turn.reply),
           evidence: run.evidence
         },
-        logs: problems.length ? [...problems, ...describeEvidence(run.evidence)] : undefined,
+        logs: problems.length ? [...problems, ...run.rejectedCalls, ...describeEvidence(run.evidence)] : undefined,
         metrics: {
           language: scenario.language, geminiCalls: after.calls - before.calls,
           inputTokens: after.inputTokens - before.inputTokens, outputTokens: after.outputTokens - before.outputTokens,

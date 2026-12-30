@@ -7,6 +7,7 @@ import { toFunctionDeclarations } from '@/lib/agent/loop';
 import { createShoppingTools } from '@/lib/agent/tools';
 import { contentHash, offerIdentity, toCatalogRecord, toProductDocument } from '@/lib/catalog/normalize';
 import { validateCatalogRecords } from '@/lib/catalog/import';
+import { normalizeSupplierQuery } from '@/lib/catalog/supplier-search';
 import type { Cart } from '@/lib/shared/types';
 import { applyCartOperations, formatQuantity } from '@/lib/shopping/cart-ops';
 import { toEngineItems } from '@/lib/shopping/engine-items';
@@ -16,7 +17,7 @@ import { catalogFixture, cartItem } from '../helpers/fixtures';
 
 function emptyCart(): Cart {
   const now = new Date('2026-11-19T10:00:00Z');
-  return { _id: 'cart_x', sessionId: 's', revision: 3, itemsVersion: 5, mode: 'balanced', maxPremiumPct: 15, budget: null, items: [], recipePlans: [], selectedStoreKey: null, calculation: null, createdAt: now, updatedAt: now, expiresAt: now };
+  return { _id: 'cart_x', sessionId: 's', revision: 3, itemsVersion: 5, mode: 'cheapest', budget: null, items: [], recipePlans: [], selectedStoreKey: null, calculation: null, createdAt: now, updatedAt: now, expiresAt: now };
 }
 
 describe('cart operations', () => {
@@ -54,10 +55,9 @@ describe('cart operations', () => {
   test('selecting a store does not invalidate the calculation; mode changes do', () => {
     const cart = { ...emptyCart(), items: [cartItem({ product: 'milk', searchTerms: ['חלב'], quantity: { amount: 1, unit: 'l' } })] };
     assert.equal(applyCartOperations(cart, [{ op: 'select_store', storeKey: 'a:b:c:d' }]).calculationAffected, false);
-    const mode = applyCartOperations(cart, [{ op: 'set_mode', mode: 'cheapest' }]);
+    const mode = applyCartOperations(cart, [{ op: 'set_mode', mode: 'preferences-first' }]);
     assert.equal(mode.calculationAffected, true);
-    assert.equal(mode.cart.mode, 'cheapest');
-    assert.throws(() => applyCartOperations(cart, [{ op: 'set_mode', mode: 'balanced', maxPremiumPct: 150 }]), /maxPremiumPct/u);
+    assert.equal(mode.cart.mode, 'preferences-first');
   });
 
   test('recipe ingredients become cart items; optional ones stay in the plan only', () => {
@@ -87,17 +87,24 @@ describe('cart operations', () => {
 
 describe('MongoDB search filter', () => {
   test('mirrors the engine: exact tokens under 4 characters, prefixes from 4, phrases ORed', () => {
+    // The same word with an apostrophe in the name, whose stored words split there.
+    const withGeresh = (ending: string | { $regex: string }, before: string, after: string) => ({ $and: [
+      { searchTokens: ending }, { name: { $regex: `(^|[^\\p{L}])${before}['’‘׳´\`]?${after}` } }
+    ] });
     const filter = buildSearchFilter(searchPhrases(['חלב', 'מוצרלה מגורדת']));
     assert.deepEqual(filter, { $or: [
       { $and: [{ $or: [{ searchTokens: 'חלב' }, { searchTokens: { $in: ['חלבים', 'חלבות'] } }] }] },
       { $and: [
-        { $or: [{ searchTokens: { $regex: '^מוצרלה' } }, { searchTokens: { $regex: '^מוצרל' } }] },
-        { searchTokens: { $regex: '^מגורדת' } }
+        { $or: [
+          { searchTokens: { $regex: '^מוצרלה' } }, { searchTokens: { $regex: '^מוצרל' } }, { searchTokens: { $regex: '^מוצארלה' } },
+          withGeresh({ $regex: '^רלה' }, 'מוצ', 'רלה')
+        ] },
+        { $or: [{ searchTokens: { $regex: '^מגורדת' } }, withGeresh({ $regex: '^ורדת' }, 'מג', 'ורדת')] }
       ] }
     ] });
     const scoped = buildSearchFilter(searchPhrases(['ביצים']), ['shufersal:1:2:3']);
     assert.deepEqual(scoped, { $and: [
-      { $and: [{ $or: [{ searchTokens: { $regex: '^ביצים' } }, { searchTokens: { $in: ['ביץ', 'ביצה', 'ביצי', 'ביצות'] } }] }] },
+      { $and: [{ $or: [{ searchTokens: { $regex: '^ביצים' } }, { searchTokens: { $in: ['ביץ', 'ביצה', 'ביצי', 'ביצות'] } }, withGeresh('ים', 'ביצ', 'ים')] }] },
       { storeKey: { $in: ['shufersal:1:2:3'] } }
     ] });
     assert.deepEqual(buildSearchFilter(searchPhrases(['milk'])), { $and: [{ searchTokens: { $regex: '^milk' } }] });
@@ -107,7 +114,9 @@ describe('MongoDB search filter', () => {
   test('a Hebrew word also finds its other singular and plural forms, in both search engines', () => {
     const finds: Array<[string, string]> = [
       ['עגבניה', 'עגבניות'], ['עגבניות', 'עגבניה'], ['עגבנייה', 'עגבניות'], ['בצלים', 'בצל'], ['בצל', 'בצלים'],
-      ['ביצה', 'ביצים'], ['ביצים', 'ביצה'], ['לימון', 'לימונים'], ['מלפפונים', 'מלפפון'], ['תפוחים', 'תפוחי']
+      ['ביצה', 'ביצים'], ['ביצים', 'ביצה'], ['לימון', 'לימונים'], ['מלפפונים', 'מלפפון'], ['תפוחים', 'תפוחי'],
+      ['חלות', 'חלה'], ['חלה', 'חלות'], ['דגים', 'דג'], ['דג', 'דגים'], ['נר', 'נרות'], ['מצות', 'מצה'],
+      ['ריבה', 'ריבת'], ['חמאה', 'חמאת'], ['עוגה', 'עוגת'], ['גבינה', 'גבינת'], ['משחה', 'משחת']
     ];
     for (const [term, name] of finds) assert.ok(wordMatches(name, term), `"${term}" should find "${name}"`);
     // Short stems list whole words, so a different product that shares a stem is not found.
@@ -116,6 +125,40 @@ describe('MongoDB search filter', () => {
     }
     const catalog = [{ ...catalogFixture[0]!, name: 'עגבניות שרי 500 גרם' }];
     assert.equal(searchCatalog(catalog, { searchTerms: ['עגבניה'] }).totalCandidates, 1);
+  });
+
+  test('a word the stores spell in two ways is found in either spelling', () => {
+    for (const [term, name] of [['איטריות', 'אטריות'], ['אטריות', 'איטריות'], ['שיבולת', 'שבולת'], ['וופל', 'ופלים'],
+      ['ופלים', 'וופל'], ['עפרונות', 'עיפרון'], ['פטריות', 'פיטריות'], ['קטשאפ', 'קטשופ'], ['שתיה', 'שתייה'],
+      ['ריבה', 'קונפיטורת'], ['קונפיטורה', 'ריבת'], ['חיתולים', 'טיטולים'], ['טיטול', 'חיתולי']]) {
+      assert.ok(wordMatches(name!, term!), `"${term}" should find "${name}"`);
+    }
+    // "ופלפל" is "and pepper"; a diaper is not a cat.
+    for (const [term, name] of [['וופל', 'ופלפל'], ['ופלים', 'ופלפל'], ['חיתולים', 'חתולים']]) {
+      assert.ok(!wordMatches(name!, term!), `"${term}" should not find "${name}"`);
+    }
+  });
+
+  test('a word with an apostrophe is found with and without it, in both directions', () => {
+    const product = (name: string) => ({ ...catalogFixture[0]!, name });
+    for (const [term, name] of [["צ'ילי", 'צילי מתוק 700 גרם'], ['צילי מתוק', "רוטב צ'ילי מתוק 290 מ\"ל"], ["ג'חנון", 'גחנון צנעני 900 גרם'],
+      ['גחנון', 'ג׳חנון חמסי'], ["ג'ל כביסה", 'גל כביסה בייבי 3ל'], ['קפוצינו', "אייס קפוצ'ינו 250 מל"], ["ג'ינג'ר", 'גינגר טחון']]) {
+      assert.equal(searchCatalog([product(name!)], { searchTerms: [term!] }).totalCandidates, 1, `"${term}" should find "${name}"`);
+    }
+    // "ג'ל" is not every name with a "5 ג" and a "1 ל" in it.
+    assert.equal(searchCatalog([product('אבקה 5 ג 1 ל')], { searchTerms: ["ג'ל"] }).totalCandidates, 0);
+    // The store's website needs the apostrophe: "ג ל כביסה" returned washing machines.
+    assert.equal(normalizeSupplierQuery('ג׳ל כביסה 3 ליטר'), "ג'ל כביסה 3 ליטר");
+  });
+
+  test('a product is also found by the name the price lists use for it', () => {
+    for (const [term, name] of [['סבון כלים', 'נוזל כלים לימון 750 מל'], ['סבון כלים לימון', 'נוזל כלים לימון 750 מל'], ['שמנת מתוקה', 'שמנת להקצפה 38%'],
+      ['חלב סויה', 'משקה סויה 1 ליטר'], ['נייר כסף', 'רדיד אלומיניום 30 מטר'], ['ארטיקים', 'שלגון וניל'], ['מלפפונים חמוצים', 'מלפפון במלח 7-9'],
+      ['רסק עגבניות', 'ר.עגבניות22% 100 ב.יהודה'], ['שיבולת שועל', 'קוואקר עבה 500ג'], ['מלוואח', 'מלאווח קפוא']]) {
+      assert.equal(searchCatalog([{ ...catalogFixture[0]!, name: name! }], { searchTerms: [term!] }).totalCandidates, 1, `"${term}" should find "${name}"`);
+    }
+    // The other words of the phrase still count.
+    assert.equal(searchCatalog([{ ...catalogFixture[0]!, name: 'נוזל כלים תפוח 750 מל' }], { searchTerms: ['סבון כלים לימון'] }).totalCandidates, 0);
   });
 
   test('tokenization splits attached numbers like the engine', () => {
@@ -167,7 +210,7 @@ describe('agent tool declarations', () => {
     assert.deepEqual(declarations.map(declaration => declaration.name), [
       'addMealMenu', 'addTravelBreakfast', 'setMoveInBasket', 'reviewReceipt', 'compareBasketPromotions', 'compareProduceWaste', 'createToppingPoll', 'findRememberedProduct', 'offerPhotoMeal', 'restorePreviousCart', 'compareCheaperBasket', 'findStockAlternatives', 'getCurrentCart', 'addItems', 'addRecipe', 'resizeShoppingPlan', 'removeItems', 'setQuantity', 'setConstraints', 'setSearchTerms',
       'replaceProduct', 'resetProduct', 'setShoppingMode', 'setBudget', 'selectStore', 'clearCart',
-      'searchProducts', 'matchProducts', 'calculatePurchaseOptions', 'optimizeBasket', 'compareStores', 'explainRecommendation', 'rememberPantryItems', 'rememberBrandPreference', 'offerShoppingChoices', 'requestClarification'
+      'searchProducts', 'matchProducts', 'calculatePurchaseOptions', 'optimizeBasket', 'compareStores', 'offerBasketTransfer', 'explainRecommendation', 'rememberPantryItems', 'rememberBrandPreference', 'offerShoppingChoices', 'requestClarification'
     ]);
     for (const declaration of declarations) walk(declaration.parametersJsonSchema, declaration.name!);
     // Tools that accept looser input declare the strict shape, not the preprocessing.

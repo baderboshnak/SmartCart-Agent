@@ -104,12 +104,12 @@ describe('SmartCart over HTTP', { skip }, () => {
     assert.equal(icon.readUInt16LE(4), 3);
   });
 
-  test('Vercel advertises in-app linking when checkout is configured and validates credentials before contacting a store', async () => {
+  test('both stores open through the basket link, so in-app sign-in is not offered; a malformed login is still rejected', async () => {
     const created = await call('/api/sessions', { method: 'POST' });
     const cookie = created.headers.get('set-cookie')!.split(';')[0]!;
     const checkout = await call('/api/checkout', { cookie });
     assert.equal(checkout.status, 200);
-    assert.equal((await checkout.json()).enabled, true);
+    assert.equal((await checkout.json()).enabled, false);
 
     const login = await call('/api/checkout/login', { method: 'POST', cookie, body: '{' });
     assert.equal(login.status, 400);
@@ -192,10 +192,10 @@ describe('SmartCart over HTTP', { skip }, () => {
     assert.equal(stale.status, 409);
     assert.equal((await stale.json()).error.code, 'CART_CONFLICT');
 
-    const edited = await call('/api/cart', { method: 'PATCH', cookie, body: JSON.stringify({ expectedRevision: 0, operation: { op: 'set_mode', mode: 'cheapest' } }) });
+    const edited = await call('/api/cart', { method: 'PATCH', cookie, body: JSON.stringify({ expectedRevision: 0, operation: { op: 'set_mode', mode: 'preferences-first' } }) });
     assert.equal(edited.status, 200);
     const editedCart = (await edited.json()).cart;
-    assert.equal(editedCart.mode, 'cheapest');
+    assert.equal(editedCart.mode, 'preferences-first');
     assert.equal(editedCart.revision, 1);
 
     const invalid = await call('/api/cart', { method: 'PATCH', cookie, body: JSON.stringify({ expectedRevision: 1, operation: { op: 'drop_everything' } }) });
@@ -203,7 +203,7 @@ describe('SmartCart over HTTP', { skip }, () => {
     assert.equal((await invalid.json()).error.code, 'VALIDATION_ERROR');
 
     const other = (await call('/api/sessions', { method: 'POST' })).headers.get('set-cookie')!.split(';')[0]!;
-    assert.equal((await (await call('/api/cart', { cookie: other })).json()).cart.mode, 'balanced', 'another session never sees this cart');
+    assert.equal((await (await call('/api/cart', { cookie: other })).json()).cart.mode, 'cheapest', 'another session never sees this cart');
     const forged = `${cookie.split('.')[0]}.${other.split('.')[1]}`;
     assert.equal((await call('/api/cart', { cookie: forged })).status, 401);
   });

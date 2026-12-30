@@ -1,13 +1,12 @@
-import type { Basket, SplitBasket } from '@engine/smartcart-basket-optimizer.mjs';
+import type { Basket, BasketProductLine, SplitBasket } from '@engine/smartcart-basket-optimizer.mjs';
 import { normalizeAmount } from '@engine/smartcart-package.mjs';
 import { retailerLabel, storeDisplayName } from '@/lib/catalog/normalize';
 import { wizStoreCartLinkKey } from '@/lib/checkout/wizstore-handoff';
 import { retailerCartUrl, wizStoreRetailer } from '@/lib/checkout/wizstore-retailers';
 import { BASKET_CHOICE_MODES, SPLIT_STORE_KEY, type BasketChoiceMode, type Budget, type Cart, type CartItem, type ItemDiagnostics, type Quantity, type QuantityUnit, type ShoppingMode } from '@/lib/shared/types';
-import { formatQuantity } from '@/lib/shopping/cart-ops';
 import { availableSplit, isCalculationFresh, selectBasket, shownBaskets } from '@/lib/shopping/optimizer';
 import { hasConfirmedBasketStock } from '@/lib/shopping/basket-stock';
-import { quantityEditorUnits } from '@/lib/shopping/quantity-units';
+import { formatQuantity, quantityEditorUnits } from '@/lib/shopping/quantity-units';
 
 export type CartStatus = 'EMPTY' | 'NEEDS_CALCULATION' | 'COMPLETE' | 'NO_COMPLETE_BASKET' | 'VERIFICATION_FAILED';
 
@@ -46,12 +45,13 @@ export interface CartView {
   revision: number;
   /** An earlier cart exists to go back to. */
   canUndo: boolean;
-  /** Recently removed products, newest first, that can be put back. */
-  removedItems: Array<{ itemId: string; product: string; quantityLabel: string; removedAt: string }>;
+  /** Recently removed products, newest first, that can be put back as they were, in the place they had. */
+  removedItems: Array<{
+    itemId: string; product: string; quantityLabel: string; removedAt: string; item: CartView['items'][number]; position?: number;
+  }>;
   selectedStoreKey: string | null;
   itemsVersion: number;
   mode: ShoppingMode;
-  maxPremiumPct: number;
   budget: Budget | null;
   status: CartStatus;
   /** A null choice is unavailable in this store selection. Older split calculations may lack an estimate. */
@@ -132,7 +132,6 @@ export interface CartView {
   diagnostics: ItemDiagnostics[];
   verification: { passed: boolean; failures: string[] } | null;
   catalog: { snapshotDates: string[]; priceUpdatedAtRange: { min: string | null; max: string | null } } | null;
-  balancedMaxPriceIls: number | null;
   calculatedAt: string | null;
   selectedStoreUnavailable: boolean;
 }
@@ -175,6 +174,26 @@ function lineView(basket: Basket, itemIds: string[]): CartLineView[] {
       };
     })
   }));
+}
+
+function itemView(item: CartItem, products?: readonly BasketProductLine[]): CartView['items'][number] {
+  return {
+    id: item.id,
+    product: item.product,
+    quantity: item.quantity,
+    quantityLabel: formatQuantity(item.quantity),
+    quantityUnits: quantityEditorUnits(item, products),
+    requirements: item.requirements,
+    preferences: item.preferences,
+    sourceText: item.sourceText ?? null,
+    alternativeGroup: item.choiceGroup ?? null,
+    origin: item.origin,
+    picked: Boolean(item.catalogProductCode),
+    ...(item.mealUses?.length ? { mealUses: item.mealUses } : {}),
+    ...(item.servingGroup ? { servingGroup: item.servingGroup } : {}),
+    originalProduct: item.catalogProductCode ? item.original?.product ?? null : null,
+    addedAt: new Date(item.addedAt).getTime() || 0
+  };
 }
 
 /** The customer-facing cart. Contains catalog data and calculations, never secrets. */
@@ -262,33 +281,17 @@ export function toCartView(cart: Cart): CartView {
   return {
     revision: cart.revision,
     canUndo: Boolean(cart.history?.length),
-    removedItems: (cart.removedItems ?? []).slice().reverse().map(({ item, removedAt }) => ({
-      itemId: item.id, product: item.product, quantityLabel: formatQuantity(item.quantity), removedAt: new Date(removedAt).toISOString()
+    removedItems: (cart.removedItems ?? []).slice().reverse().map(({ item, removedAt, position }) => ({
+      itemId: item.id, product: item.product, quantityLabel: formatQuantity(item.quantity), removedAt: new Date(removedAt).toISOString(),
+      item: itemView(item), ...(position === undefined ? {} : { position })
     })),
     selectedStoreKey: cart.selectedStoreKey,
     itemsVersion: cart.itemsVersion,
     mode: cart.mode,
-    maxPremiumPct: cart.maxPremiumPct,
     budget: cart.budget,
     status,
     basketChoices,
-    items: cart.items.map(item => ({
-      id: item.id,
-      product: item.product,
-      quantity: item.quantity,
-      quantityLabel: formatQuantity(item.quantity),
-      quantityUnits: quantityEditorUnits(item, productsByItem.get(item.id)),
-      requirements: item.requirements,
-      preferences: item.preferences,
-      sourceText: item.sourceText ?? null,
-      alternativeGroup: item.choiceGroup ?? null,
-      origin: item.origin,
-      picked: Boolean(item.catalogProductCode),
-      ...(item.mealUses?.length ? { mealUses: item.mealUses } : {}),
-      ...(item.servingGroup ? { servingGroup: item.servingGroup } : {}),
-      originalProduct: item.catalogProductCode ? item.original?.product ?? null : null,
-      addedAt: new Date(item.addedAt).getTime() || 0
-    })),
+    items: cart.items.map(item => itemView(item, productsByItem.get(item.id))),
     basket: shown.parts.length ? {
       storeKey: shown.split ? SPLIT_STORE_KEY : shown.parts[0]!.storeKey,
       storeName: shown.split ? splitName(shown.split) : storeNameOf(shown.parts[0]!.storeKey),
@@ -365,7 +368,6 @@ export function toCartView(cart: Cart): CartView {
     diagnostics: calculation?.itemDiagnostics ?? [],
     verification: calculation ? { passed: calculation.verification.passed, failures: calculation.verification.failures.slice(0, 5) } : null,
     catalog: calculation?.catalog ?? null,
-    balancedMaxPriceIls: result?.balancedMaxPriceIls ?? null,
     calculatedAt: calculation?.calculatedAt ? new Date(calculation.calculatedAt).toISOString() : null,
     selectedStoreUnavailable: Boolean(cart.selectedStoreKey && fresh && !shown.split && !selection.selectedStoreAvailable)
   };
@@ -402,7 +404,6 @@ export function summarizeCartForAgent(cart: Cart) {
     revision: cart.revision,
     selectedStore: cart.selectedStoreKey === SPLIT_STORE_KEY ? 'split between stores' : cart.selectedStoreKey ? storeNameOf(cart.selectedStoreKey) : null,
     mode: cart.mode,
-    maxPremiumPct: cart.maxPremiumPct,
     budget: cart.budget,
     items: cart.items.map(item => ({
       itemId: item.id,
@@ -451,9 +452,7 @@ export function summarizeCalculationForAgent(cart: Cart) {
     recommended: basketForAgent(result.recommendedBasket, itemIds),
     alternatives: {
       cheapest: totals(result.cheapestCompleteBasket),
-      balanced: totals(result.balancedBasket),
-      preferencesFirst: totals(result.preferencesFirstBasket),
-      balancedMaxPriceIls: result.balancedMaxPriceIls
+      preferencesFirst: totals(result.preferencesFirstBasket)
     },
     stores: [
       ...result.storeComparisons.map(store => ({
@@ -487,7 +486,11 @@ export function summarizeCalculationForAgent(cart: Cart) {
       matched: diagnostic.matched,
       uncertain: diagnostic.uncertain,
       rejected: diagnostic.rejected,
-      ...(diagnostic.uncertainExamples.length ? { uncertainExamples: diagnostic.uncertainExamples } : {})
+      ...(diagnostic.uncertainExamples.length ? { uncertainExamples: diagnostic.uncertainExamples } : {}),
+      ...(diagnostic.matched ? {} : {
+        notIdentified: 'SmartCart did not recognise this product in the price lists. This is not stock information.',
+        ...(diagnostic.closestProducts?.length ? { closestProducts: diagnostic.closestProducts } : {})
+      })
     })),
     ...(result.warning ? { warning: result.warning } : {}),
     note: 'Prices are catalog snapshots, not live stock, promotions, delivery fees or checkout totals.'

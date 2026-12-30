@@ -5,7 +5,6 @@ import type { CatalogRecord } from '@engine/engine-types.mjs';
 import { backfillSupplierPhotos, parseRamiLevyOffer, parseShufersalOffer, parseShufersalProductPage,
   supplierPhotoUrl, supplierProducts } from '@/lib/catalog/supplier-products';
 import { parseDeliveryFee } from '@/lib/catalog/delivery-fees';
-import { PRODUCTION_STORES } from '@/lib/catalog/production-stores';
 
 test('reads the real product name and photo from a Shufersal product page', () => {
   const page = `<html><head>
@@ -40,7 +39,9 @@ test('published delivery fees are extracted independently of unrelated prices', 
 
 test('a verified barcode photo serves all four stores when retailer lookups fail', async t => {
   const productCode = '7290000042015';
-  const records = PRODUCTION_STORES.map(storeKey => ({ _id: `${storeKey}:${productCode}`,
+  const stores = ['shufersal:7290027600007:002:413', 'rami_levy:7290058140886:001:039',
+    'keshet_teamim:7290785400000:001:016', 'carrefour:7290055700007:001:530'];
+  const records = stores.map(storeKey => ({ _id: `${storeKey}:${productCode}`,
     retailer: storeKey.split(':')[0], productCode, name: 'Milk', package: { isWeighted: false } } as CatalogRecord));
   const [shufersal, ramiLevy, keshet] = records as [CatalogRecord, CatalogRecord, CatalogRecord];
   const weighted = { ...keshet, _id: `${keshet._id}:loose`, package: { ...keshet.package, isWeighted: true } };

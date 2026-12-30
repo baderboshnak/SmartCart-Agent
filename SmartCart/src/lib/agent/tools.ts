@@ -1,16 +1,16 @@
 import type { Db } from 'mongodb';
 import { getOrCreateCart, mutableFields, saveCart } from '@/lib/db/carts.repository';
 import { findProducts, findProductsByIds } from '@/lib/db/products.repository';
-import { interpretPackage, normalizeRequestedQuantity } from '@engine/smartcart-package.mjs';
-import { archiveCart, memoryKey, previousCart, saveShoppingMemory, type PantryMemory, type ShoppingMemory } from '@/lib/db/shopping-memory.repository';
+import { containerType, documentsContainer } from '@engine/smartcart-package.mjs';
+import { archiveCart, memoryKey, previousCart, savePantryAnswers, saveShoppingMemory, type PantryMemory, type ShoppingMemory } from '@/lib/db/shopping-memory.repository';
 import { corroborateRequirement } from '@engine/smartcart-requirement-evidence.mjs';
-import type { Language } from '@/lib/i18n/language';
+import { LANGUAGE_NAMES, type Language } from '@/lib/i18n/language';
 import type { MoveInState } from '@/lib/shared/move-in';
 import type { ReceiptReview } from '@/lib/shared/receipt';
 import { ValidationError } from '@/lib/shared/errors';
-import type { Cart, CartItem, ConstraintEvidence, PendingClarification, ProductIdentification, ShoppingContinuation } from '@/lib/shared/types';
+import type { Cart, CartItem, ConstraintEvidence, PantryCheck, PendingClarification, ProductIdentification, ShoppingChoice, ShoppingContinuation } from '@/lib/shared/types';
 import { applyCartOperations, formatQuantity, type CartOperation } from '@/lib/shopping/cart-ops';
-import { summarizeCalculationForAgent, summarizeCartForAgent } from '@/lib/shopping/cart-view';
+import { summarizeCalculationForAgent, summarizeCartForAgent, toCartView } from '@/lib/shopping/cart-view';
 import { isCalculationFresh, modeLabel, selectableStoreKeys, shownBaskets } from '@/lib/shopping/optimizer';
 import type { CartPipeline, PipelineProgress } from '@/lib/shopping/pipeline';
 import { summarizeItemOptions } from '@/lib/shopping/quantity';
@@ -26,14 +26,16 @@ import {
   AddItemsArgsSchema, AddItemsInputSchema, AddRecipeArgsSchema, AddRecipeInputSchema, ClarificationArgsSchema, ClearCartArgsSchema, CompareCheaperArgsSchema, RestoreCartArgsSchema, EmptyArgsSchema,
   CompareProduceWasteArgsSchema, CreateToppingPollArgsSchema, FindRememberedProductArgsSchema, MealMenuArgsSchema, PhotoMealArgsSchema, TravelBreakfastArgsSchema,
   CompareBasketPromotionsArgsSchema, MoveInBasketArgsSchema, ReviewReceiptArgsSchema,
-  ExplainArgsSchema, ItemIdsArgsSchema, RememberBrandArgsSchema, RememberPantryArgsSchema, RemoveItemsArgsSchema, ReplaceProductArgsSchema, ResetProductArgsSchema, ResizeShoppingPlanArgsSchema, SearchProductsArgsSchema, SearchProductsDeclarationSchema,
+  ExplainArgsSchema, ItemIdsArgsSchema, OfferBasketTransferArgsSchema, RememberBrandArgsSchema, RememberPantryArgsSchema, RemoveItemsArgsSchema, ReplaceProductArgsSchema, ResetProductArgsSchema, ResizeShoppingPlanArgsSchema, SearchProductsArgsSchema, SearchProductsDeclarationSchema,
   SelectStoreArgsSchema, SetBudgetArgsSchema, SetConstraintsArgsSchema, SetModeArgsSchema, SetQuantityArgsSchema,
-  SetSearchTermsArgsSchema, ShoppingChoicesArgsSchema, UpdateCartArgsSchema, UpdateCartDeclarationSchema, type CartOperationInput
+  SetSearchTermsArgsSchema, ShoppingAnswersArgsSchema, ShoppingChoicesArgsSchema, UpdateCartArgsSchema, UpdateCartDeclarationSchema, type CartOperationInput
 } from '@/lib/agent/schemas';
 import { requiredQualifiersIn } from '@engine/smartcart-request-coverage.mjs';
-import { needsRecipeChoice, needsSweetType, shoppingChoiceQuestion, type ShoppingChoiceReply } from '@/lib/agent/shopping-choices';
-import { cartQuestion, explicitlyAddsToCart, pantryQuestion, repeatsCartProduct, type NamedLine } from '@/lib/agent/shopping-continuation';
+import { choicesInOtherLanguage, needsRecipeChoice, needsSweetType, shoppingChoiceQuestion, type ShoppingChoiceReply } from '@/lib/agent/shopping-choices';
+import { cartQuestion, explicitlyAddsToCart, keptCartMessage, repeatsCartProduct, type NamedLine } from '@/lib/agent/shopping-continuation';
+import { applyDetails, detailsQuestion } from '@/lib/agent/shopping-details';
 import { savingsCopy, savingsMessage } from '@/lib/agent/savings-message';
+import { transferMessage } from '@/lib/agent/transfer-message';
 import { compareCheaperBasket, fitsBudget, sameBasketOffer } from '@/lib/shopping/cheaper-basket';
 import { isSnack, KEEP_SNACKS, REMOVE_SNACKS, RESTORE_CART } from '@/lib/shopping/cart-history';
 import { selectBasket } from '@/lib/shopping/optimizer';
@@ -43,11 +45,14 @@ import { mealMenu } from '@/lib/shopping/meal-menu';
 import { compareProduceWaste, produceWasteMessage } from '@/lib/shopping/produce-waste';
 import { createToppingPoll } from '@/lib/db/topping-polls.repository';
 import { validateToppingPollPlan } from '@/lib/shopping/topping-poll';
+import { withLocalizedStores } from '@/lib/i18n/display';
 import { groupCopy } from '@/lib/i18n/group';
+import { messages } from '@/lib/i18n/messages';
 import { identifyProduct } from '@/lib/agent/product-identification';
 import { moveInRecipe } from '@/lib/shopping/move-in';
 import { receiptDocument, reviewReceiptMessage } from '@/lib/shopping/receipt-review';
 import { basketPromotionReport, basketPromotionsMessage, examplePromotionMessage, type PromotionLookup } from '@/lib/shopping/basket-promotions';
+import { promotionQuestion } from '@/lib/agent/quantity-promotion';
 import { clearerPhotoMessage, photoDescription } from '@/lib/agent/photo-description';
 import type { AgentTool, ToolExecutionContext, ToolResult } from '@/lib/agent/loop';
 import type { z } from 'zod';
@@ -69,6 +74,8 @@ export interface ShoppingToolContext {
   userMessage: { id: string; text: string };
   hasPendingClarification?: boolean;
   clarifiedRequest?: { id: string; text: string; createdAt: Date; confirmed: boolean };
+  /** Questions asked together that the customer answered in their own words, and the request behind them. */
+  openDetails?: { pending: PendingClarification; request: { id: string; text: string; createdAt: Date } };
   /** The customer request behind a still-open shopping menu, kept even when the reply does not name a button. */
   menuRequest?: string;
   pipeline: CartPipeline;
@@ -105,9 +112,9 @@ const AT_HOME = /(?<!\p{L})(?:i (?:already )?have|we (?:already )?have|at home i
 const USED_UP = /(?<!\p{L})(?:ran out of|no longer have|don['’]t have|haven['’]t bought|didn['’]t buy|out of|אין לי|נגמר לי|אין לנו|לא קניתי|לא רכשתי|خلص عندي|ما عندي|ليس لدي|لم أشتر|у меня нет|не купил[аи]?|закончился|закончилась|закончились)(?!\p{L})/iu;
 const COOKING_IDEA = /(?<!\p{L})(?:what (?:can|could) (?:i|we) (?:make|cook|prepare)|מה (?:אפשר|אני יכול(?:ה)?) להכין|شو ممكن (?:أعمل|أطبخ)|ماذا يمكنني (?:أن )?(?:أطبخ|أحضر)|что (?:можно|мне) приготовить)(?!\p{L})/iu;
 // Starting a new cart also empties the current one (it stays restorable): "סל חדש", "start over".
-const CLEAR_CART = /(?<!\p{L})(?:(?:empty|clear|reset) (?:my |the |this )?(?:cart|basket)|(?:remove|delete) (?:all items|everything)|(?:start (?:over|fresh)|(?:a |my )?new (?:cart|basket))|(?:סל|עגלה|קנייה|קניה) חדש(?:ה)?|(?:להתחיל|תתחיל|תתחילי|נתחיל|מתחיל|מתחילה) (?:מחדש|מההתחלה|מאפס)|سلة جديدة|(?:нов(?:ая|ую) корзин(?:а|у)|начать заново)|(?:לרוקן|רוקן|רוקני|נקה|נקי|לנקות|למחוק|מחק|מחקי).{0,16}(?:הסל|העגלה|הכל|הכול)|(?:افرغ|أفرغ|امسح|احذف).{0,15}(?:السلة|الكل)|(?:очисти(?:ть|те)?|опустоши(?:ть)?).{0,15}корзину)(?!\p{L})/iu;
+export const CLEAR_CART = /(?<!\p{L})(?:(?:empty|clear|reset) (?:my |the |this )?(?:cart|basket)|(?:remove|delete) (?:all items|everything)|(?:start (?:(?:my |the |this )?(?:cart|basket) )?(?:over|fresh|again)|(?:a |my )?new (?:cart|basket))|(?:סל|עגלה|קנייה|קניה) חדש(?:ה)?|(?:להתחיל|תתחיל|תתחילי|נתחיל|מתחיל|מתחילה)(?: את)?(?: ה?(?:סל|עגלה|קנייה|קניה))? (?:מחדש|מההתחלה|מאפס)|سلة جديدة|(?:нов(?:ая|ую) корзин(?:а|у)|начать заново)|(?:לרוקן|ת?רוק(?:ן|ני)|ת?נקה|ת?נקי|לנקות|למחוק|ת?מחקי?|לאפס|תאפסי?).{0,16}(?:הסל|העגלה|הכל|הכול)|(?:افرغ|أفرغ|امسح|احذف).{0,15}(?:السلة|الكل)|(?:очисти(?:ть|те)?|опустоши(?:ть)?).{0,15}корзину)(?!\p{L})/iu;
 
-function pantryMatch(item: NewItemFields, memory: ShoppingMemory[]): PantryMemory | undefined {
+function pantryMatch(item: Pick<NewItemFields, 'requirements' | 'searchTerms'>, memory: ShoppingMemory[]): PantryMemory | undefined {
   if (item.requirements.length) return;
   const topic = memoryKey(item.searchTerms[0] ?? '');
   return memory.find((entry): entry is PantryMemory => entry.type === 'pantry' && entry.inStock &&
@@ -154,6 +161,11 @@ function itemsById(cart: Cart, ids: string[]): CartItem[] {
 function mentionsAmount(text: string, amount: number): boolean {
   return new RegExp(`(?<![\\d.,])${String(amount).replace('.', '[.,]')}(?![\\d])`, 'u').test(text);
 }
+
+/** Hebrew joins "the", "in", "and" and similar words to the noun: המבצע, במבצע, ומבצעים. */
+const PROMOTION_WORDING = /(?<!\p{L})(?:[ובהלמכש]{0,3}מבצע(?:ים|י)?|quantity offers?|bundle offers?|promotions?|deals?|(?:و?ال)?عروض(?: الكمية)?|акци(?:я|и|ю|й))(?!\p{L})/iu;
+/** The customer asks for a quantity, rather than asking about an offer that has one. */
+const QUANTITY_EDIT = /(?<!\p{L})ו?(?:תשנ[הי]|שנ[הי]|תעדכ(?:ן|ני)|עדכ(?:ן|ני)|תגדילי?|הגדל|תקטי(?:ן|ני)|הקטן|תעש[הי]|תשי(?:ם|מי)|שי(?:ם|מי)|תוסי(?:ף|פי)|תוריד(?:י)?|תביא(?:י)?|רוצה|צרי(?:ך|כה)|במקום|change|increase|reduce|set|make it|want|need|add|instead|غيّر|غير|عدّل|أريد|измени|увеличь|уменьши|хочу|нужно)(?!\p{L})/iu;
 
 function additionSource(context: ShoppingToolContext, requestText: string) {
   const previous = context.clarifiedRequest;
@@ -242,7 +254,7 @@ async function toCartOperation(input: CartOperationInput, cart: Cart, context: S
       return { op: 'reset_catalog_product', itemId: input.itemId };
     case 'set_mode':
       assertUserQuote(message, input.userQuote, 'Changing the shopping mode');
-      return { op: 'set_mode', mode: input.mode, ...(input.maxPremiumPct === undefined ? {} : { maxPremiumPct: input.maxPremiumPct }) };
+      return { op: 'set_mode', mode: input.mode };
     case 'set_budget': {
       const source = context.clarifiedRequest?.text.includes(input.userQuote) ? context.clarifiedRequest.text : message;
       assertUserQuote(source, input.userQuote, 'Changing the budget');
@@ -320,22 +332,33 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
    * that some catalog product of that drink documents the container, so the basket can be completed.
    */
   async function assertPortableDrink(drink: { name: string; coreSearchTerm: string; searchTerms?: string[]; quantity: { unit: string } }) {
-    const quantity = { amount: 1, unit: drink.quantity.unit };
-    const requested = normalizeRequestedQuantity(quantity);
     const { products } = await findProducts(context.db, { terms: [drink.coreSearchTerm, ...(drink.searchTerms ?? [])], limit: 400 });
-    const item = { product: drink.name, searchTerms: [drink.coreSearchTerm], requirements: [], preferences: [], quantity };
-    if (products.some(record => interpretPackage(record, item, requested).packageAmount)) return;
+    if (products.some(record => documentsContainer(record, containerType(drink.quantity.unit)))) return;
     throw new ValidationError(`No catalog product for "${drink.coreSearchTerm}" states a ${drink.quantity.unit}, so it cannot be priced. ` +
       'Choose a drink whose catalog name says בקבוק, פחית or קרטון (check with searchProducts), and use that container.');
   }
   const overlaps = (left: string, right: string) => left.includes(right) || right.includes(left);
   let appliedAddition = false;
+  let choiceLanguageChecked = false;
+  /** Ask Gemini once to rewrite choices it wrote in a language the customer does not use. */
+  const assertChoiceLanguage = (options: Parameters<typeof choicesInOtherLanguage>[0]) => {
+    const language = context.language ?? 'en';
+    if (choiceLanguageChecked || !choicesInOtherLanguage(options, language)) return;
+    choiceLanguageChecked = true;
+    throw new ValidationError(`The customer reads ${LANGUAGE_NAMES[language]}. Call this tool again with the same options, writing every title and description in ${LANGUAGE_NAMES[language]}. Only the ingredients stay in Hebrew.`);
+  };
   let waitingFor: PendingClarification | undefined;
   const continuation = (sourceMessageId: string): ShoppingContinuation => ({
     ...(context.continuation?.sourceMessageId === sourceMessageId ? context.continuation : { sourceMessageId }),
     ...(context.shoppingChoice?.selection && !context.choiceApplied
       ? { selected: { menu: context.shoppingChoice.menu, selection: context.shoppingChoice.selection } } : {})
   });
+  /** Whether the customer still has to say if these lines join the cart or start a new one. */
+  const destinationUnclear = (cart: Cart, newLines: readonly NamedLine[], source: { id: string; text: string }, flow: ShoppingContinuation) =>
+    flow.destination ? flow.itemsVersion !== cart.itemsVersion
+      : !cart.items.some(item => item.origin.type === 'DIRECT' && item.origin.messageId === source.id) &&
+        !explicitlyAddsToCart(source.text) && repeatsCartProduct(cart.items, newLines) &&
+        (!context.clarifiedRequest || Boolean(context.shoppingChoice) || Boolean(context.continuation));
   const ask = (clarification: PendingClarification): ToolResult => {
     waitingFor ??= clarification;
     return { data: { asked: true }, summary: 'Asked for confirmation', clarification: waitingFor };
@@ -346,7 +369,17 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
     details?: { menu?: ReturnType<typeof mealMenu>; portableDrink?: { name: string; quantity: CartItem['quantity'] };
       moveIn?: { state: MoveInState; planId?: string } }): Promise<ToolResult> {
     if (context.savingsApproval) throw new ValidationError('Use compareCheaperBasket to apply the exact comparison the customer approved.');
-    if (waitingFor && inputs.some(input => 'requestText' in input || input.op === 'set_budget')) return ask(waitingFor);
+    if (context.continuation?.destination === 'replace' && inputs.some(input => input.op === 'clear')) {
+      throw new ValidationError('Do not clear the existing cart. Call addItems or addRecipe with the original request. The new list replaces it automatically once validated.');
+    }
+    if (waitingFor && (waitingFor.quantityPromotion || inputs.some(input => 'requestText' in input || input.op === 'set_budget'))) {
+      return ask(waitingFor);
+    }
+    if (PROMOTION_WORDING.test(context.userMessage.text) || siblings?.some(call => call.name === 'compareBasketPromotions')) {
+      const inferredQuantity = inputs.some(input => input.op === 'set_quantity' &&
+        (!input.userQuote || !QUANTITY_EDIT.test(input.userQuote) || PROMOTION_WORDING.test(input.userQuote)));
+      if (inferredQuantity) throw new ValidationError('Keep the current quantity while comparing offers. Use compareBasketPromotions to ask for approval.');
+    }
     const selected = context.shoppingChoice;
     const offered = (siblings ?? []).filter(call => call.name === 'offerShoppingChoices')
       .flatMap(call => typeof call.args.requestText === 'string' && call.args.requestText.trim() ? [call.args.requestText] : []);
@@ -371,6 +404,8 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
     const flow = continuation(source.id);
     const fromHome = new Set<string>();
     let usedChoice = false;
+    let ingredients: ShoppingChoice['ingredients'];
+    const mayAskDestination = (checkDestination || flow.destination === 'replace') && !appliedAddition && cart.items.length > 0;
     for (const input of inputs) {
       const operation: CartOperation = details?.moveIn && input.op === 'add_recipe' && !input.recipe.ingredients.length
         ? { op: 'add_recipe', plan: { ...input.recipe, requestText: input.requestText }, ingredients: [] }
@@ -405,18 +440,28 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
           operation.ingredients = operation.ingredients.map(ingredient => ingredient.name === portableDrink.name
             ? { ...ingredient, quantity: portableDrink.quantity } : ingredient);
         }
+        const required = operation.ingredients.filter(ingredient => !ingredient.optional);
+        if (selected?.menu.kind === 'recipe') ingredients = required.map(({ name, searchTerms }) => ({ name, searchTerms }));
         if (!moveIn && selected?.menu.kind !== 'product') {
           if (COOKING_IDEA.test(source.text) && AT_HOME.test(source.text) &&
               !memory.some(entry => entry.type === 'pantry' && entry.confirmedFor === source.id)) {
             throw new ValidationError('Record the products the customer said they have with rememberPantryItems before adding this recipe.');
           }
           const coveredAtHome = new Set<string>();
-          for (const ingredient of operation.ingredients.filter(ingredient => !ingredient.optional)) {
+          const unanswered = new Map<string, PantryCheck>();
+          for (const ingredient of required) {
             const stocked = ingredient.name === portableDrink?.name ? undefined : pantryMatch(ingredient, memory);
             if (!stocked) continue;
-            const answer = stocked.confirmedFor === source.id ? true : flow.pantryAnswers?.[stocked.topic];
-            if (answer === undefined) return ask(pantryQuestion(context.language ?? 'en', flow, stocked.topic, stocked.product));
-            if (answer) coveredAtHome.add(ingredient.name);
+            const answer = stocked.confirmedFor === source.id ? true
+              : flow.pantryAnswers?.[stocked.topic] ?? (flow.pantryAsked ? false : undefined);
+            if (answer === undefined) unanswered.set(stocked.topic, { topic: stocked.topic, product: stocked.product });
+            else if (answer) coveredAtHome.add(ingredient.name);
+          }
+          if (unanswered.size) {
+            // Ask about every remembered product, and the cart if needed, in one message.
+            const lines = required.filter(ingredient => !coveredAtHome.has(ingredient.name));
+            return ask(detailsQuestion(context.language ?? 'en', { flow, pantry: [...unanswered.values()],
+              ...(mayAskDestination && destinationUnclear(cart, lines, source, flow) ? { cartVersion: cart.itemsVersion } : {}) }));
           }
           coveredAtHome.forEach(name => fromHome.add(name));
           operation.ingredients = operation.ingredients.filter(ingredient => !coveredAtHome.has(ingredient.name));
@@ -441,22 +486,27 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
         context.choiceApplied = true;
         const { button, ...choice } = selected.selection;
         if (context.ownerId) await saveShoppingMemory(context.db, context.ownerId, {
-          type: 'choice', topic: selected.menu.topic, kind: selected.menu.kind, choice
+          type: 'choice', topic: selected.menu.topic, kind: selected.menu.kind, choice: { ...choice, ...(ingredients ? { ingredients } : {}) }
         });
       }
       return { data: { fromHome: [...fromHome], addedItemIds: [], message: 'The customer already has the required ingredients. Explain the dish using them.' },
         summary: 'Found the ingredients at home' };
     }
     const addsGroceries = operations.some(operation => operation.op === 'add_recipe' || operation.op === 'add_items');
-    if (checkDestination && addsGroceries && !appliedAddition && cart.items.length) {
-      const fromSameRequest = cart.items.some(item => item.origin.type === 'DIRECT' && item.origin.messageId === source.id);
+    if (flow.destination === 'replace' && operations.length === 1 && operations[0]?.op === 'set_budget') {
+      context.continuation = { ...flow, replacementBudget: operations[0].budget };
+      context.coveredQuotes.push(...quotes);
+      return { data: { saved: false, next: 'Add the original shopping list now. The budget will be saved with it.' },
+        summary: 'Waiting for the replacement list before changing the budget' };
+    }
+    if (mayAskDestination && addsGroceries) {
       const newLines = operations.flatMap<NamedLine>(operation => operation.op === 'add_items' ? operation.items
         : operation.op === 'add_recipe' ? operation.ingredients.filter(ingredient => !ingredient.optional) : []);
-      const needsDestination = flow.destination ? flow.itemsVersion !== cart.itemsVersion
-        : !fromSameRequest && !explicitlyAddsToCart(source.text) && repeatsCartProduct(cart.items, newLines) &&
-          (!context.clarifiedRequest || Boolean(selected) || Boolean(context.continuation));
-      if (needsDestination) return ask(cartQuestion(context.language ?? 'en', { ...flow, destination: undefined }, cart.itemsVersion));
-      if (flow.destination === 'replace') operations.unshift({ op: 'clear' });
+      if (destinationUnclear(cart, newLines, source, flow)) return ask(cartQuestion(context.language ?? 'en', { ...flow, destination: undefined }, cart.itemsVersion));
+      if (flow.destination === 'replace') {
+        operations.unshift({ op: 'clear' });
+        if (flow.replacementBudget !== undefined) operations.push({ op: 'set_budget', budget: flow.replacementBudget });
+      }
     }
     const { cart: next, changes, calculationAffected, addedItemIds } = applyCartOperations(cart, operations);
     context.trace?.('cart.edit.saving', { operations: operations.map(operation => operation.op).join(','), revision: cart.revision });
@@ -466,12 +516,12 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
     context.onCartSaved(saved);
     if (addsGroceries) {
       appliedAddition = true;
-      context.continuation = { ...flow, destination: 'append', itemsVersion: saved.itemsVersion, ...(usedChoice ? { selected: undefined } : {}) };
+      context.continuation = { ...flow, destination: 'append', replacementBudget: undefined, itemsVersion: saved.itemsVersion, ...(usedChoice ? { selected: undefined } : {}) };
     }
     if (usedChoice && selected?.selection) {
       const { button, ...choice } = selected.selection;
       context.choiceApplied = true;
-      updates.push({ type: 'choice', topic: selected.menu.topic, kind: selected.menu.kind, choice });
+      updates.push({ type: 'choice', topic: selected.menu.topic, kind: selected.menu.kind, choice: { ...choice, ...(ingredients ? { ingredients } : {}) } });
     }
     if (context.ownerId) {
       for (const entry of updates) {
@@ -586,15 +636,21 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
     tool({
       name: 'compareBasketPromotions',
       label: 'Checking quantity offers',
-      description: 'Compare verified quantity offers for the selected priced store basket, keeping the shopper’s quantities. If the customer supplied the prices and quantities themselves, pass example with the exact evidence instead. Show the extra total and the per-pack cost.',
+      description: 'Compare verified quantity offers for the selected priced store basket and ask for approval before increasing any quantity. If the customer supplied example prices and quantities, pass example with their exact evidence.',
       argsSchema: CompareBasketPromotionsArgsSchema,
       timeoutMs: 26_000,
       async execute({ example }, execution) {
+        if (waitingFor) return ask(waitingFor);
         const language = context.language ?? 'en';
-        if (example) return { data: { compared: true }, summary: 'Compared the stated prices',
+        // Gemini can copy prices from an earlier answer. Only prices in this message are the customer's
+        // own example. Otherwise the request is about the real basket.
+        const stated = example && [example.unitPriceIls, example.bundleIls].every(price => mentionsAmount(context.userMessage.text, price));
+        if (stated) return { data: { compared: true }, summary: 'Compared the stated prices',
           answer: examplePromotionMessage(example, context.userMessage.text, language) };
         const cart = await loadCart();
         const report = await basketPromotionReport(context.db, cart, context.promotionLookup ?? (async () => null), execution.signal);
+        const question = promotionQuestion(report, cart.revision, language);
+        if (question) return ask(question);
         return { data: { checked: true }, summary: 'Checked published quantity offers', answer: basketPromotionsMessage(report, language) };
       }
     }),
@@ -657,6 +713,7 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
         if (!args.options?.length) {
           return { data: { assessed: true }, summary: 'Asked for clearer dish information', answer: summary + '\n\n' + clearerPhotoMessage(language) };
         }
+        assertChoiceLanguage(args.options);
         const clarification = await shoppingChoiceQuestion(context.db, {
           requestText: args.requestText, topic: args.dish.slice(0, 70), kind: 'recipe', options: args.options
         }, context.userMessage.id, language, [], false);
@@ -795,7 +852,7 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
     cartAction({
       name: 'addItems', op: 'add_items',
       description: 'Add specific groceries the customer named in the latest message. Preserve stated purchase quantities. Use addRecipe when the customer delegates product selection or asks you to estimate how much to buy.',
-      validationRecovery: 'If the customer asked you to choose products or estimate amounts, switch to addRecipe. Record any headcount as servings and estimate the purchase amounts separately.',
+      validationRecovery: 'For a named list, correct addItems. Quote just the list sentence with all amounts and qualifiers. Keep dietary claims in constraintEvidence. For an unstated quantity use amount 0 and unit unspecified. Only if the customer asked you to choose products or estimate amounts, switch to addRecipe. Record any headcount as servings and estimate the purchase amounts separately.',
       argsSchema: AddItemsInputSchema, declarationSchema: AddItemsArgsSchema,
       example: JSON.stringify({ requestText: '2 liters of 3% milk and bread', items: [
         { sourceText: '2 liters of 3% milk', product: 'milk', coreSearchTerm: 'חלב',
@@ -851,7 +908,7 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
     }),
     cartAction({
       name: 'setShoppingMode', op: 'set_mode',
-      description: 'Choose how baskets are compared: balanced (default), cheapest ("make it cheaper") or preferences-first.',
+      description: 'Choose how baskets are compared: cheapest (default, "make it cheaper") or preferences-first.',
       argsSchema: SetModeArgsSchema
     }),
     cartAction({
@@ -960,7 +1017,7 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
     tool({
       name: 'optimizeBasket',
       label: 'Finding the best basket',
-      description: 'Build complete single-store baskets for the whole cart in cheapest, balanced and preferences-first modes, verify them against MongoDB and save the result. Runs any missing search, matching and pricing stages automatically. The recommendation follows the cart mode.',
+      description: 'Build complete single-store baskets for the whole cart in cheapest and preferences-first modes, verify them against MongoDB and save the result. Runs any missing search, matching and pricing stages automatically. The recommendation follows the cart mode.',
       argsSchema: EmptyArgsSchema,
       timeoutMs: 240_000,
       async execute(_args, toolContext) {
@@ -992,6 +1049,28 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
           data: { stores: summary.stores, alternatives: summary.alternatives, splitBetweenStores: summary.splitBetweenStores, note: summary.note },
           summary: 'Store comparison ready'
         };
+      }
+    }),
+
+    tool({
+      name: 'offerBasketTransfer',
+      label: 'Preparing the move to the store',
+      description: 'Show the customer a one-click button that opens the current basket on the store\'s own site with its products in it. Use it whenever they want to move, send or order the basket at the store, or ask whether you can.',
+      argsSchema: OfferBasketTransferArgsSchema,
+      timeoutMs: 15_000,
+      async execute(args) {
+        const cart = await loadCart();
+        if (!cart.items.length) throw new ValidationError('The cart is empty, so there is nothing to move to a store yet.');
+        const { status, basket } = toCartView(cart);
+        if (status === 'NEEDS_CALCULATION') throw new ValidationError('Prices are not up to date. Call optimizeBasket, then offerBasketTransfer again.');
+        if (status !== 'COMPLETE' || !basket) throw new ValidationError('There is no complete verified basket to move. Tell the customer which items are missing and offer the ways out.');
+        if (args.storeKey && !basket.parts.some(part => part.storeKey === args.storeKey)) {
+          throw new ValidationError(`The current basket is for ${basket.storeName}. Call selectStore with the store the customer named, then offerBasketTransfer again.`);
+        }
+        const parts = basket.parts.filter(part => part.basketLink?.available);
+        if (!parts.length) throw new ValidationError('The one-click move is not available for this store right now. Say so, and that the products are listed in the cart panel.');
+        return { data: { offered: true }, summary: 'The transfer button is ready', answer: transferMessage(parts, context.language ?? 'en'),
+          attachment: { type: 'basketTransfer' } };
       }
     }),
 
@@ -1035,9 +1114,9 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
             store: split ? `split between ${split.stores.map(part => storeName(part.storeKey)).join(' and ')} (the customer chose this)` : basket ? storeName(basket.storeKey) : null,
             totalIls: split?.totalPriceIls ?? basket?.totalPriceIls ?? null,
             isRecommended,
-            modeRule: calculation.mode === 'balanced'
-              ? `Balanced: most preferences among complete baskets up to ₪${result.balancedMaxPriceIls} (cheapest ₪${result.cheapestCompleteBasket?.totalPriceIls} + ${calculation.maxPremiumPct}%), then the lowest price.`
-              : calculation.mode === 'cheapest' ? 'Cheapest: the lowest complete single-store total.' : 'Preferences first: the most satisfied preferences, then the lowest price.',
+            modeRule: calculation.mode === 'cheapest'
+              ? 'Cheapest: the lowest complete single-store total.' : 'Preferences first: the most satisfied preferences, then the lowest price.',
+            productRule: 'Each item uses one product. Different products are combined only when no single product fits the requested quantity range.',
             otherStores: result.storeComparisons.filter(store => store.storeKey !== basket?.storeKey)
               .map(store => ({ store: storeName(store.storeKey), cheapestIls: store.cheapest.totalPriceIls, preferencesFirstIls: store.preferencesFirst.totalPriceIls })),
             incompleteStores: result.excludedStores.map(store => ({ store: storeName(store.storeKey), missing: store.missingItems.map(item => item.product) })),
@@ -1108,29 +1187,51 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
     tool({
       name: 'offerShoppingChoices',
       label: 'Asking you a question',
-      description: 'Offer two to four preparations or product choices before adding anything for an open-ended request. If the topic has a saved choice, ask the customer whether to repeat it or see alternatives.',
+      description: 'Offer two to four preparations or product choices before adding anything for an open-ended request. If the topic has a saved choice, the same message also lets the customer repeat it. For recipes it asks what is already at home too.',
       argsSchema: ShoppingChoicesArgsSchema,
       timeoutMs: 10_000,
       async execute(args) {
         if (waitingFor) return ask(waitingFor);
-        const source = additionSource(context, args.requestText);
-        if (!source.text.includes(args.requestText)) throw new ValidationError('Copy requestText from the customer’s original request.');
         const selected = context.shoppingChoice;
-        if (selected && !selected.selection &&
-            (memoryKey(args.topic) !== selected.menu.topic || args.kind !== selected.menu.kind || args.requestText !== selected.menu.requestText)) {
-          throw new ValidationError('Offer alternatives for the same topic, kind and requestText as the last shopping choice.');
+        const menu = selected && !selected.selection ? selected.menu : undefined;
+        if (menu && (memoryKey(args.topic) !== menu.topic || args.kind !== menu.kind)) {
+          throw new ValidationError('Offer alternatives for the same topic and kind as the last shopping choice.');
         }
-        const clarification = await shoppingChoiceQuestion(context.db, args, source.id, context.language ?? 'en', context.memory ?? [],
-          Boolean(selected && !selected.selection));
-        if (context.continuation) clarification.continuation = continuation(source.id);
-        return { data: { asked: true }, summary: 'Offered shopping choices', clarification };
+        const requestText = menu?.requestText ?? args.requestText;
+        const source = additionSource(context, requestText);
+        if (!source.text.includes(requestText)) throw new ValidationError('Copy requestText from the customer’s original request.');
+        assertChoiceLanguage(args.options);
+        const clarification = await shoppingChoiceQuestion(context.db, { ...args, requestText }, source.id, context.language ?? 'en',
+          context.memory ?? [], Boolean(menu));
+        const flow = continuation(source.id);
+        if (context.continuation) clarification.continuation = flow;
+        const choices = clarification.shopping?.options ?? [];
+        if (!choices.some(choice => choice.ingredients?.length)) return { data: { asked: true }, summary: 'Offered shopping choices', clarification };
+        // What each option needs is known, so its follow-up questions are asked now too.
+        const pantry = new Map<string, PantryCheck>();
+        const lines: NamedLine[] = [];
+        // What was at home before may not meet a requirement stated this time.
+        const stockCounts = !requiredQualifiersIn(requestText).length;
+        const uses = choices.map(({ ingredients }) => ingredients?.length ? ingredients.flatMap(ingredient => {
+          const stocked = stockCounts ? pantryMatch({ ...ingredient, requirements: [] }, context.memory ?? []) : undefined;
+          const atHome = stocked && (stocked.confirmedFor === source.id || flow.pantryAnswers?.[stocked.topic]);
+          if (!atHome) lines.push(ingredient);
+          if (!stocked || atHome !== undefined || flow.pantryAsked) return [];
+          pantry.set(stocked.topic, { topic: stocked.topic, product: stocked.product });
+          return [stocked.topic];
+        }) : undefined);
+        const cart = await loadCart();
+        return { data: { asked: true }, summary: 'Offered shopping choices', clarification: detailsQuestion(context.language ?? 'en', {
+          flow, pantry: [...pantry.values()], choice: clarification, uses,
+          ...(cart.items.length && !appliedAddition && destinationUnclear(cart, lines, source, flow) ? { cartVersion: cart.itemsVersion } : {})
+        }) };
       }
     }),
 
     tool({
       name: 'requestClarification',
       label: 'Asking you a question',
-      description: 'Ask the customer one question and stop. Use it for vague requests ("something tasty") with 3-4 concrete product options, or when a needed detail is missing and no sensible default exists.',
+      description: 'Ask the customer for what is missing and stop. When several details are missing, ask for all of them in this one message, never one at a time. Use it for vague requests ("something tasty") with 3-4 concrete product options, or when a needed detail is missing and no sensible default exists.',
       argsSchema: ClarificationArgsSchema,
       timeoutMs: 5_000,
       async execute(args) {
@@ -1143,9 +1244,49 @@ export function createShoppingTools(context: ShoppingToolContext): AgentTool[] {
               'Add it as named with addItems and then call optimizeBasket; matching chooses among the catalog\'s versions. Ask only about a vague request.');
           }
         }
-        const options = args.options ?? [];
+        const options = (args.options ?? []).map(option => withLocalizedStores(messages[context.language ?? 'en'], option));
         return { data: { asked: true }, summary: 'Asked a clarifying question', clarification: { question: args.question, options } };
       }
-    })
+    }),
+
+    // Offered only while questions that were asked together are open and the reply was in free words.
+    ...(context.openDetails ? [tool({
+      name: 'answerShoppingQuestions',
+      label: 'Reading your answers',
+      description: 'Record the customer’s answers to your previous questions about products at home, the last choice and the cart. Call it first when the latest message answers any of them, then continue the original request. Do not call it for an unrelated request.',
+      argsSchema: ShoppingAnswersArgsSchema,
+      timeoutMs: 5_000,
+      async execute(args) {
+        const open = context.openDetails;
+        if (!open) throw new ValidationError('These answers were already recorded. Continue the original request.');
+        const count = open.pending.pantryItems?.length ?? 0;
+        if (args.atHome?.some(number => number > count)) throw new ValidationError(`Use product numbers between 1 and ${count}.`);
+        if (args.atHome === undefined && !args.cart && args.choice === undefined) {
+          throw new ValidationError('Record at least one answer the customer actually gave.');
+        }
+        const menu = open.pending.shopping;
+        const choices = menu ? menu.options.length + (menu.differentButton ? 1 : 0) : 0;
+        if (args.choice !== undefined && args.choice > choices) {
+          throw new ValidationError(choices ? `Use choice numbers between 1 and ${choices}.` : 'No choice was offered, so omit choice.');
+        }
+        const decided = applyDetails(open.pending, {
+          atHome: args.atHome?.map(number => number - 1), cart: args.cart,
+          choice: args.choice === undefined ? undefined : args.choice > menu!.options.length ? null : args.choice - 1
+        });
+        if (!decided) throw new ValidationError('There is no open question to answer.');
+        context.openDetails = undefined;
+        if (decided === 'keep') {
+          return { data: { kept: true }, answer: keptCartMessage(context.language ?? 'en'), summary: 'Kept the current cart' };
+        }
+        context.clarifiedRequest = { ...open.request, confirmed: true };
+        context.continuation = decided.flow;
+        context.shoppingChoice = decided.shoppingChoice;
+        if (context.ownerId) await savePantryAnswers(context.db, context.ownerId, context.memory ?? [], decided.flow.pantryAnswers);
+        return { data: { recorded: true, requestText: open.request.text, next: menu && !decided.shoppingChoice
+          ? 'The customer has not picked an option yet. Call offerShoppingChoices again with the same options.'
+          : 'Continue the original request now with these answers. Do not ask about them again.' },
+          summary: 'Recorded your answers' };
+      }
+    })] : [])
   ];
 }

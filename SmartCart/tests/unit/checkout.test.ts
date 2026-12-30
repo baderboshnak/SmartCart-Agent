@@ -6,6 +6,7 @@ import type { Page } from 'playwright';
 import { decryptJson, encryptJson, parseSessionKey } from '@/lib/checkout/crypto';
 import { basketStockIssues, prepareWizStoreHandoff } from '@/lib/checkout/wizstore-handoff';
 import type { SupplierProduct } from '@/lib/catalog/supplier-products';
+import { changesByHand, movedBefore, parseMove } from '@/lib/client/basket-moves';
 import { ramiLevyBasketUrl, resolveProductLinks, shufersalCodeCandidates } from '@/lib/checkout/links';
 import { basketTransferLines, loginToStore, transferBasket } from '@/lib/checkout/service';
 import { transferToShufersal } from '@/lib/checkout/shufersal';
@@ -24,7 +25,7 @@ function cartWithBasket(retailer: string, items: Array<{ products: ReturnType<ty
     items: [{ id: 'a' }],
     itemsVersion: 3,
     selectedStoreKey: null,
-    calculation: { status: 'COMPLETE', itemsVersion: 3, mode: 'balanced', result: { recommendedBasket: basket, storeComparisons: [] } }
+    calculation: { status: 'COMPLETE', itemsVersion: 3, mode: 'cheapest', result: { recommendedBasket: basket, storeComparisons: [] } }
   } as unknown as Cart;
 }
 
@@ -122,19 +123,51 @@ test('Shufersal accepts WizStore SKU aliases and rejects a silently changed quan
   assert.deepEqual(partial.addManually, ['Coca-Cola']);
 });
 
-test('Rami Levy sends remaining exact quantities to WizStore and flags cart replacement', async () => {
+test('Rami Levy sends exact quantities to WizStore and flags cart replacement', async () => {
   const milk = { ...product('7290004131074', 2), productId: 'milk', package: { isWeighted: false } };
   const bread = { ...product('7290000041445', 1), productId: 'bread', package: { isWeighted: false } };
   const cart = cartWithBasket('rami_levy', [{ products: [milk, bread, milk] }]);
   const store = 'rami_levy:1:001:039';
-  const url = 'https://www.rami-levy.co.il/he/basket?items=7290004131074,4';
+  const url = 'https://www.rami-levy.co.il/he/basket?items=7290004131074,4;7290000041445,1';
   const handoff = await prepareWizStoreHandoff(cart, cart.revision, store, 'fixture-key', async input => {
     const request = new URL(String(input));
     assert.equal(request.searchParams.get('chain'), 'רמי לוי');
-    assert.equal(request.searchParams.get('items'), '4 7290004131074');
+    assert.equal(request.searchParams.get('items'), '4 7290004131074|1 7290000041445');
     return Response.json({ data: { url } });
-  }, new Set(['bread']));
+  });
   assert.deepEqual(handoff, { url, addManually: [], replacesExistingCart: true });
+});
+
+test('adding to a Rami Levy cart sends the earlier products again, with the basket quantities winning', async () => {
+  const packed = (code: string | null, quantity: number) => ({ ...product(code, quantity), package: { isWeighted: false } });
+  const cart = cartWithBasket('rami_levy', [{ products: [packed('7290004131074', 3)] }]);
+  const earlier = [packed('7290004131074', 2), packed('7290000066134', 1), { ...packed('123', 1), package: { isWeighted: true } }];
+  const kept = earlier.map(({ productCode, productName, packageCount, package: pack }) => ({ productCode, productName, packageCount, package: pack }));
+  const handoff = await prepareWizStoreHandoff(cart, cart.revision, 'rami_levy:1:001:039', 'fixture-key', async input => {
+    assert.equal(new URL(String(input)).searchParams.get('items'), '3 7290004131074|1 7290000066134');
+    return Response.json({ data: { url: 'https://www.rami-levy.co.il/he/basket?items=fixture' } });
+  }, kept);
+  assert.deepEqual(handoff.addManually, ['name 123'], 'a weighed product cannot be sent, so it is named');
+});
+
+test('the last move to a retailer tells which products the basket no longer has', () => {
+  const moved = (productId: string, packageCount = 1) => ({ productId, packageCount, name: productId });
+  assert.equal(parseMove(null), null, 'nothing moved yet');
+  assert.deepEqual(parseMove('3f0c1c1e-0000-4000-8000-000000000000'), [], 'moves saved before products were listed');
+  assert.deepEqual(parseMove(JSON.stringify([moved('a:1'), { productId: 'a:2' }, null, moved('a:3', 0)])), [moved('a:1')]);
+  const last = [moved('rami_levy:1:001:039:7290004131074', 2), moved('rami_levy:1:001:039:7290000066134')];
+  assert.deepEqual(movedBefore(last, [moved('rami_levy:1:001:050:7290004131074', 5)]), [last[1]], 'another branch sells the same barcode');
+  assert.deepEqual(movedBefore(null, last), []);
+});
+
+test('only removed products and other quantities are left for the customer to change at the store', () => {
+  const moved = (code: string, packageCount: number, branch = '413') => ({ productId: `shufersal:1:002:${branch}:${code}`, packageCount, name: `name ${code}` });
+  const last = [moved('1', 2), moved('2', 3), moved('3', 1), moved('4', 1), moved('6', 1), moved('6', 1)];
+  const basket = [moved('1', 5), moved('2', 1), moved('4', 1, '050'), moved('05', 1), moved('6', 2)];
+  assert.deepEqual(changesByHand(last, basket).map(({ name, from, to }) => [name, from, to]),
+    [['name 1', 2, 5], ['name 2', 3, 1], ['name 3', 1, 0]], 'a new product and the same total need nothing');
+  assert.deepEqual(changesByHand(basket, basket), []);
+  assert.deepEqual(changesByHand(null, basket), [], 'nothing was moved before');
 });
 
 test('the legacy store login and cart transfer paths cannot run for WizStore retailers', async () => {

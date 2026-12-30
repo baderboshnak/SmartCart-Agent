@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildQuantityPriceOptions } from '../../engine/smartcart-quantity-price.mjs';
-import { corroborateUnitSize, normalizeRequestedQuantity } from '../../engine/smartcart-package.mjs';
+import { corroborateUnitSize, interpretPackage, normalizeRequestedQuantity } from '../../engine/smartcart-package.mjs';
 import { createItemContext } from '../../engine/smartcart-pipeline-context.mjs';
 
 function offer(name, quantity, unit, price = 15.81, extra = {}) {
@@ -66,6 +66,10 @@ test('handles Hebrew retail counts across categories and preserves corroborated 
   const named = fixed(offer('12ביצים אורגניות M', 1, 'unit'), 12, 'units', 'eggs', ['ביצים']);
   assert.equal(named.packageInterpretation.evidence[0].kind, 'NAMED_CONTENTS_COUNT');
   assert.equal(named.packageCount, 1);
+  // Shufersal writes "ביצי" before another word; read as one egg, a dozen would cost 12 cartons.
+  for (const name of ['12 ביצי משק טריות L לסר', '12ביצי חופש אורגניLגרין']) {
+    assert.equal(fixed(offer(name, 1, 'unit'), 12, 'units', 'eggs', ['ביצים']).packageCount, 1, name);
+  }
 });
 
 test('handles count times physical size in both quantity dimensions', () => {
@@ -125,9 +129,62 @@ test('converts measure units and recognizes an explicitly countable loaf', () =>
   assert.equal(roll.optionCount, 0);
   assert.match(roll.skipped[0].reason, /countable form/);
 
-  const plainBread = evaluate(offer('לחם אחיד 750 גרם', 750, 'g'), 1, 'loaf');
-  assert.equal(plainBread.optionCount, 0);
-  assert.match(plainBread.skipped[0].reason, /countable form/);
+  // No bread in either store writes "כיכר" in its name.
+  const plainBread = fixed(offer('לחם אחיד 750 גרם', 750, 'g', 7.36), 2, 'loaf');
+  assert.equal(plainBread.packageCount, 2);
+  assert.equal(plainBread.totalPriceIls, 14.72);
+});
+
+test('a requested container is found although the product name does not write it', () => {
+  for (const [name, quantity, unit, container, product, amount, packages] of [
+    ['יין מרלו סלקטד 750 מ"ל', 750, 'ml', 'bottle', 'יין', 2, 2],
+    ['שמן זית כתית מעולה 750 מ"ל', 750, 'ml', 'bottle', 'שמן זית', 1, 1],
+    ['קוקה קולה מוגז 1.5 ליטר', 1.5, 'l', 'bottle', 'קוקה קולה', 1, 1],
+    ['מיץ תפוחים 1 ליטר', 1, 'l', 'carton', 'מיץ תפוחים', 1, 1],
+    ['מיץ לימון 500 מ"ל', 500, 'ml', 'bottle', 'מיץ לימון', 1, 1],
+    ['מים מינרליים 1.5 ליטר שישייה', 9, 'l', 'bottle', 'מים', 12, 2],
+    ['קמח תופח מנופה 1 ק"ג', 1, 'kg', 'bag', 'קמח', 2, 2],
+    ['טונה בהירה בשמן 112 גרם', 112, 'g', 'can', 'טונה', 3, 3],
+    ['טונה סטארקיסט רביעיות במים', 448, 'g', 'can', 'טונה', 4, 1],
+    ['נייר אפייה', 1, 'unit', 'roll', 'נייר אפייה', 1, 1]
+  ]) {
+    const option = fixed(offer(name, quantity, unit), amount, container, product, [product]);
+    assert.equal(option.packageCount, packages, name);
+  }
+});
+
+test('a container stays unconfirmed when the name leaves a real doubt', () => {
+  for (const [name, quantity, unit, container, product] of [
+    ['בירה שפירא חיטה 330 מ"ל', 330, 'ml', 'can', 'בירה'],
+    ['בירה שפירא חיטה 330 מ"ל', 330, 'ml', 'bottle', 'בירה'],
+    ['חלב טרי 3% 1 ליטר', 1, 'l', 'bag', 'חלב'],
+    ['חלב טרי 3% 1 ליטר', 1, 'l', 'bottle', 'חלב'],
+    ['קוקה קולה פחית 330 מ"ל', 330, 'ml', 'bottle', 'קוקה קולה'],
+    ['מיץ תפוחים 250 מ"ל', 250, 'ml', 'carton', 'מיץ תפוחים'],
+    ['תה קר אפרסק 500 מ"ל', 500, 'ml', 'can', 'תה קר'],
+    ['תירס בשקית 400 גרם', 400, 'g', 'can', 'תירס'],
+    ['גרעיני תירס קפוא 800 גרם', 800, 'g', 'can', 'תירס'],
+    ['מארז טונה 500 גרם', 500, 'g', 'can', 'טונה'],
+    ['נייר אפייה 50 יחידות', 1, 'unit', 'roll', 'נייר אפייה']
+  ]) {
+    const result = evaluate(offer(name, quantity, unit), 1, container, product, [product]);
+    assert.equal(result.optionCount, 0, `${container}: ${name}`);
+  }
+});
+
+test('a size written before the count is not read as hundreds of pieces', () => {
+  for (const [name, quantity, unit, container, product, count] of [
+    ['בירה גולדסטאר 500 פחית', 500, 'ml', 'can', 'בירה', 1],
+    ['בירה גולדסטאר 330 בקבוק שישייה', 1.98, 'l', 'bottle', 'בירה', 6],
+    ['ספרייט ליים פחיות330*6מל', 1.98, 'l', 'can', 'ספרייט', 6],
+    ['טונה בשמן צמחי 140*4 גרם', 560, 'g', 'can', 'טונה', 4],
+    ['פיתות עננים רכות 8יח*115', 920, 'g', 'units', 'פיתות', 8],
+    ['תה ירוק 100*2 גרם', 200, 'g', 'units', 'תה', 100]
+  ]) {
+    const read = interpretPackage(offer(name, quantity, unit), { product, searchTerms: [product], quantity: { amount: 1, unit: container } },
+      { family: 'count' });
+    assert.equal(read.packageAmount?.amountBase, count, name);
+  }
 });
 
 test('keeps ambiguous multipacks and contradictory structured sizes out of purchase options', () => {
@@ -333,4 +390,28 @@ test('audits bound requirement proofs and excludes unverified matches or unknown
   assert.throws(() => {
     buildQuantityPriceOptions({ context, item: { ...item, requirements: [] }, matches: [] });
   }, /Pipeline context/);
+});
+
+test('six waters are one six-pack or six single bottles, never six six-packs', () => {
+  const buy = (name, quantity, unit, amount, product = 'מים') => fixed(offer(name, quantity, unit), amount, 'units', product, [product]).packageCount;
+  assert.equal(buy('מים מינרליים 6*1.5 ליטר', 9, 'l', 6), 1);
+  assert.equal(buy('מים מינרלים טבעיים שישייה 1.5 רמי לוי', 9, 'l', 6), 1);
+  assert.equal(buy('מים מינרליים 1.5 ליטר', 1.5, 'l', 6), 6);
+  assert.equal(buy('טונה סטארקיסט רביעיות בשמן', 448, 'g', 4, 'טונה'), 1);
+  assert.equal(buy('חלב 3% 1 ליטר', 1, 'l', 3, 'חלב'), 3);
+  const packs = fixed(offer('מים מינרליים 6*1.5 ליטר', 9, 'l'), 2, 'pack', 'מים', ['מים']);
+  assert.equal(packs.packageCount, 2, '"2 packs" stay two sale packages');
+});
+
+test('a glued multipack without a unit is read from the listed total', () => {
+  const pieces = (name, quantity, unit) => {
+    const item = { product: 'x', searchTerms: [], quantity: { amount: 1, unit: 'units' } };
+    return interpretPackage(offer(name, quantity, unit), item, { family: 'count' }).packageAmount?.amountBase;
+  };
+  for (const [name, quantity, unit, count] of [
+    ['מים מינרליים מי עדן6*1.5', 9, 'l', 6], ['מים מינרלים טבעיים500*12', 6, 'l', 12], ['נביעות+פקק טו גו 6*500מ', 3, 'l', 6],
+    ['סודה מי עדן6 יח*1.5 ליט', 9, 'l', 6], ['טונה סטארקיסט קנולה4*160', 640, 'g', 4], ['מים מינרלים 500 מל 12 יח', 6, 'l', 12],
+    ['מולר קיווי 8*150', 1.2, 'kg', 8]
+  ]) assert.equal(pieces(name, quantity, unit), count, name);
+  assert.equal(pieces('מים מינרליים 6*1.5', 1.5, 'l'), undefined, 'numbers that do not match the listed total prove nothing');
 });

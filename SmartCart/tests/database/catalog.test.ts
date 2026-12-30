@@ -154,25 +154,27 @@ describe('catalog in MongoDB Atlas', { skip: databaseSkipReason }, () => {
   });
 
   test('price refresh retires omissions from a newer full list, while delta omissions keep their offers', async t => {
-    const retailer = 'carrefour', chainId = '7290055700007', subChainId = '001', storeId = '530';
-    const storeKey = `${retailer}:${chainId}:${subChainId}:${storeId}`;
+    const storeKey = PRODUCTION_STORES.find(key => key.startsWith('shufersal:'))!;
+    const [retailer, chainId, subChainId, storeId] = storeKey.split(':') as [string, string, string, string];
     const codes = ['7290123456710', '7290123456711'];
     const records = codes.map(productCode => ({ ...catalogFixture[0]!, retailer, chainId, subChainId, storeId, productCode,
       _id: `${storeKey}:${productCode}`, package: { isWeighted: false, quantity: 1, unit: 'unit' } }));
-    await importCatalog(testDb.db, records, { sourceFile: 'carrefour-fixture', sourceSha256: 'carrefour-fixture' });
+    await importCatalog(testDb.db, records, { sourceFile: 'price-refresh-fixture', sourceSha256: 'price-refresh-fixture' });
     const state = collections.catalogPriceRefresh(testDb.db);
     await state.insertMany(PRODUCTION_STORES.filter(key => key !== storeKey)
       .map(key => ({ _id: key, nextCheckAt: new Date(Date.now() + 60_000) })));
     const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Jerusalem' }).format(new Date()).replaceAll('-', '');
     let files = [{ full: true, time: '010000', codes }];
-    const fileName = (file: typeof files[number]) => `Price${file.full ? 'Full' : ''}${chainId}-001-471-${day}-${file.time}.gz`;
-    t.mock.method(globalThis, 'fetch', async (url: string) => {
-      if (url === 'https://prices.carrefour.co.il/') {
-        return new Response(`const path = '${day}'; const files = ${JSON.stringify(files.map(file => ({ name: fileName(file) })))};`);
+    const fileName = (file: typeof files[number]) => `Price${file.full ? 'Full' : ''}${chainId}-${subChainId}-${storeId}-${day}-${file.time}.gz`;
+    const download = 'https://pricesprodpublic.blob.core.windows.net/price/';
+    t.mock.method(globalThis, 'fetch', async (input: string | URL) => {
+      const url = String(input);
+      if (url.startsWith('https://prices.shufersal.co.il/')) {
+        return new Response(files.map(file => `<a href="${download}${fileName(file)}?sig=a&amp;b=c">`).join(''));
       }
-      const file = files.find(entry => url.endsWith(`/${fileName(entry)}`));
+      const file = files.find(entry => url.startsWith(`${download}${fileName(entry)}`));
       assert.ok(file, url);
-      return new Response(`<Root><ChainID>${chainId}</ChainID><SubChainID>001</SubChainID><StoreID>530</StoreID><Items>${file.codes.map(code =>
+      return new Response(`<Root><ChainID>${chainId}</ChainID><SubChainID>${subChainId}</SubChainID><StoreID>${storeId}</StoreID><Items>${file.codes.map(code =>
         `<Item><ItemCode>${code}</ItemCode><ItemPrice>5.90</ItemPrice><bIsWeighted>0</bIsWeighted></Item>`).join('')}</Items></Root>`);
     });
     await refreshPublishedPrices(testDb.db);

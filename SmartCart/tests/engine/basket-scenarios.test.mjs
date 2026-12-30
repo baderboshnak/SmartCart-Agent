@@ -41,11 +41,13 @@ function scenarioFiles(targets, catalog) {
   });
 }
 
-function enumeratePurchases(offers, remaining, start = 0, cost = 0, preferences = preferenceNames) {
-  if (remaining <= 0) return [{ cost, score: preferences.length }];
-  return offers.slice(start).flatMap(({ size, cents, preferences: have }, offset) =>
-    enumeratePurchases(offers, remaining - size, start + offset,
-      cost + cents, preferences.filter(preference => have.includes(preference))));
+/** One product per item: enough packages of each offer on its own, never a mix of offers. */
+function enumeratePurchases(offers, target) {
+  return offers.map(({ size, cents, preferences }) => {
+    let cost = 0;
+    for (let amount = 0; amount < target; amount += size) cost += cents;
+    return { cost, score: preferences.length };
+  });
 }
 
 function referenceBaskets(targets, catalog) {
@@ -68,13 +70,12 @@ const outcome = basket => basket && ({
   score: basket.preferencesSatisfied
 });
 
-test('basket modes agree with exhaustive package combinations across 80 reproducible scenarios', () => {
+test('basket modes agree with exhaustive single-product purchases across 80 reproducible scenarios', () => {
   let seed = 908318;
   function random(maximum) {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     return Math.floor(seed / (2 ** 32) * maximum);
   }
-  const premiums = [0, 15, 37, 100];
   for (let scenario = 0; scenario < 80; scenario++) {
     const targets = [1 + random(4), 1 + random(4)];
     const catalog = targets.map((_, itemIndex) => stores.map((_, storeIndex) => {
@@ -88,27 +89,25 @@ test('basket modes agree with exhaustive package combinations across 80 reproduc
     const reference = referenceBaskets(targets, catalog);
     const cheapest = [...reference].sort(cheapestFirst)[0] ?? null;
     const preferred = [...reference].sort(preferencesFirst)[0] ?? null;
-    for (const premium of premiums) {
-      const withinBudget = reference.filter(candidate => candidate.cost * 100 <= cheapest.cost * (100 + premium));
-      const balanced = withinBudget.sort(preferencesFirst)[0] ?? null;
-      const result = optimizeBaskets(files, { maxPremiumPct: premium });
-      const message = `scenario ${scenario}, premium ${premium}%`;
+    for (const [mode, expected] of [[undefined, cheapest], ['cheapest', cheapest], ['preferences-first', preferred]]) {
+      const result = optimizeBaskets(files, { mode });
+      const message = `scenario ${scenario}, mode ${mode ?? 'default'}`;
       assert.deepEqual(outcome(result.cheapestCompleteBasket), cheapest, message);
       assert.deepEqual(outcome(result.preferencesFirstBasket), preferred, message);
-      assert.deepEqual(outcome(result.recommendedBasket), balanced, message);
+      assert.deepEqual(outcome(result.recommendedBasket), expected, message);
       assert.equal(result.noCompleteBasket, cheapest === null, message);
     }
   }
 });
 
-test('balanced mode accepts an exact premium cutoff and rejects an offer one cent above it', () => {
+test('the default is the cheapest basket: a preference wins only a price tie, and balanced mode is gone', () => {
   const targets = [1];
   const cheap = { size: 1, cents: 1000, preferences: [] };
-  const preferred = { size: 1, cents: 1150, preferences: ['Local'] };
+  const preferred = { size: 1, cents: 1000, preferences: ['Local'] };
   const equal = scenarioFiles(targets, [[[cheap], [preferred]]]);
-  const over = scenarioFiles(targets, [[[cheap], [{ ...preferred, cents: 1151 }]]]);
+  const over = scenarioFiles(targets, [[[cheap], [{ ...preferred, cents: 1001 }]]]);
   assert.equal(optimizeBaskets(equal).recommendedBasket.storeId, '202');
   assert.equal(optimizeBaskets(over).recommendedBasket.storeId, '101');
   assert.equal(optimizeBaskets(over, { mode: 'preferences-first' }).recommendedBasket.storeId, '202');
-  assert.equal(optimizeBaskets(equal, { mode: 'cheapest' }).recommendedBasket.storeId, '101');
+  assert.throws(() => optimizeBaskets(over, { mode: 'balanced' }), /Mode must be cheapest or preferences-first/u);
 });

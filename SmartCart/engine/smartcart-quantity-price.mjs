@@ -13,7 +13,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { containerType, countsPackages, interpretPackage, normalizeRequestedQuantity, parseUnit } from './smartcart-package.mjs';
+import { buysSalePackages, containerType, interpretPackage, normalizeRequestedQuantity, parseUnit } from './smartcart-package.mjs';
 import { typicalUnitGrams } from './smartcart-produce-weights.mjs';
 import { assertItemContext, exactStoreKey, hasConfirmedRequirements, offerId } from './smartcart-pipeline-context.mjs';
 import { corroborateRequirement, corroborateSizeRequirement, isKnownBrand, productIdentityConflict } from './smartcart-requirement-evidence.mjs';
@@ -68,7 +68,7 @@ function evaluateMatch(match, item, requested, hasSpecifiedQuantity, bound) {
   // sale package and buy that many, instead of comparing a count with liters or grams.
   const plain = interpretPackage(p, { ...item, quantity: { amount: 0, unit: 'unspecified' } }, null);
   const packagesWanted = hasSpecifiedQuantity &&
-    countsPackages(item.quantity?.unit, plain.packageAmount, plain.package?.isWeighted ?? p.package?.isWeighted);
+    buysSalePackages(item.quantity?.unit, plain, plain.package?.isWeighted ?? p.package?.isWeighted);
   const { package: pkg, packageAmount: pkgAmount, originalPackage, packageInterpretation } =
     packagesWanted ? plain : interpretPackage(p, item, requested);
   const packageAudit = { originalPackage, packageInterpretation };

@@ -3,13 +3,14 @@ import type { CatalogRecord, EngineItem } from '@engine/engine-types.mjs';
 import { findProductByCode, findProducts, rankCatalogResults } from '@/lib/db/products.repository';
 import { retailerLabel, storeKeyOf } from '@/lib/catalog/normalize';
 import { manufacturerName } from '@engine/smartcart-requirement-evidence.mjs';
-import { tokenize } from '@engine/smartcart-search.mjs';
+import { catalogNameWords, searchWords } from '@engine/smartcart-search.mjs';
 import { siteGroup, supplierRanking } from '@/lib/catalog/supplier-search';
-import { productionStoreKeys } from '@/lib/catalog/production-stores';
+import { activeStoreKeys } from '@/lib/catalog/production-stores';
 
 /** Candidates per requested item sent to matching. Larger result sets are reported as truncated. */
 export const ITEM_CANDIDATE_LIMIT = 800;
-const PRODUCTION_MATCH_LIMIT = 160;
+/** The app checks the best of them, the same number in development as on the live site. Standalone tools check them all. */
+export const MATCH_CANDIDATE_LIMIT = 160;
 
 export interface SearchOutcome {
   terms: string[];
@@ -56,7 +57,7 @@ export async function searchItemCandidates(db: Db, item: EngineItem, options: { 
     ? { products: byCode, totalMatched: byCode.length, truncated: false }
     : await findProducts(db, { terms: item.searchTerms, rankTerms, storeKeys: options.storeKeys, limit: options.limit ?? ITEM_CANDIDATE_LIMIT, balanceByStore: true });
   let candidates = found.products;
-  if (!byCode && productionStoreKeys() && candidates.length > PRODUCTION_MATCH_LIMIT) {
+  if (!byCode && activeStoreKeys() && candidates.length > MATCH_CANDIDATE_LIMIT) {
     const ranked = rankCatalogResults(candidates, [...item.searchTerms, ...rankTerms]);
     const buckets = new Map<string, CatalogRecord[]>();
     for (const record of ranked) {
@@ -67,10 +68,10 @@ export async function searchItemCandidates(db: Db, item: EngineItem, options: { 
     }
     candidates = [];
     const lists = [...buckets.values()];
-    for (let index = 0; candidates.length < PRODUCTION_MATCH_LIMIT; index++) {
+    for (let index = 0; candidates.length < MATCH_CANDIDATE_LIMIT; index++) {
       for (const list of lists) {
         const record = list[index];
-        if (record && candidates.length < PRODUCTION_MATCH_LIMIT) candidates.push(record);
+        if (record && candidates.length < MATCH_CANDIDATE_LIMIT) candidates.push(record);
       }
     }
   }
@@ -91,7 +92,7 @@ export async function searchItemCandidates(db: Db, item: EngineItem, options: { 
 
 /** How well a product name fits the searched words: the product type leads Hebrew names. */
 export function nameRelevance(name: string, words: readonly string[]): number {
-  const tokens = tokenize(name);
+  const tokens = catalogNameWords(name);
   const wanted = new Set(words);
   const position = tokens.slice(0, 3).findIndex(token => token === words[0]);
   return (position === -1 ? 0 : (3 - position) * 2) + Math.min(4, tokens.filter(token => wanted.has(token)).length);
@@ -109,11 +110,11 @@ export async function exploreProducts(db: Db, terms: string[], options: { storeK
   const limit = Math.min(options.limit ?? 15, 30);
   const found = await findProducts(db, { terms, storeKeys: options.storeKeys, limit: EXPLORE_POOL, balanceByStore: true });
   const storeKeys = options.storeKeys?.length ? options.storeKeys : [...new Set(found.products.map(storeKeyOf))];
-  const query = terms.find(term => tokenize(term).length) ?? '';
+  const query = terms.find(term => searchWords(term).length) ?? '';
   const rankings = await Promise.all(storeKeys.slice(0, 4).map(storeKey => supplierRanking(db, storeKey, query)));
   const sitePosition = new Map<string, number>();
   for (const ranking of rankings) for (const [id, position] of ranking.rank) sitePosition.set(id, position);
-  const words = tokenize(query);
+  const words = searchWords(query);
   const byId = new Map([...found.products, ...rankings.flatMap(ranking => ranking.records)].map(record => [record._id, record]));
   const group = (id: string) => siteGroup(sitePosition.get(id));
   const ordered = [...byId.values()].sort((a, b) =>

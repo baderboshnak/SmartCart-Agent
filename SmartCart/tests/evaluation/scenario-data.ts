@@ -1,3 +1,4 @@
+import { needsRecipeChoice } from '@/lib/agent/shopping-choices';
 import type { CatalogRecord } from '@engine/engine-types.mjs';
 import type { Quantity } from '@/lib/shared/types';
 
@@ -25,7 +26,8 @@ export interface Ingredient {
 
 export type FixtureAction =
   | { kind: 'add'; items: ExpectedItem[]; requestText?: string }
-  | { kind: 'recipe'; dish: string; servings: number; explicit: boolean; ingredients: Ingredient[] }
+  | { kind: 'recipe'; dish: string; servings: number; explicit: boolean; ingredients: Ingredient[]; requestText?: string }
+  | { kind: 'offer'; dish: string }
   | { kind: 'budget'; amount: number }
   | { kind: 'quantity'; target: string; quantity: Quantity }
   | { kind: 'requirements'; target: string; values: string[] }
@@ -154,6 +156,20 @@ function make(category: string, language: Language, turns: Scenario['turns'], ex
 function expectation(products: string[], operations: string[], changes: Partial<Scenario['expected']> = {}): Scenario['expected'] {
   return { intent: 'shopping', products, operations, basket: products.length ? 'COMPLETE' : 'EMPTY',
     cache: products.length ? 'cold-within-scenario' : 'no-checks', ...changes };
+}
+
+const FIRST_OPTION: Record<string, string> = { he: 'הראשונה', en: 'the first one', ar: 'الأول', ru: 'первый' };
+
+/** A dish named without a method ("I want to make lasagna") is offered as a choice before anything is added. */
+function recipeTurns(language: Language, message: string, recipe: Extract<FixtureAction, { kind: 'recipe' }>, before: FixtureAction[] = []) {
+  const asks = needsRecipeChoice(message);
+  return {
+    turns: asks ? [
+      { message, actions: [...before, { kind: 'offer' as const, dish: recipe.dish }] },
+      { message: FIRST_OPTION[language]!, actions: [{ ...recipe, requestText: message }] }
+    ] : [{ message, actions: [...before, recipe] }],
+    operations: [...(asks ? ['offerShoppingChoices'] : []), 'add_recipe']
+  };
 }
 
 function direct(category: string, language: Language, items: ExpectedItem[], message?: string, extra?: Partial<Scenario>) {
@@ -299,9 +315,9 @@ const recipes = recipeRows.map(([language, message, dish, servings, source, expl
   const garnish = sweet
     ? { key: 'cinnamon', name: 'cinnamon', coreSearchTerm: 'קינמון' }
     : { key: 'olive oil', name: 'olive oil drizzle', coreSearchTerm: 'שמן זית' };
-  return make('recipe', language, [{ message, actions: [{ kind: 'recipe', dish, servings, explicit: explicit ?? false,
-    ingredients: [...ingredients, { ...garnish, quantity: unspecified, optional: true }] }] }],
-  expectation(ingredients.map(entry => entry.key), ['add_recipe'], {
+  const { turns, operations } = recipeTurns(language, message, { kind: 'recipe', dish, servings, explicit: explicit ?? false,
+    ingredients: [...ingredients, { ...garnish, quantity: unspecified, optional: true }] });
+  return make('recipe', language, turns, expectation(ingredients.map(entry => entry.key), operations, {
     intent: 'recipe', servings, acceptableAlternatives: ingredients.map(entry =>
       entry.key === 'mozzarella' ? ['mozzarella', 'shredded cheese'] : [entry.key])
   }));
@@ -360,8 +376,10 @@ const budgets = budgetRows.map(([amount, row, message], index) => {
       return { ...item(key, 'en', unspecified, word), product: word };
     })
   } : { kind: 'recipe', dish, servings: 4, explicit: index === 2, ingredients };
-  return make('budget', language, [{ message, actions: [{ kind: 'budget', amount }, action] }],
-  expectation(keys, ['set_budget', action.kind === 'add' ? 'add_items' : 'add_recipe'], { budget: amount,
+  const budget: FixtureAction = { kind: 'budget', amount };
+  const { turns, operations } = action.kind === 'recipe' ? recipeTurns(language, message, action, [budget])
+    : { turns: [{ message, actions: [budget, action] }], operations: ['add_items'] };
+  return make('budget', language, turns, expectation(keys, ['set_budget', ...operations], { budget: amount,
     ...(action.kind === 'recipe' ? { intent: 'recipe', servings: 4 } : {}),
     basket: baseCost > amount * 100 ? 'NO_COMPLETE_BASKET' : 'COMPLETE' }));
 });
@@ -384,7 +402,7 @@ const quantities = [
   if (key === 'water bottles') candidate.product = 'water';
   if (key === 'salmon') candidate.product = 'salmon';
   const scenario = direct('quantity', 'en', [candidate]);
-  if (key === 'weight tomatoes') { candidate.product = 'loose tomatoes'; scenario.expected.basket = 'NO_COMPLETE_BASKET'; }
+  if (key === 'weight tomatoes') candidate.product = 'loose tomatoes';
   return scenario;
 });
 

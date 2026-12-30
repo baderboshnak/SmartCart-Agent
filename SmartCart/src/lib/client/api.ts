@@ -1,7 +1,7 @@
 import type { AgentEvent } from '@/lib/agent/events';
 import type { Language } from '@/lib/i18n/language';
 import type { MealPhoto } from '@/lib/shared/meal-photo';
-import type { ChatAttachment } from '@/lib/shared/types';
+import type { ChatAttachment, QuestionForm } from '@/lib/shared/types';
 import type { ToppingPollView } from '@/lib/shared/topping-poll';
 import type { UiCartOperation } from '@/lib/shopping/cart-service';
 import type { CartView } from '@/lib/shopping/cart-view';
@@ -24,8 +24,6 @@ export interface ActivityStep {
   message?: string;
   processed?: number;
   total?: number;
-  summary?: string;
-  durationMs?: number;
 }
 
 export interface ClientMessage {
@@ -34,11 +32,11 @@ export interface ClientMessage {
   content: string;
   kind: 'text' | 'clarification' | 'error';
   options?: string[];
+  form?: QuestionForm;
   attachment?: ChatAttachment;
   via?: 'voice';
   hasPhoto?: boolean;
   createdAt: string;
-  steps?: ActivityStep[];
 }
 
 export interface SessionPayload {
@@ -66,6 +64,9 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+/** Later edits wait for the one being saved, so it cannot take forever. */
+const SAVE_TIMEOUT_MS = 30_000;
+
 export const api = {
   toppingPoll: (token: string, guestId: string, signal?: AbortSignal) =>
     request<ToppingPollView>(`/api/group/${encodeURIComponent(token)}`, { headers: { 'x-smartcart-guest': guestId }, signal }),
@@ -82,8 +83,10 @@ export const api = {
     return data as { text: string; searchText: string };
   },
   checkoutStatus: () => request<CheckoutStatus>('/api/checkout'),
-  prepareBasketLink: (expectedRevision: number, storeKey: string, reviewStockAtRetailer?: true) => request<WizStoreHandoff>('/api/checkout/basket-link', {
-    method: 'POST', body: JSON.stringify({ expectedRevision, storeKey, reviewStockAtRetailer })
+  prepareBasketLink: (expectedRevision: number, storeKey: string, options: {
+    reviewStockAtRetailer?: true; keep?: Array<{ productId: string; packageCount: number }>;
+  } = {}) => request<WizStoreHandoff>('/api/checkout/basket-link', {
+    method: 'POST', body: JSON.stringify({ expectedRevision, storeKey, ...options })
   }),
   storeLogin: (body: { retailer: StoreRetailer; username?: string; password?: string; code?: string }) =>
     request<LoginResult>('/api/checkout/login', { method: 'POST', body: JSON.stringify(body) }),
@@ -97,7 +100,7 @@ export const api = {
   ),
   getSession: () => request<SessionPayload>('/api/sessions'),
   createSession: () => request<SessionPayload>('/api/sessions', { method: 'POST' }),
-  getCart: () => request<{ cart: CartView }>('/api/cart'),
+  getCart: () => request<{ cart: CartView }>('/api/cart', { signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) }),
   storeSubstitutes: (itemId: string, revision: number, options: { storeKey?: string; q?: string; onlineOnly?: boolean } = {}) =>
     request<SubstituteList>(`/api/cart/substitutes?${new URLSearchParams({
       itemId, revision: String(revision),
@@ -110,20 +113,23 @@ export const api = {
   deliveryFees: () => request<Record<StoreRetailer, DeliveryFee>>('/api/catalog/delivery'),
   recordPurchase: (storeKey: string, revision: number) =>
     request<{ saved: number }>('/api/cart/purchased', { method: 'POST', body: JSON.stringify({ storeKey, revision }) }),
-  editCart: (expectedRevision: number, operation: UiCartOperation) =>
+  /** With `deferPrices` the answer comes as soon as the edit is saved, without new prices. */
+  editCart: (expectedRevision: number, operation: UiCartOperation, { deferPrices, signal }: { deferPrices?: true; signal?: AbortSignal } = {}) =>
     request<{ cart: CartView; recalculationError: string | null }>('/api/cart', {
       method: 'PATCH',
-      body: JSON.stringify({ expectedRevision, operation })
+      body: JSON.stringify({ expectedRevision, operation, deferPrices }),
+      // The cart already shows the edit, so it is sent even when the customer closes the page right away.
+      ...(deferPrices ? { keepalive: true, signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) } : { signal })
     })
 };
 
 /** POST a message and read the agent's Server-Sent Events stream. */
-export async function streamAgent(message: string, onEvent: (event: AgentEvent) => void, signal?: AbortSignal, via?: 'voice', language?: Language, voiceId?: string, photo?: MealPhoto): Promise<void> {
+export async function streamAgent(message: string, onEvent: (event: AgentEvent) => void, signal?: AbortSignal, via?: 'voice', language?: Language, voiceId?: string, photo?: MealPhoto, replyTo?: string): Promise<void> {
   const response = await fetch('/api/agent', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-    body: JSON.stringify({ message, via, language, photo, ...(via === 'voice' && voiceId ? { voiceId } : {}) }),
+    body: JSON.stringify({ message, via, language, photo, replyTo, ...(via === 'voice' && voiceId ? { voiceId } : {}) }),
     signal
   });
   if (!response.ok || !response.body) {

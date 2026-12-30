@@ -5,13 +5,13 @@ import type { EnginePlan } from '@/lib/shopping/engine-items';
 import { activeStoreKeys, isActiveStore } from '@/lib/catalog/production-stores';
 
 /** Complete single-store baskets in all modes (engine Step 5). */
-export function optimizeCart(files: QuantityPriceOptions[], plan: EnginePlan, mode: ShoppingMode, maxPremiumPct: number): BasketResult {
-  return optimizeBaskets(files, { mode, maxPremiumPct, request: plan });
+export function optimizeCart(files: QuantityPriceOptions[], plan: EnginePlan, mode: ShoppingMode): BasketResult {
+  return optimizeBaskets(files, { mode, request: plan });
 }
 
 /** The list bought across stores, kept only when it really uses two or more stores. */
-export function optimizeSplit(files: QuantityPriceOptions[], plan: EnginePlan, mode: ShoppingMode, maxPremiumPct: number): SplitBasket | null {
-  const split = optimizeSplitBasket(files, { mode, maxPremiumPct, request: plan });
+export function optimizeSplit(files: QuantityPriceOptions[], plan: EnginePlan, mode: ShoppingMode): SplitBasket | null {
+  const split = optimizeSplitBasket(files, { mode, request: plan });
   return split.storeCount >= 2 ? split : null;
 }
 
@@ -20,7 +20,10 @@ export function isCalculationFresh(cart: Cart): boolean {
   if (!calculation || calculation.itemsVersion !== cart.itemsVersion || !cart.items.length) return false;
   const keys = activeStoreKeys();
   if (!keys) return true;
-  return [...calculation.result.storeComparisons, ...(calculation.result.excludedStores ?? [])]
+  const { result, split } = calculation;
+  return [result.recommendedBasket, result.cheapestCompleteBasket, result.preferencesFirstBasket]
+    .every(basket => !basket || keys.includes(basket.storeKey)) &&
+    [...result.storeComparisons, ...(result.excludedStores ?? []), ...(split?.stores ?? [])]
     .every(store => keys.includes(store.storeKey));
 }
 
@@ -75,17 +78,11 @@ export function selectBasket(cart: Cart): { basket: Basket | null; isRecommended
   if (cart.selectedStoreKey === SPLIT_STORE_KEY) return { basket: recommended, isRecommended: true, selectedStoreAvailable: false };
   const store = result.storeComparisons.find(entry => entry.storeKey === cart.selectedStoreKey);
   if (!store) return { basket: null, isRecommended: false, selectedStoreAvailable: false };
-  let basket: Basket;
-  if (calculation.mode === 'cheapest') basket = store.cheapest;
-  else if (calculation.mode === 'preferences-first') basket = store.preferencesFirst;
-  else {
-    const limit = result.balancedMaxPriceIls;
-    basket = limit !== null && store.preferencesFirst.totalPriceIls <= limit ? store.preferencesFirst : store.cheapest;
-  }
+  const basket = calculation.mode === 'cheapest' ? store.cheapest : store.preferencesFirst;
   const isRecommended = Boolean(recommended && recommended.storeKey === basket.storeKey && recommended.totalPriceIls === basket.totalPriceIls);
   return { basket, isRecommended, selectedStoreAvailable: true };
 }
 
 export function modeLabel(mode: ShoppingMode): string {
-  return mode === 'cheapest' ? 'Cheapest' : mode === 'preferences-first' ? 'Preferences first' : 'Balanced';
+  return mode === 'cheapest' ? 'Cheapest' : 'Preferences first';
 }

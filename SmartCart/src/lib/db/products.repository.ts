@@ -1,5 +1,5 @@
 import type { Db, Filter } from 'mongodb';
-import { hebrewWordForms, tokenize } from '@engine/smartcart-search.mjs';
+import { catalogNameWords, gereshForms, hebrewWordForms, otherNames, searchWords } from '@engine/smartcart-search.mjs';
 import type { CatalogRecord } from '@engine/engine-types.mjs';
 import { collections } from '@/lib/db/mongodb';
 import { CATALOG_RECORD_PROJECTION, type ProductDocument } from '@/lib/catalog/normalize';
@@ -14,23 +14,37 @@ const listedProduct = { 'catalog.inactive': null };
 
 const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
-/** Tokenize search phrases exactly as the original in-memory search engine does. */
+/** The words of each search phrase, read as the in-memory search engine reads them. */
 export function searchPhrases(terms: string[]): string[][] {
   return terms
     .filter(term => typeof term === 'string')
-    .map(term => tokenize(term))
+    .map(term => searchWords(term))
     .filter(words => words.length > 0);
 }
 
 const prefixClause = (prefix: string) => ({ searchTokens: { $regex: `^${escapeRegex(prefix)}` } });
 
-/** One search word: the word itself, plus its other Hebrew singular and plural forms. */
+/** The word written with an apostrophe in the name ("צ'יפס"), whose stored words split there. */
+function gereshClause(word: string): Filter<ProductDocument>[] {
+  const forms = gereshForms(word);
+  if (!forms) return [];
+  const long = word.length >= 4;
+  // A one-letter start ("ביצה" -> "ה") would read thousands of index entries.
+  const endings = forms.endings.map(ending => long && ending.length >= 3 ? prefixClause(ending) : { searchTokens: ending });
+  return [{ $and: [
+    endings.length === 1 ? endings[0]! : { $or: endings },
+    { name: { $regex: `(^|[^\\p{L}])${forms.name}${long ? '' : '($|[^\\p{L}])'}` } }
+  ] }];
+}
+
+/** One search word: the word itself, plus its other Hebrew singular and plural forms and spellings. */
 function wordClause(word: string): Filter<ProductDocument> {
   const { prefixes, exact } = hebrewWordForms(word);
   const options: Filter<ProductDocument>[] = [
     word.length >= 4 ? prefixClause(word) : { searchTokens: word },
     ...prefixes.map(prefixClause),
-    ...(exact.length ? [{ searchTokens: { $in: exact } }] : [])
+    ...(exact.length ? [{ searchTokens: { $in: exact } }] : []),
+    ...gereshClause(word)
   ];
   return options.length === 1 ? options[0]! : { $or: options };
 }
@@ -38,14 +52,14 @@ function wordClause(word: string): Filter<ProductDocument> {
 /**
  * Same semantics as engine/smartcart-search.mjs: every word of a phrase must equal a
  * name token, or prefix one when the word has at least 4 characters, or be another
- * singular or plural form of a Hebrew word. Phrases are ORed.
+ * singular or plural form of a Hebrew word. Phrases are ORed, as are the product's other names.
  */
 export function buildSearchFilter(phrases: string[][], storeKeys?: string[]): Filter<ProductDocument> {
   if (!phrases.length) throw new ValidationError('No usable search terms were provided.');
   if (phrases.length > MAX_PHRASES || phrases.some(words => words.length > MAX_WORDS_PER_PHRASE)) {
     throw new ValidationError(`Use at most ${MAX_PHRASES} search phrases of up to ${MAX_WORDS_PER_PHRASE} words.`);
   }
-  const clauses = phrases.map(words => ({ $and: words.map(wordClause) }));
+  const clauses = phrases.flatMap(words => [words, ...otherNames(words)]).map(words => ({ $and: words.map(wordClause) }));
   const filter: Filter<ProductDocument> = clauses.length === 1 ? clauses[0]! : { $or: clauses };
   return storeKeys?.length ? { $and: [filter, { storeKey: { $in: storeKeys } }] } : filter;
 }
@@ -65,7 +79,7 @@ function rankingWords(terms: string[]) {
 export function rankCatalogResults(records: CatalogRecord[], terms: string[]): CatalogRecord[] {
   const { words, heads } = rankingWords(terms);
   return records.map(record => {
-    const tokens = [...new Set(tokenize(record.name))];
+    const tokens = catalogNameWords(record.name);
     return { record, matched: words.filter(word => tokens.includes(word)).length, startsWithHead: heads.includes(tokens[0]!) };
   }).sort((a, b) => b.matched - a.matched || Number(b.startsWithHead) - Number(a.startsWithHead) ||
     Math.round(a.record.pricing.listedPriceIls * 100) - Math.round(b.record.pricing.listedPriceIls * 100) ||
@@ -85,7 +99,9 @@ export async function findProducts(db: Db, options: { terms: string[]; rankTerms
   ]);
   if (totalMatched <= firstRows.length) return { products: firstRows, totalMatched, truncated: false };
 
-  const { words, heads } = rankingWords([...options.terms, ...(options.rankTerms ?? [])]);
+  const ranking = rankingWords([...options.terms, ...(options.rankTerms ?? [])]);
+  const words = [...new Set(ranking.words.flatMap(word => [word, ...(gereshForms(word)?.endings ?? [])]))];
+  const heads = [...new Set(ranking.heads.flatMap(word => [word, ...(gereshForms(word)?.endings ?? []).map(ending => word.slice(0, -ending.length))]))];
   const balanced = options.balanceByStore && storeKeys?.length !== 1;
   const tokens = { $ifNull: ['$searchTokens', []] };
   const rows = await products.aggregate<CatalogRecord>([
@@ -107,14 +123,16 @@ export async function findProducts(db: Db, options: { terms: string[]; rankTerms
 
 export async function findProductsByIds(db: Db, ids: string[]): Promise<Map<string, CatalogRecord>> {
   if (!ids.length) return new Map();
+  const keys = activeStoreKeys();
   const rows = await collections.products(db)
-    .find({ _id: { $in: [...new Set(ids)] }, ...listedProduct }, { projection: CATALOG_RECORD_PROJECTION })
+    .find({ _id: { $in: [...new Set(ids)] }, ...(keys && { storeKey: { $in: keys } }), ...listedProduct }, { projection: CATALOG_RECORD_PROJECTION })
     .toArray();
   return new Map(rows.map(row => [row._id, row as unknown as CatalogRecord]));
 }
 
 /** Keyset pagination over one exact store. */
 export async function findProductsByStore(db: Db, storeKey: string, options: { limit?: number; afterId?: string } = {}): Promise<CatalogRecord[]> {
+  if (!isActiveStore(storeKey)) return [];
   const limit = Math.max(1, Math.min(options.limit ?? 100, 500));
   const filter: Filter<ProductDocument> = options.afterId
     ? { storeKey, _id: { $gt: options.afterId } }
@@ -133,6 +151,15 @@ export async function findProductByCode(db: Db, productCode: string, storeKey?: 
   const filter: Filter<ProductDocument> = storeKey ? { storeKey, productCode } :
     active ? { productCode, storeKey: { $in: active } } : { productCode };
   const rows = await collections.products(db).find({ ...filter, ...listedProduct }, { projection: CATALOG_RECORD_PROJECTION }).limit(50).toArray();
+  return rows as unknown as CatalogRecord[];
+}
+
+/** One store's listed products with these codes. */
+export async function findProductsByCodes(db: Db, productCodes: string[], storeKey: string): Promise<CatalogRecord[]> {
+  if (!productCodes.length || !isActiveStore(storeKey)) return [];
+  const rows = await collections.products(db)
+    .find({ storeKey, productCode: { $in: [...new Set(productCodes)] }, ...listedProduct }, { projection: CATALOG_RECORD_PROJECTION })
+    .toArray();
   return rows as unknown as CatalogRecord[];
 }
 

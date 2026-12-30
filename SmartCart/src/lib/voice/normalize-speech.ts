@@ -50,8 +50,23 @@ const ARABIC_NUMBERS: Record<string, number> = {
 const hebrewWords = Object.keys(HEBREW_NUMBERS).join('|');
 const arabicWords = Object.keys(ARABIC_NUMBERS).join('|');
 
+const HEBREW_LETTERS = 'אבגדהוזחטיכךלמםנןסעפףצץקרשת';
+const ARABIC_LETTERS = 'ابجدهوزحطيككلممننسعففصصقرشت';
+
+/**
+ * Speech for Arabic sometimes comes back with Hebrew letters inside a word ("وكילו" for "وكيلو"),
+ * which hides the amount. Such a word is written in the script it starts with.
+ */
+function oneScriptPerWord(text: string): string {
+  const swap = (word: string, from: string, to: string) => [...word].map(letter => to[from.indexOf(letter)] ?? letter).join('');
+  return text.replace(/[\u05d0-\u05ea\u0621-\u064a]+/gu, word => {
+    if (!/[\u05d0-\u05ea]/u.test(word) || !/[\u0621-\u064a]/u.test(word)) return word;
+    return /^[\u0621-\u064a]/u.test(word) ? swap(word, HEBREW_LETTERS, ARABIC_LETTERS) : swap(word, ARABIC_LETTERS, HEBREW_LETTERS);
+  });
+}
+
 export function normalizeSpokenRequest(text: string): string {
-  let result = text.replace(/[٠-٩]/gu, digit => String(digit.charCodeAt(0) - 0x0660));
+  let result = oneScriptPerWord(text).replace(/[٠-٩]/gu, digit => String(digit.charCodeAt(0) - 0x0660));
   // English: number words to digits ("a dozen" is left alone; the request validator understands it).
   result = result.replace(ENGLISH_NUMBER, match => englishNumber(match.split(/[\s-]+/u)) ?? match);
   // "3 percent" / "3 per cent" -> "3%"

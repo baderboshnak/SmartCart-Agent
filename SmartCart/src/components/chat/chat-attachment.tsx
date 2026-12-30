@@ -10,7 +10,7 @@ import { groupCopy } from '@/lib/i18n/group';
 import { useMessages } from '@/lib/i18n/locale';
 import type { ChatAttachment as Attachment } from '@/lib/shared/types';
 
-export function ChatAttachment({ attachment }: { attachment: Attachment }) {
+export function ChatAttachment({ attachment }: { attachment: Exclude<Attachment, { type: 'basketTransfer' }> }) {
   const t = groupCopy[useMessages().lang];
   const [link, setLink] = useState('');
   const [copied, setCopied] = useState(false);

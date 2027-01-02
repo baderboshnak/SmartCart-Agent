@@ -59,13 +59,12 @@ export async function POST(request: Request): Promise<Response> {
       throw error;
     }) : null;
     const previousOwner = previous?.checkoutOwnerId ?? previous?._id;
-    if (previous && previousOwner) {
-      const cart = await getCart(db, previous._id);
-      if (cart) await archiveCart(db, previousOwner, cart);
-    }
+    const previousCart = previous && await getCart(db, previous._id);
+    if (previousCart && previousOwner) await archiveCart(db, previousOwner, previousCart);
     const { session, token } = await createSession(db, previousOwner);
     trace('session.saved');
-    const cart = await getOrCreateCart(db, session._id);
+    // Starting over empties the cart. The customer still shops in the same stores.
+    const cart = await getOrCreateCart(db, session._id, previousCart?.storeKeys);
     trace('create.completed', { cartRevision: cart.revision, itemCount: cart.items.length });
     return json(
       { session: publicSession(session), cart: toCartView(cart) },

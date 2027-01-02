@@ -7,7 +7,8 @@ import { backfillSupplierPhotos } from '@/lib/catalog/supplier-products';
 import { collections } from '@/lib/db/mongodb';
 import { openScriptDatabase, parseArgs, runScript, stringFlag } from './lib/cli';
 
-const BATCH_SIZE = 24;
+/** Shufersal has a page for every product. Rami Levy's catalog answers for a whole list at once. */
+const BATCH_SIZES = { shufersal: 24, others: 240 };
 const RESCAN_INTERVAL_MS = 7 * 24 * 60 * 60 * 1_000;
 
 type Checkpoint = {
@@ -19,6 +20,8 @@ type Checkpoint = {
   lookedUp?: number;
   saved?: number;
   completedAt?: Date;
+  /** Products added to the store before this time were looked up since the last full round. */
+  addedBefore?: Date;
 };
 
 runScript(async () => {
@@ -42,13 +45,16 @@ runScript(async () => {
   const owner = randomUUID();
   const finishBy = Date.now() + minutes * 60_000;
   const shufersal = stores.filter(key => key.startsWith('shufersal:'));
-  const ramiLevy = ['rami_levy', 'keshet_teamim', 'carrefour']
-    .flatMap(chain => stores.filter(key => key.startsWith(`${chain}:`)));
+  // Rami Levy's catalog also has the photos of other chains' products, by barcode.
+  const ramiLevy = stores.filter(key => !key.startsWith('shufersal:'));
 
   async function scanStore(storeKey: string, pauseMs: number): Promise<void> {
+    const batchSize = storeKey.startsWith('shufersal:') ? BATCH_SIZES.shufersal : BATCH_SIZES.others;
+    const began = new Date();
     const previous = resume ? await checkpoints.findOne({ _id: storeKey }) : null;
     const completedAt = previous?.completedAt?.getTime();
-    if (completedAt && Date.now() - completedAt < RESCAN_INTERVAL_MS) return;
+    // Between two full rounds only the products that the store added meanwhile are looked up.
+    const addedAfter = completedAt && Date.now() - completedAt < RESCAN_INTERVAL_MS ? previous!.addedBefore ?? previous!.completedAt : undefined;
     let lastId = after ?? (completedAt ? undefined : previous?.lastId);
     let examined = completedAt ? 0 : previous?.examined ?? 0;
     let lookedUp = completedAt ? 0 : previous?.lookedUp ?? 0;
@@ -56,9 +62,9 @@ runScript(async () => {
     const start = examined;
     let finished = false;
     while (Date.now() < finishBy && (!flags.has('limit') || examined - start < limit)) {
-      const size = flags.has('limit') ? Math.min(BATCH_SIZE, limit - (examined - start)) : BATCH_SIZE;
+      const size = flags.has('limit') ? Math.min(batchSize, limit - (examined - start)) : batchSize;
       const rows = await collections.products(db).find({ storeKey, 'catalog.inactive': null,
-        ...(lastId && { _id: { $gt: lastId } }) }, { projection: CATALOG_RECORD_PROJECTION })
+        ...(lastId && { _id: { $gt: lastId } }), ...(addedAfter && { importedAt: { $gt: addedAfter } }) }, { projection: CATALOG_RECORD_PROJECTION })
         .sort({ _id: 1 }).limit(size).toArray();
       if (!rows.length) {
         finished = true;
@@ -69,20 +75,20 @@ runScript(async () => {
       lookedUp += result.lookedUp;
       saved += result.saved;
       lastId = rows.at(-1)!._id;
-      if (resume) await checkpoints.updateOne({ _id: storeKey }, {
-        $set: { lastId, examined, lookedUp, saved }, $unset: { completedAt: '' }
+      if (resume && !addedAfter) await checkpoints.updateOne({ _id: storeKey }, {
+        $set: { lastId, examined, lookedUp, saved }, $unset: { completedAt: '', addedBefore: '' }
       }, { upsert: true });
       if (rows.length < size) {
         finished = true;
         break;
       }
-      if (examined % (BATCH_SIZE * 20) === 0) console.log(`${storeKey} examined=${examined} saved=${saved} last=${lastId}`);
+      if (examined % 480 === 0) console.log(`${storeKey} examined=${examined} saved=${saved} last=${lastId}`);
       if (result.lookedUp) await delay(pauseMs);
     }
     if (resume && finished) await checkpoints.updateOne({ _id: storeKey }, {
-      $set: { examined, lookedUp, saved, completedAt: new Date() }
+      $set: addedAfter ? { addedBefore: began } : { examined, lookedUp, saved, completedAt: new Date() }
     }, { upsert: true });
-    console.log(`${storeKey} ${finished ? 'completed' : 'paused'} examined=${examined} lookedUp=${lookedUp} saved=${saved} last=${lastId ?? '(none)'}`);
+    if (!addedAfter || examined) console.log(`${storeKey} ${finished ? 'completed' : 'paused'} examined=${examined} lookedUp=${lookedUp} saved=${saved} last=${lastId ?? '(none)'}`);
   }
 
   async function scanSource(source: string, keys: string[], pauseMs: number): Promise<void> {

@@ -4,29 +4,31 @@ const SHUFERSAL_INDEX = 'https://prices.shufersal.co.il/FileObject/UpdateCategor
 const SHUFERSAL_FILES = 'https://pricesprodpublic.blob.core.windows.net';
 const CARREFOUR_INDEX = 'https://prices.carrefour.co.il';
 const CERBERUS_INDEX = 'https://url.publishedprices.co.il';
+const LAIBCATALOG_INDEX = 'https://laibcatalog.co.il';
 const FILE_LIMIT = 32 * 1024 * 1024;
+/** One answer, with its file. Each request has its own limit, because saving a full list in between takes longer. */
+const REQUEST_TIMEOUT_MS = 60_000;
+const options = () => ({ signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), redirect: 'error', cache: 'no-store' }) as const;
 
 export interface PublishedFile {
   name: string;
   download: () => Promise<Response>;
 }
 
-export async function listShufersalFiles(storeId: string, category: number, signal: AbortSignal): Promise<PublishedFile[]> {
+export async function listShufersalFiles(storeId: string, category: number): Promise<PublishedFile[]> {
   const query = new URLSearchParams({ catID: String(category), storeId: String(Number(storeId)) });
-  const options = { signal, redirect: 'error', cache: 'no-store' } as const;
-  const response = await fetch(`${SHUFERSAL_INDEX}?${query}`, options);
+  const response = await fetch(`${SHUFERSAL_INDEX}?${query}`, options());
   if (!response.ok) throw new Error('Shufersal’s published file index is unavailable.');
   const html = await response.text();
   return [...html.matchAll(/href="([^"]*pricesprodpublic\.blob\.core\.windows\.net[^"]+)"/giu)].flatMap(match => {
     const url = new URL(match[1]!.replaceAll('&amp;', '&'));
     const name = url.pathname.split('/').at(-1);
-    return url.origin === SHUFERSAL_FILES && name ? [{ name, download: () => fetch(url, options) }] : [];
+    return url.origin === SHUFERSAL_FILES && name ? [{ name, download: () => fetch(url, options()) }] : [];
   });
 }
 
-export async function listCarrefourFiles(signal: AbortSignal): Promise<PublishedFile[]> {
-  const options = { signal, redirect: 'error', cache: 'no-store' } as const;
-  const response = await fetch(`${CARREFOUR_INDEX}/`, options);
+export async function listCarrefourFiles(): Promise<PublishedFile[]> {
+  const response = await fetch(`${CARREFOUR_INDEX}/`, options());
   if (!response.ok) throw new Error('Carrefour’s published file index is unavailable.');
   const html = await response.text();
   const path = html.match(/\bconst path\s*=\s*['"](\d{8})['"]/u)?.[1];
@@ -35,17 +37,33 @@ export async function listCarrefourFiles(signal: AbortSignal): Promise<Published
   if (!path || !Array.isArray(files)) throw new Error('Carrefour’s published file index is invalid.');
   return files.flatMap((file: { name?: unknown } | null) => {
     const name = file?.name;
-    return typeof name === 'string' ? [{ name, download: () => fetch(`${CARREFOUR_INDEX}/${path}/${encodeURIComponent(name)}`, options) }] : [];
+    return typeof name === 'string' ? [{ name, download: () => fetch(`${CARREFOUR_INDEX}/${path}/${encodeURIComponent(name)}`, options()) }] : [];
   });
 }
 
-export async function listCerberusFiles(username: 'Keshet' | 'RamiLevi', searches: string[], signal: AbortSignal): Promise<PublishedFile[]> {
+/** Victory, Mahsanei Hashuk and H. Cohen publish here, with the files of all the chain's branches in one list. */
+export async function listLaibcatalogFiles(chainId: string): Promise<PublishedFile[]> {
+  const response = await fetch(`${LAIBCATALOG_INDEX}/webapi/api/getfiles?${new URLSearchParams({ edi: chainId })}`, options());
+  if (!response.ok) throw new Error('The published file index is unavailable.');
+  const files: unknown = await response.json();
+  if (!Array.isArray(files)) throw new Error('The published file index is invalid.');
+  return files.flatMap((file: { fileName?: unknown } | null) => {
+    const name = file?.fileName;
+    return typeof name === 'string'
+      ? [{ name, download: () => fetch(`${LAIBCATALOG_INDEX}/webapi/${chainId}/${encodeURIComponent(name)}`, options()) }] : [];
+  });
+}
+
+/** Accounts without a password, which these chains give the public for reading their price files. */
+export type CerberusAccount = 'Keshet' | 'RamiLevi' | 'TivTaam' | 'politzer';
+
+export async function listCerberusFiles(username: CerberusAccount, searches: string[]): Promise<PublishedFile[]> {
   const cookies = new Map<string, string>();
   async function request(path: string, fields?: Record<string, string>) {
     const headers = new Headers({ Accept: 'text/html,application/json,application/gzip' });
     if (cookies.size) headers.set('Cookie', [...cookies.values()].join('; '));
     const response = await fetch(`${CERBERUS_INDEX}${path}`, {
-      signal, redirect: 'manual', cache: 'no-store', headers,
+      ...options(), redirect: 'manual', headers,
       method: fields ? 'POST' : 'GET', body: fields ? new URLSearchParams(fields) : undefined
     });
     for (const header of response.headers.getSetCookie()) {

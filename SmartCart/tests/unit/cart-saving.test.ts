@@ -53,7 +53,7 @@ async function pricedCart() {
 }
 
 const withoutHistory = ({ history: _history, ...cart }: Cart) => JSON.parse(JSON.stringify(cart)) as object;
-const small = ['itemsVersion', 'mode', 'budget', 'selectedStoreKey', 'updatedAt', 'expiresAt'];
+const small = ['itemsVersion', 'mode', 'budget', 'selectedStoreKey', 'storeKeys', 'updatedAt', 'expiresAt'];
 
 test('an edit sends only what changed, and never reads the cart twice', async () => {
   const shopping = await pricedCart();

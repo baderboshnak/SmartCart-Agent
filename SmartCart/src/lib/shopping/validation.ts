@@ -1,5 +1,6 @@
 import { exactStoreKey } from '@engine/smartcart-pipeline-context.mjs';
 import { buysSalePackages, containerType, interpretPackage, normalizeAmount, normalizeRequestedQuantity } from '@engine/smartcart-package.mjs';
+import { packsPrice, weighedPrice } from '@engine/smartcart-pack-price.mjs';
 import { isLooseProduce, typicalUnitGrams } from '@engine/smartcart-produce-weights.mjs';
 import { corroborateRequirement, corroborateSizeRequirement, isKnownBrand, productIdentityConflict } from '@engine/smartcart-requirement-evidence.mjs';
 import type { CatalogRecord, EngineItem } from '@engine/engine-types.mjs';
@@ -34,9 +35,7 @@ function weighedCents(offer: Basket['items'][number]['products'][number], record
     fail(`${label}: the weighed amount does not match the request.`);
     return null;
   }
-  const listed = BigInt(cents(record.pricing.listedPriceIls));
-  const referenceTicks = BigInt(Math.round(reference.amountBase * 1000));
-  const expected = Number((listed * BigInt(Math.round(wanted * 1000)) + referenceTicks / 2n) / referenceTicks);
+  const expected = weighedPrice(record.pricing, Math.round(reference.amountBase * 1000), Math.round(wanted * 1000)).cents;
   if (cents(offer.linePriceIls) !== expected) { fail(`${label}: estimated weighed price is not the catalog price for that weight.`); return null; }
   return expected;
 }
@@ -55,8 +54,13 @@ export function basketsIn(result: BasketResult): Basket[] {
   return [...new Set(all)];
 }
 
+/** What the stores outside the complete comparison do have from the list. */
+export function partialBasketsIn(result: BasketResult): Basket[] {
+  return [...new Set((result.excludedStores ?? []).flatMap(({ available }) => available ? [available.cheapest, available.preferencesFirst] : []))];
+}
+
 export function productIdsIn(result: BasketResult, ...splits: Array<SplitBasket | null | undefined>): string[] {
-  const baskets = [...basketsIn(result), ...splits.flatMap(split => split?.stores ?? [])];
+  const baskets = [...basketsIn(result), ...partialBasketsIn(result), ...splits.flatMap(split => split?.stores ?? [])];
   return [...new Set(baskets.flatMap(basket => basket.items.flatMap(line => line.products.map(product => product.productId))))];
 }
 
@@ -70,8 +74,9 @@ function itemGroups(items: EngineItem[]): Map<string, number[]> {
 }
 
 /**
- * Check one store's basket. `partial` is one store's part of a split basket: it need not cover the
- * whole list (the split check covers it), but every line must still be exact.
+ * Check one store's basket. `partial` is one store's part of a split basket, or what a store with
+ * missing items does have: it need not cover the whole list (the caller checks that), but every
+ * line must still be exact.
  */
 function verifyBasket(basket: Basket, items: EngineItem[], products: Map<string, CatalogRecord>, fail: (message: string) => void, partial = false): number {
   let lines = 0;
@@ -124,12 +129,12 @@ function verifyBasket(basket: Basket, items: EngineItem[], products: Map<string,
       if (cents(offer.listedUnitPriceIls) !== unitCents) fail(`${label}: unit price ₪${offer.listedUnitPriceIls} differs from the catalog ₪${record.pricing.listedPriceIls}.`);
       if (offer.identityStatus !== 'MATCH') fail(`${label}: product identity was not confirmed.`);
       const weighed = record.package?.isWeighted === true || offer.package?.isWeighted === true;
-      let offerCents = unitCents * offer.packageCount;
+      let offerCents = packsPrice(record.pricing, record.deals, offer.packageCount).cents;
       if (weighed) {
         weighedLine = true;
         offerCents = weighedCents(offer, record, item, requested, label, fail) ?? Number.NaN;
       } else {
-        if (cents(offer.linePriceIls) !== unitCents * offer.packageCount) fail(`${label}: line price is not unit price × package count.`);
+        if (cents(offer.linePriceIls) !== offerCents) fail(`${label}: line price is not the catalog price of ${offer.packageCount} packages.`);
 
         // Recompute package reconciliation (for example, a 12-egg carton) from the catalog record.
         const plain = interpretPackage(record, { ...item, quantity: { amount: 0, unit: 'unspecified' } }, null);
@@ -257,6 +262,19 @@ export function verifyBasketResult(input: {
       if (cents(basket.totalPriceIls) > limit) fail(`${basket.storeKey}: basket exceeds the budget.`);
     }
   }
+  const partialBaskets = partialBasketsIn(result);
+  for (const store of result.excludedStores ?? []) {
+    const missing = new Set(store.missingItems.map(item => item.itemIndex));
+    for (const basket of store.available ? new Set([store.available.cheapest, store.available.preferencesFirst]) : []) {
+      if (basket.storeKey !== store.storeKey) fail(`${store.storeKey}: its available items belong to another store.`);
+      checkedLines += verifyBasket(basket, items, products, fail, true);
+      // Each item is either bought once or named as missing, never both and never silently left out.
+      for (const [group, indexes] of itemGroups(items)) {
+        const present = basket.items.filter(line => indexes.includes(line.itemIndex)).length;
+        if (present !== (indexes.every(index => missing.has(index)) ? 0 : 1)) fail(`${store.storeKey}: ${group} must be bought once or reported missing.`);
+      }
+    }
+  }
 
   const variants = result.storeComparisons.flatMap(store => [store.cheapest, store.preferencesFirst]);
   const recommended = result.recommendedBasket;
@@ -271,7 +289,7 @@ export function verifyBasketResult(input: {
     if (mode === 'preferences-first' && recommended.preferencesSatisfied !== bestPreferences) fail('Preferences-first mode did not maximize satisfied preferences.');
   }
 
-  return { passed: failures.length === 0, checkedBaskets: baskets.length, checkedLines, failures, checkedAt: new Date() };
+  return { passed: failures.length === 0, checkedBaskets: baskets.length + partialBaskets.length, checkedLines, failures, checkedAt: new Date() };
 }
 
 export function verifySplitChoice(split: SplitBasket, items: EngineItem[], products: Map<string, CatalogRecord>, budget: Budget | null): boolean {

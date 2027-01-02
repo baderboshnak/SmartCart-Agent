@@ -185,7 +185,7 @@ export function BasketLinkCheckout({ storeKey, store, revision, editUrl, availab
           </ul>
         </div>
       )}
-      {transferHelp && <p className="text-xs text-muted-foreground">{transferHelp}</p>}
+      {transferHelp && <p className="text-sm text-muted-foreground">{transferHelp}</p>}
       {asking ? (
         <div role="group" aria-label={question} className="space-y-2.5 rounded-xl border border-gold/50 bg-gold-soft/60 p-3 text-xs">
           <p role="alert" className="text-sm font-semibold text-gold-foreground">{question}</p>
@@ -234,8 +234,8 @@ export function BasketLinkCheckout({ storeKey, store, revision, editUrl, availab
           {changesThere(told)}
         </div>
       )}
-      {warning && <p className="text-xs text-gold-foreground">{warning}</p>}
-      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      {warning && <p className="text-sm text-gold-foreground">{warning}</p>}
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       {linkUrl && (
         <div className="space-y-2 text-xs">
           <p role="alert">{t.basketLinkPopupBlocked}</p>

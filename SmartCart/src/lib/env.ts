@@ -12,7 +12,7 @@ const EnvSchema = z.object({
   GEMINI_MODEL: z.string().trim().min(1).default('gemini-3.5-flash-lite'),
   /** Most product-checking Gemini calls running at once across the whole server process. */
   SMARTCART_MATCH_CONCURRENCY: z.coerce.number({ error: MATCH_CONCURRENCY_ERROR })
-    .int(MATCH_CONCURRENCY_ERROR).min(1, MATCH_CONCURRENCY_ERROR).max(64, MATCH_CONCURRENCY_ERROR).default(12),
+    .int(MATCH_CONCURRENCY_ERROR).min(1, MATCH_CONCURRENCY_ERROR).max(64, MATCH_CONCURRENCY_ERROR).default(32),
   GEMINI_LIVE_MODEL: z.string().trim().min(1).default('gemini-3.8-live')
 });
 

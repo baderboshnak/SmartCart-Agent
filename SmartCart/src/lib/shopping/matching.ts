@@ -1,18 +1,26 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Db } from 'mongodb';
 import {
-  MATCHER_FINGERPRINT, matchProducts, readShoppingRequest, type CallModel, type MatchDecision, type MatchResults, type RequestReading
+  MATCHER_FINGERPRINT, matchProducts, readShoppingRequest, type CallModel, type MatchDecision, type MatchResults, type MatchRow, type RequestReading
 } from '@engine/smartcart-matcher.mjs';
 import { containerType, parseUnit } from '@engine/smartcart-package.mjs';
 import type { CatalogRecord, EngineItem } from '@engine/engine-types.mjs';
 import { canonicalJson, sha256 } from '@/lib/catalog/normalize';
-import { getCachedDecisions, MATCH_CACHE_TTL_MS, saveCachedDecisions, type MatchCacheDocument } from '@/lib/db/match-cache.repository';
+import {
+  getCachedDecisions, getSavedReading, MATCH_CACHE_TTL_MS, saveCachedDecisions, saveReading, type MatchCacheDocument
+} from '@/lib/db/match-cache.repository';
 
 /**
  * Parallel batch streams per item. A single large item (for example 800 candidates,
- * 32 batches) can use every slot of its cart's limit instead of queueing in a few streams.
+ * 67 batches) can use every slot of its cart's limit instead of queueing in a few streams.
  */
-export const DEFAULT_ITEM_CONCURRENCY = 12;
+export const DEFAULT_ITEM_CONCURRENCY = 32;
+
+/**
+ * Products per Gemini call. The time of a call grows with the number of products it judges
+ * (about 2.6 s for 12 and 4.5 s for 25), so small batches side by side finish sooner.
+ */
+export const DEFAULT_MATCH_BATCH_SIZE = 12;
 
 /**
  * Part of every cache key. MATCHER_FINGERPRINT changes with the matcher's instructions,
@@ -38,7 +46,7 @@ const readingsInFlight = new Map<string, Promise<RequestReading | null | undefin
 const decisionsInFlight = new Map<string, Promise<MatchDecision | null>>();
 
 /** Wait for another request's answer, unless this request is cancelled first. */
-function waitFor<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+async function waitFor<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise;
   signal.throwIfAborted();
   return new Promise<T>((resolve, reject) => {
@@ -72,7 +80,8 @@ function claimDecisions(keys: string[]) {
  * the request itself, and a batch of search results with no real match tends to accept the
  * closest ones (condensed milk for "milk"). A failed reading falls back to that per-batch reading.
  */
-async function readingFor(itemKey: string, item: EngineItem, callModel: CallModel, deps: MatcherDeps): Promise<RequestReading | null> {
+async function readingFor(itemKey: string, item: EngineItem, callModel: CallModel,
+  deps: Pick<MatcherDeps, 'db' | 'model' | 'signal' | 'onReading'>): Promise<RequestReading | null> {
   const known = readings.get(itemKey);
   if (known) {
     deps.onReading?.({ reading: known, reused: true });
@@ -87,7 +96,16 @@ async function readingFor(itemKey: string, item: EngineItem, callModel: CallMode
       return reading;
     }
   }
-  const attempt = readShoppingRequest({ item, callModel });
+  const { db, model } = deps;
+  let reused = false;
+  const attempt = (async () => {
+    const saved = db && await getSavedReading(db, itemKey).catch(() => null);
+    reused = Boolean(saved);
+    const reading = saved || await readShoppingRequest({ item, callModel });
+    // The answer does not wait for the save, and a failed save only means asking again another day.
+    if (db && reading && !saved) void saveReading(db, itemKey, model, reading).catch(() => {});
+    return reading;
+  })();
   const shared = attempt.catch(() => undefined);
   readingsInFlight.set(itemKey, shared);
   try {
@@ -96,7 +114,7 @@ async function readingFor(itemKey: string, item: EngineItem, callModel: CallMode
       if (readings.size >= MAX_READINGS) readings.delete(readings.keys().next().value!);
       readings.set(itemKey, reading);
     }
-    deps.onReading?.({ reading, reused: false });
+    deps.onReading?.({ reading, reused });
     return reading;
   } catch (error) {
     deps.signal?.throwIfAborted();
@@ -105,6 +123,11 @@ async function readingFor(itemKey: string, item: EngineItem, callModel: CallMode
   } finally {
     if (readingsInFlight.get(itemKey) === shared) readingsInFlight.delete(itemKey);
   }
+}
+
+/** Have Gemini read the request now, while the products are still being searched. The checks wait for this reading. */
+export async function prepareReading(item: EngineItem, deps: Pick<MatcherDeps, 'db' | 'callModel' | 'model' | 'signal'>): Promise<void> {
+  await readingFor(matchItemKey(item, deps.model), item, deps.callModel, deps).catch(() => null);
 }
 
 export interface MatcherDeps {
@@ -164,10 +187,10 @@ export function matchItemKey(item: EngineItem, model: string, version: string = 
 
 /**
  * Fingerprint of the product fields the matcher judges: name, manufacturer and package.
- * Gemini sees only these plus the offer ID (which is a separate part of the cache key), and
- * the deterministic evidence checks read the same fields. Prices, price dates, the snapshot
- * date and import metadata are left out, so a catalog refresh that changes only those reuses
- * saved decisions. Prices still come from the current record, never from the cache.
+ * Gemini sees only these plus the offer ID, and the deterministic evidence checks read the
+ * same fields. Prices, price dates, the snapshot date and import metadata are left out, so a
+ * catalog refresh that changes only those reuses saved decisions. Prices still come from the
+ * current record, never from the cache.
  */
 export function matchProductFingerprint(product: CatalogRecord): string {
   return sha256(canonicalJson({
@@ -177,9 +200,9 @@ export function matchProductFingerprint(product: CatalogRecord): string {
   }));
 }
 
-/** The cache document ID for one product under one item key. */
+/** The cache document ID for a product under one item key. Equal products of several stores share it. */
 export function matchCacheKey(itemKey: string, product: CatalogRecord): string {
-  return sha256(`${itemKey}:${product._id}:${matchProductFingerprint(product)}`);
+  return sha256(`${itemKey}:${matchProductFingerprint(product)}`);
 }
 
 function partition<T>(values: T[], parts: number, batchSize: number): T[][] {
@@ -195,26 +218,33 @@ const noModel: CallModel = async () => {
 };
 
 /**
- * Match candidates with the original engine matcher. Validated decisions are cached
- * in MongoDB and re-validated deterministically before reuse; uncached candidates are
- * evaluated in parallel partitions with bounded concurrency.
+ * Match candidates with the original engine matcher. Products that are equal in several stores
+ * are checked once. Validated decisions are cached in MongoDB and re-validated deterministically
+ * before reuse; uncached candidates are evaluated in parallel partitions with bounded concurrency.
  */
 export async function matchItemCandidates(item: EngineItem, candidates: CatalogRecord[], deps: MatcherDeps): Promise<MatchOutcome> {
   const started = Date.now();
   const itemKey = matchItemKey(item, deps.model);
-  const fingerprints = new Map(candidates.map(product => [product._id, matchProductFingerprint(product)]));
   const keys = new Map(candidates.map(product => [product._id, matchCacheKey(itemKey, product)]));
   const cacheKey = (product: CatalogRecord) => keys.get(product._id)!;
-  const cached = deps.db ? await getCachedDecisions(deps.db, candidates.map(cacheKey)) : new Map<string, MatchCacheDocument>();
+  const equal = new Map<string, CatalogRecord[]>();
+  for (const product of candidates) {
+    const group = equal.get(cacheKey(product));
+    if (group) group.push(product);
+    else equal.set(cacheKey(product), [product]);
+  }
+  // The first of each group is checked, and its answer counts for all of them.
+  const distinct = [...equal.values()].map(group => group[0]!);
+  const cached = deps.db ? await getCachedDecisions(deps.db, [...equal.keys()]) : new Map<string, MatchCacheDocument>();
 
   const cachedProducts: CatalogRecord[] = [];
   const cachedDecisions: MatchDecision[] = [];
   const uncached: CatalogRecord[] = [];
-  for (const product of candidates) {
+  for (const product of distinct) {
     const hit = cached.get(cacheKey(product));
-    if (hit && hit.decision.id === product._id) {
+    if (hit) {
       cachedProducts.push(product);
-      cachedDecisions.push(hit.decision);
+      cachedDecisions.push({ ...hit.decision, id: product._id });
     } else {
       uncached.push(product);
     }
@@ -248,7 +278,7 @@ export async function matchItemCandidates(item: EngineItem, candidates: CatalogR
       return deps.callModel(args);
     };
     const saved = new Set(cachedProducts.slice(0, reused).map(product => product._id));
-    const byId = new Map(candidates.map(product => [product._id, product]));
+    const byId = new Map(distinct.map(product => [product._id, product]));
     const persist = async (decisions: MatchDecision[]) => {
       for (const decision of decisions) {
         const product = byId.get(decision.id);
@@ -261,16 +291,15 @@ export async function matchItemCandidates(item: EngineItem, candidates: CatalogR
       await saveCachedDecisions(deps.db, fresh.map(decision => {
         const product = byId.get(decision.id)!;
         return {
-          _id: cacheKey(product), productId: product._id, itemKey, productHash: fingerprints.get(product._id)!,
-          model: deps.model, decision, createdAt: now, expiresAt: new Date(now.getTime() + MATCH_CACHE_TTL_MS)
+          _id: cacheKey(product), itemKey, model: deps.model, decision, createdAt: now, expiresAt: new Date(now.getTime() + MATCH_CACHE_TTL_MS)
         };
       }));
     };
 
-    const batchSize = deps.batchSize ?? 25;
+    const batchSize = deps.batchSize ?? DEFAULT_MATCH_BATCH_SIZE;
     const processed: number[] = [];
     const report = () => deps.onProgress?.({
-      processed: reused + sharedReused + processed.reduce((sum, value) => sum + value, 0), total: candidates.length
+      processed: reused + sharedReused + processed.reduce((sum, value) => sum + value, 0), total: distinct.length
     });
     const evaluate = async (products: CatalogRecord[]): Promise<MatchResults[]> => {
       if (!products.length) return [];
@@ -312,7 +341,7 @@ export async function matchItemCandidates(item: EngineItem, candidates: CatalogR
     if (reusable.length) {
       try {
         parts.push(await matchProducts({
-          item, products: reusable, initialDecisions: reusable.map(product => answers[shared.indexOf(product)]!), callModel: noModel
+          item, products: reusable, initialDecisions: reusable.map(product => ({ ...answers[shared.indexOf(product)]!, id: product._id })), callModel: noModel
         }));
         sharedReused = reusable.length;
         report();
@@ -323,15 +352,15 @@ export async function matchItemCandidates(item: EngineItem, candidates: CatalogR
     parts.push(...await evaluate(leftover));
 
     const order = new Map(candidates.map((product, index) => [product._id, index]));
-    const byOrder = (a: { product: CatalogRecord }, b: { product: CatalogRecord }) =>
-      (order.get(a.product._id) ?? 0) - (order.get(b.product._id) ?? 0);
+    const forAll = (rows: MatchRow[]) => rows.flatMap(row => equal.get(cacheKey(row.product))!.map(product => ({ ...row, product })))
+      .sort((a, b) => order.get(a.product._id)! - order.get(b.product._id)!);
     const results: MatchResults = {
       item,
       totalCandidates: candidates.length,
       requestReadings: [...new Set(parts.flatMap(part => part.requestReadings ?? []))].slice(0, 3),
-      matches: parts.flatMap(part => part.matches).sort(byOrder),
-      rejected: parts.flatMap(part => part.rejected).sort(byOrder),
-      uncertain: parts.flatMap(part => part.uncertain).sort(byOrder)
+      matches: forAll(parts.flatMap(part => part.matches)),
+      rejected: forAll(parts.flatMap(part => part.rejected)),
+      uncertain: forAll(parts.flatMap(part => part.uncertain))
     };
     return {
       results, cachedDecisions: reused, sharedDecisions: sharedReused, evaluated: pending.length + leftover.length,

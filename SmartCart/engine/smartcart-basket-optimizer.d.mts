@@ -1,4 +1,4 @@
-import type { ConstraintEvidence, EngineQuantity, PackageInterpretation, RequirementCheck, SellablePackage } from './engine-types.mjs';
+import type { ConstraintEvidence, EngineQuantity, PackageInterpretation, PackDeal, RequirementCheck, SellablePackage } from './engine-types.mjs';
 
 export type BasketMode = 'cheapest' | 'preferences-first';
 
@@ -15,6 +15,12 @@ export interface BasketProductLine {
   priceUpdatedAt: string | null;
   snapshotDate: string | null;
   linePriceIls: number;
+  /** What the line would cost without today's sale, when a sale lowers it. */
+  regularLinePriceIls?: number;
+  /** The deal for several packs that the line price uses. */
+  deal?: PackDeal;
+  saleEndsAt?: string;
+  /** One package (or one reference weight) today. */
   listedUnitPriceIls: number;
   preferencesMet: string[];
   /** Weighed produce: the catalog quantity that listedUnitPriceIls is for (for example 1 kg). */
@@ -92,6 +98,8 @@ export interface BasketResult {
     missingItems: MissingItem[];
     reason?: string;
     lowestCompletePriceIls?: number;
+    /** The items this store does have, or the whole list when it only costs more than the budget. */
+    available?: { cheapest: Basket; preferencesFirst: Basket };
   }>;
   weightedEstimatesExcluded: Array<{
     itemIndex: number;
@@ -128,5 +136,6 @@ export function optimizeSplitBasket(
 
 export function optimizeBaskets(
   itemFiles: unknown[],
-  options?: { mode?: BasketMode; request?: unknown }
+  /** storeKeys: compared stores to report even when they have none of the items. */
+  options?: { mode?: BasketMode; request?: unknown; storeKeys?: readonly string[] }
 ): BasketResult;

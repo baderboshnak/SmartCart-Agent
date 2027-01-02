@@ -1,7 +1,9 @@
 import type { ValidatedPlanItem } from '@engine/smartcart-request-plan.mjs';
+import { activeStoreKeys, MAX_COMPARED_STORES } from '@/lib/catalog/production-stores';
+import { storeNameOf } from '@/lib/catalog/normalize';
 import { newId } from '@/lib/db/sessions.repository';
 import { ValidationError } from '@/lib/shared/errors';
-import type { Budget, Cart, CartItem, ConstraintEvidence, Quantity, RecipePlan, ShoppingMode } from '@/lib/shared/types';
+import { SPLIT_STORE_KEY, type Budget, type Cart, type CartItem, type ConstraintEvidence, type Quantity, type RecipePlan, type ShoppingMode } from '@/lib/shared/types';
 import { formatQuantity } from '@/lib/shopping/quantity-units';
 import type { NewItemFields } from '@/lib/shopping/request-items';
 
@@ -37,6 +39,8 @@ export type CartOperation =
   | { op: 'set_mode'; mode: ShoppingMode }
   | { op: 'set_budget'; budget: Budget | null }
   | { op: 'select_store'; storeKey: string | null }
+  /** The stores to compare the cart in. */
+  | { op: 'set_stores'; storeKeys: string[] }
   | { op: 'clear' };
 
 export function describeItem(item: Pick<CartItem, 'product' | 'quantity' | 'requirements' | 'preferences'>): string {
@@ -50,6 +54,16 @@ function findItem(cart: Cart, itemId: string): CartItem {
   const item = cart.items.find(entry => entry.id === itemId);
   if (!item) throw new ValidationError(`No cart item has id ${itemId}. Call getCurrentCart for current item ids.`);
   return item;
+}
+
+/** The stores a customer asked to compare, in the order they are offered. */
+function storeChoice(storeKeys: readonly string[]): string[] {
+  const offered = activeStoreKeys();
+  const wanted = [...new Set(storeKeys)];
+  const unknown = wanted.filter(key => offered && !offered.includes(key));
+  if (unknown.length) throw new ValidationError(`SmartCart does not offer this store: ${unknown.join(', ')}.`);
+  if (!wanted.length || wanted.length > MAX_COMPARED_STORES) throw new ValidationError(`Choose between 1 and ${MAX_COMPARED_STORES} stores to compare.`);
+  return offered ? offered.filter(key => wanted.includes(key)) : wanted;
 }
 
 /** Drop choice groups that no longer have two alternatives. */
@@ -293,6 +307,15 @@ export function applyCartOperations(cart: Cart, operations: CartOperation[], now
       case 'select_store': {
         next = { ...next, selectedStoreKey: operation.storeKey };
         changes.push(operation.storeKey ? `Selected store ${operation.storeKey}.` : 'Showing the recommended store.');
+        break;
+      }
+      case 'set_stores': {
+        const storeKeys = storeChoice(operation.storeKeys);
+        const { selectedStoreKey } = next;
+        const keepsSelection = !selectedStoreKey || selectedStoreKey === SPLIT_STORE_KEY || storeKeys.includes(selectedStoreKey);
+        next = { ...next, storeKeys, selectedStoreKey: keepsSelection ? selectedStoreKey : null };
+        changes.push(`Comparing ${storeKeys.map(storeNameOf).join(', ')}.`);
+        calculationAffected = true;
         break;
       }
       case 'clear': {

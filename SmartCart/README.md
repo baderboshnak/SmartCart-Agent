@@ -1,8 +1,8 @@
 # SmartCart
 
-SmartCart is an AI grocery shopping agent for Israeli supermarkets. A customer describes a shopping list or a meal in English, Hebrew or Arabic. SmartCart finds real products in a MongoDB Atlas catalog, checks each product against the customer's mandatory requirements, works out whole-package quantities and prices, compares complete single-store baskets, and saves the cart. The customer can then change the cart through chat ("make it cheaper", "only Tnuva milk", "remove eggs") or through the cart controls, by typing or by speaking: SmartCart listens and answers out loud, and every spoken exchange also appears as text.
+SmartCart is an AI grocery shopping agent for Israeli supermarkets. A customer describes a shopping list or a meal in English, Hebrew, Arabic or Russian. SmartCart finds real products in a MongoDB Atlas catalog, checks each product against the customer's mandatory requirements, works out whole-package quantities and prices, compares the basket in up to four stores, and saves the cart. The customer can then change the cart through chat ("make it cheaper", "only Tnuva milk", "remove eggs") or through the cart controls, by typing or by speaking: SmartCart listens and answers out loud, and every spoken exchange also appears as text.
 
-The catalog holds 31,330 offers from Shufersal store 413 and Rami Levy store 039. Prices are catalog snapshots from 16–17 November 2026. SmartCart has no live stock, promotions, delivery fees, checkout or payment.
+Ten stores are offered: Shufersal, Rami Levy, Carrefour, Keshet Teamim, Victory, Tiv Taam, Mahsanei HaShuk, Politzer, H. Cohen and Quik, one branch of each (`src/lib/catalog/production-stores.ts`). Prices come from the price files the chains publish. Payment happens on the store's own website.
 
 ## Quick start
 
@@ -28,7 +28,7 @@ npm start
 
 Keep `npm run dev` open while you use SmartCart. The terminal shows timed Gemini turns and replies, tool calls and results, catalog searches, product checks, pricing, and basket verification. Each line has a request ID so you can follow a request while other work runs.
 
-For voice, look for `[smartcart live …]` lines. They show microphone and connection setup, the handoff to the shopping agent, when Gemini Live starts speaking, and what it heard and said at the end of each exchange. The browser sends these diagnostics through an authenticated SmartCart endpoint. The shopping agent prints the Live voice ID when it receives the request. Audio still travels directly between the browser and Gemini Live.
+For voice, look for `[smartcart live …]` lines. They show microphone and connection setup, the handoff to the shopping agent, when Gemini Live starts speaking, what it heard and said at the end of each exchange, and speech it ignored because it was not meant for SmartCart. The browser sends these diagnostics through an authenticated SmartCart endpoint. The shopping agent prints the Live voice ID when it receives the request. Audio still travels directly between the browser and Gemini Live.
 
 Set `SMARTCART_DEBUG` in `.env` and restart the server to choose the detail level:
 
@@ -69,7 +69,7 @@ All variables are read on the server. None reach the browser.
 | `MONGODB_DB_NAME` | no (`smartcart`) | Application database. |
 | `GEMINI_API_KEY` | yes, for Gemini calls | Google Gemini API key. |
 | `GEMINI_MODEL` | no (`gemini-3.5-flash-lite`) | One `generateContent` model with function calling for the shopping agent, product checks, and file-based CLI. |
-| `SMARTCART_MATCH_CONCURRENCY` | no (`12`) | Most product-checking calls to Gemini running at the same time across the whole server process (1 to 64). Each cart is also limited to 12. |
+| `SMARTCART_MATCH_CONCURRENCY` | no (`32`) | Most product-checking calls to Gemini running at the same time across the whole server process (1 to 64). Each cart is also limited to 32. |
 | `GEMINI_LIVE_MODEL` | no (`gemini-3.8-live`) | Gemini Live model for real-time voice. |
 | `SMARTCART_DEBUG` | no (`1` in development, `0` in production) | `0` shows short summaries. `1` shows timed agent and Live details with previews of long blocks. `full` includes whole blocks, low-level events, and Gemini instructions. |
 
@@ -78,45 +78,57 @@ All variables are read on the server. None reach the browser.
 1. In Atlas, create a database user with `readWrite` on the `smartcart` database. A narrowly scoped user is safer than an admin user, especially when the cluster hosts other projects.
 2. Add your machine's IP address (or your deployment's egress addresses) under **Network Access**.
 3. Put the connection string in `MONGODB_URI` and run `npm run db:indexes`.
-4. Import the catalog once. The original JSON is backed up outside the project at `C:\Users\UPDATE\SmartCart-backups\catalog\smartcart_products_DB(2).json` with a SHA-256 manifest.
+4. Fill the catalog with `npm run catalog:refresh`. It reads the published lists of all ten stores, which takes 10 to 15 minutes the first time.
+
+```powershell
+npm run catalog:refresh                                                  # every store; safe to rerun
+npm run catalog:refresh -- --store carrefour:7290055700007:001:530       # one store
+npm run db:verify                                                        # consistency checks
+npm run catalog:audit -- --as-of 2027-01-02                              # data-quality audit
+```
+
+A catalog can also come from a JSON file. The original one is backed up outside the project at `C:\Users\UPDATE\SmartCart-backups\catalog\smartcart_products_DB(2).json` with a SHA-256 manifest.
 
 ```powershell
 $catalog = 'C:\Users\UPDATE\SmartCart-backups\catalog\smartcart_products_DB(2).json'
 npm run db:migrate -- --source $catalog --dry-run     # validate only
 npm run db:migrate -- --source $catalog               # upsert; safe to rerun
 npm run db:verify -- --source $catalog                # field-by-field and search-equivalence checks
-npm run db:verify                                     # database-only consistency checks
-npm run catalog:audit -- --as-of 2026-11-19           # data-quality audit
 ```
 
 The migration validates every record, enforces the offer identity `retailer:chainId:subChainId:storeId:productCode`, and rejects conflicting duplicates instead of guessing. It skips unchanged offers by content hash, so a rerun writes nothing. Each run saves a report in `reports/`. `--prune` removes offers of the imported stores that the source no longer lists. Scripts refuse database names that do not start with `smartcart`.
 
-### Published prices and retailer basket links
+### Products, prices and sales
 
-Download a branch’s latest `PriceFull` snapshot from the retailer’s transparency portal. Keep the original filename. The converter imports fixed-price packages and records the branch and snapshot date. For Carrefour, Bitan, and Quik use files 471, 472, and 473 respectively from the [Carrefour Group price portal](https://prices.carrefour.co.il/). Prices and stock at online checkout depend on the delivery area.
+Every Israeli chain has to publish its prices and sales. On a persistent server SmartCart reads the lists of its ten stores at startup and every 15 minutes:
 
-```powershell
-npm run catalog:keshet -- --source .\PriceFull7290785400000-001-016-20261209-001015.gz --output .\keshet.json
-npm run db:migrate -- --source .\keshet.json
-```
+- **Products.** New products are added. Products that are no longer on the store's newest full list are hidden until they return. When a list leaves out more than 20% of a store's products, nothing is hidden until another day's list agrees, and a warning is logged.
+- **Details.** Prices, names, makers and sizes follow the list. Coupons, deposits, fees and donations on it are not products. A price below 20% of what the other stores ask is held back until it is believable.
+- **Sales.** Sales that every customer gets count in the basket: a lower price for one pack, and "2 for ₪20". Sales for club members, with a coupon or with a minimum purchase are left out.
 
-For another chain use `npm run catalog:price-full -- --retailer <retailer-id> --source <PriceFull.gz> --output <catalog.json>`. Supported IDs are `carrefour`, `bitan`, `quik`, `victory`, `tiv_taam`, `mahsanei_hashuk`, `shuk_hayir`, `super_sapir`, `super_yuda`, `politzer`, `het_cohen`, `fresh_market`, and `keshet_teamim`.
+The chains describe the same barcode in different ways. Five of them cut the name at 20 to 24 letters, and some leave out the maker or the size. So after each update `src/lib/catalog/link-products.ts` reads the lists side by side and gives the product one name, maker and size, and the same search words in every store. The store's own text stays in the record.
 
-SmartCart checks the regular price files for its four configured stores at startup and about every 15 minutes on a persistent server. Each refresh applies newer published prices to matching catalog products. Basket calculations use the updated prices the next time they run. The catalog import is used to add products and update their descriptions or sizes.
+Shufersal and Rami Levy also show prices on their websites. SmartCart reads them while it calculates a basket, together with the stock. Where the website asks another price than the list, the website's price counts for 24 hours.
+
+Every reading is saved on the store in `stores.refresh`, a failed one with its reason. `GET /api/health` tells for each store when its prices were read and whether that is more than 24 hours ago, and the cart shows the date of each store's prices.
+
+On Vercel there is no permanent timer. Cart and agent requests trigger a check after the response when 15 minutes have passed, and `vercel.json` calls `GET /api/cron/catalog-prices` once a day at 05:00 UTC, also when nobody shops. Set `CRON_SECRET` in the Vercel project; without it the route answers 404. The free plan allows one run a day ([Vercel Cron usage and pricing](https://vercel.com/docs/cron-jobs/usage-and-pricing)), and Vercel moves cron jobs to Schedules after 30 June 2027 ([notice](https://vercel.com/changelog/vercel-cron-jobs-will-migrate-to-schedules)).
+
+To load another branch by hand, download its `PriceFull` file from the chain's price portal and keep the filename. `npm run catalog:price-full -- --retailer <retailer-id> --source <PriceFull.gz> --output <catalog.json>` converts it for `npm run db:migrate`. Supported IDs are `carrefour`, `bitan`, `quik`, `victory`, `tiv_taam`, `mahsanei_hashuk`, `shuk_hayir`, `super_sapir`, `super_yuda`, `politzer`, `het_cohen`, `fresh_market`, and `keshet_teamim`. Carrefour, Bitan and Quik are files 471, 472 and 473 on the [Carrefour Group price portal](https://prices.carrefour.co.il/).
+
+### Moving a basket to the store
 
 One click moves a basket to the retailer’s site. SmartCart checks live stock first. If something is unavailable, nothing is sent and the customer picks a substitute or removes the product. A product that Rami Levy’s site leaves out of an answer listing other products counts as out of stock. Suggested substitutes use the matcher decisions saved when the cart was priced, so opening the list makes no Gemini call.
 
-On Vercel, cart and agent requests trigger checks after the response when the 15-minute interval has elapsed. To also run checks during idle periods, schedule `GET /api/cron/catalog-prices` with `Authorization: Bearer <CRON_SECRET>` and set `CRON_SECRET` in the server environment. The schedule interval available with Vercel Cron depends on the plan. [Vercel Cron usage and pricing](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing)
-
-Set `SMARTCART_WIZSTORE_CART_LINK_KEY` on the SmartCart web server to a WizStore API key licensed for SmartCart, then redeploy. Existing deployments can use their `SMARTCART_KESHET_CART_LINK_KEY`. SmartCart uses the retailers’ online catalogs to check stock and leaves reported stock issues out of the WizStore link. Shufersal opens a review list, and Rami Levy replaces the retailer’s existing cart when the shopper opens the link. SmartCart cannot read the cart on a retailer’s site, so the browser remembers what was last moved to each one. On Rami Levy, SmartCart then asks whether to add the next basket to that cart or replace it, and “add” sends the products of the earlier basket again together with the new one. Shufersal’s list only adds: a product already in the cart there keeps its quantity and cannot be added again, and no link removes one. SmartCart therefore sends the whole basket every time, and if products were removed or quantities changed since the last move it first names what the shopper has to change in the Shufersal cart. The other stores’ links add the whole basket once more, so SmartCart warns before moving it again. Recording a purchase clears the memory of the move. Carrefour and Keshet Teamim offer a basket-review option when SmartCart cannot confirm stock. A new link reflects the current SmartCart basket. Shoppers can edit items already added to a retailer cart on the retailer’s site. [WizStore cart link documentation](https://wizstore.co.il/api) · [API terms](https://wizstore.co.il/api-terms).
+Set `SMARTCART_WIZSTORE_CART_LINK_KEY` on the SmartCart web server to a WizStore API key licensed for SmartCart, then redeploy. Existing deployments can use their `SMARTCART_KESHET_CART_LINK_KEY`. SmartCart uses the retailers’ online catalogs to check stock and leaves reported stock issues out of the WizStore link. Shufersal opens a review list, and Rami Levy replaces the retailer’s existing cart when the shopper opens the link. SmartCart cannot read the cart on a retailer’s site, so the browser remembers what was last moved to each one. On Rami Levy, SmartCart then asks whether to add the next basket to that cart or replace it, and “add” sends the products of the earlier basket again together with the new one. Shufersal’s list only adds: a product already in the cart there keeps its quantity and cannot be added again, and no link removes one. SmartCart therefore sends the whole basket every time, and if products were removed or quantities changed since the last move it first names what the shopper has to change in the Shufersal cart. The other stores’ links add the whole basket once more, so SmartCart warns before moving it again. Recording a purchase clears the memory of the move. SmartCart can check stock only at Shufersal and Rami Levy, so the other eight stores offer a basket-review option instead. A new link reflects the current SmartCart basket. Shoppers can edit items already added to a retailer cart on the retailer’s site. [WizStore cart link documentation](https://wizstore.co.il/api) · [API terms](https://wizstore.co.il/api-terms).
 
 At runtime the application reads products only from MongoDB. If the database is unreachable, requests fail with `DATABASE_UNAVAILABLE`; there is no fallback to a local file.
 
 ### Product photos
 
-Run `npm run catalog:photos` from a host that can reach the retailer sites to save verified photo URLs for the four configured stores. SmartCart uses saved photos when a retailer lookup is unavailable. Carrefour and Keshet Teamim can reuse a photo only for a packaged product with the same valid global barcode. A missing photo leaves the usual placeholder. This backfill does not change catalog prices, availability, or checkout stock records.
+Run `npm run catalog:photos` from a host that can reach the retailer sites to save verified photo URLs for the ten stores. SmartCart uses saved photos when a retailer lookup is unavailable. The stores without photos of their own reuse one only for a packaged product with the same valid global barcode. A missing photo leaves the usual placeholder. This backfill does not change catalog prices, availability, or checkout stock records.
 
-For a smaller run, use `npm run catalog:photos -- --retailer shufersal --limit 100`. To continue from the reported `last` product ID, pass `--after <product-id>` with the same `--retailer`. Omitting `--retailer` processes all four stores, and omitting `--limit` scans the entire selected catalog.
+For a smaller run, use `npm run catalog:photos -- --retailer shufersal --limit 100`. To continue from the reported `last` product ID, pass `--after <product-id>` with the same `--retailer`. Omitting `--retailer` processes all stores, and omitting `--limit` scans the entire selected catalog.
 
 For recurring background runs, use `npm run catalog:photos -- --resume --minutes 25` on a host that can reach the retailers. The worker checks for an active run, saves its progress after each batch in MongoDB, and upserts only verified photos. An interrupted run picks up from the last saved batch. Completed stores are scanned again after seven days. The Windows runner `scripts/run-product-photo-worker.ps1` runs the same command and logs to `logs/catalog-photos.log`.
 
@@ -126,15 +138,15 @@ To run without opening a console window on Windows, use `wscript.exe //B //NoLog
 
 | Collection | Contents | Indexes |
 | --- | --- | --- |
-| `products` | Original catalog fields, plus `storeKey`, `normalizedName`, `searchTokens`, `pricing.listedPriceCents`, `catalog.contentHash`, `dataQuality`, `importedAt` and `updatedAt`. `_id` is the offer identity. | `offer_identity_unique` (unique), `search_tokens_store`, `store_product_code`, `product_code` |
-| `stores` | One document per exact store: identifiers, a display name derived from the retailer and store ID, counts and snapshot dates. No invented addresses. | `retailer_store` |
+| `products` | What the store's list says, plus `storeKey`, `searchTokens`, `barcode`, `linked` (name, maker and size that all lists agree on), `deals`, `website` (price on the store's site), `pricing.listedPriceCents`, `catalog`, `dataQuality`, `importedAt` and `updatedAt`. `_id` is the offer identity. | `offer_identity_unique` (unique), `search_tokens_store`, `store_product_code`, `product_code`, `barcode`, `waiting_for_linking` |
+| `stores` | One document per exact store: identifiers, a display name derived from the retailer and store ID, counts, price dates and `refresh` (the last reading of its lists). No invented addresses. | `retailer_store` |
 | `shopping_sessions` | Anonymous session, SHA-256 hash of its secret token, the last 200 chat messages, pending clarification and run lock. Expires 30 days after the last activity. | `session_expiry_ttl`, `session_updated` |
 | `carts` | The authoritative cart: requested items with requirements, preferences and source wording, mode, budget, recipe plans, selected store, the verified calculation, `revision` and `itemsVersion`. | `cart_session_unique` (unique), `cart_expiry_ttl`, `cart_updated` |
 | `agent_runs` | Per run: status, model, duration, model turns, tool summaries, matcher calls, token usage and errors. No prompts, reasoning or secrets. Kept 30 days. | `run_session_started`, `run_expiry_ttl` |
 | `store_sessions` | A customer's linked Shufersal or Rami Levy login: the encrypted browser session (never a password), the account name they typed, and dates. Expires 30 days after last use. | `store_session_owner`, `store_session_ttl` |
-| `match_cache` | Validated matcher decisions keyed by item constraints, the offer, a fingerprint of the product's name, manufacturer and package, and the model. Kept 14 days. | `match_cache_ttl`, `match_cache_product` |
+| `match_cache` | Validated matcher decisions keyed by item constraints, a fingerprint of the product's name, manufacturer and package, and the model. Equal products of several stores share one decision. Gemini's readings of the requests are kept here too. Kept 14 days. | `match_cache_ttl` |
 
-`match_cache` is the only collection beyond the suggested set. It exists because product matching dominates cost and latency: "חלב" alone has 392 candidates. Cached decisions are revalidated deterministically before reuse. A change to the requirements, the model, the product's name, manufacturer or package, or the matcher itself produces a new key. The key includes `MATCHER_FINGERPRINT`, a hash of the matcher's instructions, answer format and validation version, so decisions made under older matching rules are never reused. Saved decisions without the current answer fields also fail revalidation and are checked again. Price and date changes keep the key, so a catalog refresh does not repeat the checks; prices always come from the current record.
+`match_cache` is the only collection beyond the suggested set. It exists because product matching dominates cost and latency. Cached decisions are revalidated deterministically before reuse. A change to the requirements, the model, the product's name, manufacturer or package, or the matcher itself produces a new key. The key includes `MATCHER_FINGERPRINT`, a hash of the matcher's instructions, answer format and validation version, so decisions made under older matching rules are never reused. Saved decisions without the current answer fields also fail revalidation and are checked again. Price and date changes keep the key, so a catalog refresh does not repeat the checks; prices always come from the current record.
 
 ## How it works
 
@@ -150,15 +162,15 @@ Browser (Next.js UI) ──POST /api/agent (SSE)──▶ Agent loop (Gemini fun
 
 ### The agent
 
-`src/lib/agent/` runs a bounded plan → act → observe loop with Gemini function calling. Gemini 3.5 Flash-Lite handles both the shopping agent and product matching in the default setup. Each customer message starts one run. Gemini chooses tools, the backend executes them, and Gemini sees the actual results before deciding what to do next.
+`src/lib/agent/` runs a bounded plan → act → observe loop with Gemini function calling. Gemini 3.5 Flash-Lite handles both the shopping agent and product matching in the default setup. Each customer message starts one run. Gemini chooses tools, the backend executes them, and Gemini sees the actual results before deciding what to do next. After a tool changes the cart, the backend starts checking its products while Gemini plans the next step, so `optimizeBasket` joins checks that are already under way. If the agent asks a question instead, those checks still finish and are saved for the next message.
 
 | Tool | What the backend does |
 | --- | --- |
 | `getCurrentCart` | Reads the authoritative cart from MongoDB. |
 | `updateCart` | Adds direct items or recipe ingredients, removes items, changes quantities, requirements, preferences, search terms, mode, budget or store, or clears the cart. Every change is validated and saved with a revision check. |
-| `searchProducts` | Full-recall MongoDB retrieval for cart items, or bounded catalog exploration ("do you have oat milk?"). |
+| `searchProducts` | MongoDB retrieval for cart items, the likeliest products first, or bounded catalog exploration ("do you have oat milk?"). |
 | `matchProducts` | The original matcher: Gemini reads the request once, then judges in batches what each candidate is and each mandatory requirement; deterministic code checks the answers and verifies the evidence against catalog data. Results are MATCH, NO_MATCH or UNCERTAIN. |
-| `calculatePurchaseOptions` | Whole-package counts, unit conversion, totals and extra quantity per store. Weighted offers are estimates only. |
+| `calculatePurchaseOptions` | Whole-package counts, unit conversion, sales, totals and extra quantity per store. Weighted offers are estimates only. |
 | `optimizeBasket` | Complete single-store baskets in cheapest (default) and preferences-first modes, independently verified and saved. Each item uses one product; different products are combined only when no single product fits the requested quantity range. Runs missing earlier stages automatically. |
 | `compareStores` | Verified totals per store and the reasons a store is incomplete. |
 | `offerBasketTransfer` | Answers "move it to Rami Levy" with the one-click button that opens the verified basket on the store's site. |
@@ -170,15 +182,27 @@ Browser (Next.js UI) ──POST /api/agent (SSE)──▶ Agent loop (Gemini fun
 Safeguards:
 
 - **Allowlist and validation.** Unknown tools and invalid arguments are rejected and reported back to the model, which can correct itself. Gemini never sees raw database access, shell commands or code execution.
-- **Limits.** Each run allows 10 model turns, 24 tool calls, and 8 tool calls per turn. Each agent model attempt has a 30-second limit, and each product-check attempt has a 40-second limit. Transient failures retry with the same model. The run has a 270-second deadline. When a limit is reached, the model must answer in text. Each session allows one active run and at most 20 runs per 10 minutes. Product checks run at most 12 at a time per cart, and a single large item can use all 12. The server allows at most `SMARTCART_MATCH_CONCURRENCY` (12) at a time. A cancelled request leaves the queue immediately. For vague requests such as "something tasty with chocolate," the agent adds any specific items and asks which product the customer means.
-- **Product identity.** A shared word is not a match: "חלב" (milk) must not buy condensed milk, a s'mores milk drink or milk chocolate just because they are cheaper. Before checking any candidate, Gemini reads the request once: what a reasonable shopper means and which related products do not count. Every batch of 25 candidates uses that same reading, because a batch with no real match otherwise tends to accept the closest product. For each candidate Gemini states what it is, quotes those words from its name, and gives its relation to the request (`SAME_PRODUCT`, `SPECIAL_VARIANT`, `FLAVORED_WITH`, `CONTAINS_IT`, `DERIVED`, `RELATED_DIFFERENT`, `ACCESSORY` or `UNCLEAR`) before the verdict. The backend accepts a MATCH only when the verdict agrees with the relation (MATCH only for `SAME_PRODUCT`) and the quoted words are on the label. Anything else becomes UNCERTAIN and is never priced. A quote shows Gemini read the label; it never proves a match by itself. The identity rules name no products: a request that names the specific product ("חלב מרוכז", "יוגורט תות") gets exactly that product.
+- **Limits.** Each run allows 10 model turns, 24 tool calls, and 8 tool calls per turn. Each agent model attempt has a 30-second limit, and each product-check attempt has a 40-second limit. Transient failures retry with the same model. The run has a 270-second deadline. When a limit is reached, the model must answer in text. Each session allows one active run and at most 20 runs per 10 minutes. Product checks run at most 32 at a time per cart, and a single large item can use all 32. The server allows at most `SMARTCART_MATCH_CONCURRENCY` (32) at a time. A cancelled request leaves the queue immediately. For vague requests such as "something tasty with chocolate," the agent adds any specific items and asks which product the customer means.
+- **Product identity.** A shared word is not a match: "חלב" (milk) must not buy condensed milk, a s'mores milk drink or milk chocolate just because they are cheaper. Before checking any candidate, Gemini reads the request once: what a reasonable shopper means and which related products do not count. Every batch of 12 candidates uses that same reading, because a batch with no real match otherwise tends to accept the closest product. For each candidate Gemini states what it is, quotes those words from its name, and gives its relation to the request (`SAME_PRODUCT`, `SPECIAL_VARIANT`, `FLAVORED_WITH`, `CONTAINS_IT`, `DERIVED`, `RELATED_DIFFERENT`, `ACCESSORY` or `UNCLEAR`) before the verdict. The backend accepts a MATCH only when the verdict agrees with the relation (MATCH only for `SAME_PRODUCT`) and the quoted words are on the label. Anything else becomes UNCERTAIN and is never priced. A quote shows Gemini read the label; it never proves a match by itself. The identity rules name no products: a request that names the specific product ("חלב מרוכז", "יוגורט תות") gets exactly that product.
 - **Everyday amounts.** Shoppers ask for "a loaf", "3 cans", "a jar", "a six-pack" or "רבע קילו", while the price lists rarely name the container. The backend reads the amount from the customer's own words, corrects the unit when Gemini picks another one, and accepts a loaf, bottle, can, bag or carton of a product whose name doesn't mention one. It stays strict where the container changes the product or price: small beer and cola cans, milk bags, toilet paper rolls and packs of an unknown size.
-- **Search wording.** Searching finds the singular and plural of Hebrew words, spelling variants, words with and without an apostrophe ("צ'ילי", "צילי"), and products the price lists call something else ("סבון כלים" is listed as "נוזל כלים"). Matching still judges every product found.
+- **Search wording.** Searching finds the singular and plural of Hebrew words, spelling variants, short forms ("תפו״א"), words with and without an apostrophe ("צ'ילי", "צילי"), and products the price lists call something else ("סבון כלים" is listed as "נוזל כלים"). It also finds the maker, and the words that other stores use for the same barcode. Plain products come before flavoured and processed ones, then the cheapest per kilogram or litre. Matching still judges every product that is checked.
+- **Second search.** A store where nothing fitted is searched once more, with single words of the request and with what the websites of Shufersal and Rami Levy find for it.
 - **Quantity offers.** Each offer to buy more for less is shown once per conversation. The cart's offers button shows them again.
 - **Grounded extraction.** New items must be copied verbatim from the customer's message and pass the engine's request-coverage validator, which rejects a dropped "3%" or quantity. Wording left next to the extracted span that holds a number, qualifier, "preferably" or "only" is rejected. New requirements and preferences must appear in the customer's words, and a mandatory requirement can be relaxed only when the customer names it.
 - **Independent verification.** Before a basket is shown, `src/lib/shopping/validation.ts` reloads every product from MongoDB and recomputes the following: store identity, prices in integer cents, package interpretation (for example, a "1 unit" listing of a 12-egg carton), requirement proof, quantity coverage, preferences, totals, and the mode and budget rules. A failed check marks the cart `VERIFICATION_FAILED`, and no total is shown.
 - **Final validation.** If the cart changed after the agent's last calculation, the backend recalculates and verifies it before the final answer, and the model answers from the verified result.
 - **Recipes.** Gemini plans ingredients and quantities for meal requests. There is no hard-coded recipe library. Plans are validated (servings, quantities, Hebrew search terms, grounded constraints), and optional extras are listed but not added. Prices always come from the catalog.
+
+### Comparing stores
+
+The customer picks up to four of the ten stores, in the cart or by asking ("compare with Victory too"). Shufersal and Rami Levy are chosen at first. Every store is priced for the same list:
+
+- A store that has everything gets a complete basket, and the cart recommends one of those. When no store has everything, the cart shows the basket that misses the least.
+- Products that only some of the stores have are listed with the stores that lack them.
+- In that case each store also shows the price of only the products that all of them have. Without it, a store that lacks the expensive products would look cheap.
+- The customer can choose a substitute for a missing product or continue without it.
+
+All ten stores list fruit and vegetables by weight. They are priced with a typical weight and marked as an estimate.
 
 ### Voice
 
@@ -189,13 +213,15 @@ Gemini 3.8 Live handles speech and sends shopping requests to the same agent use
 3. Live transcribes the customer's words and calls its only tool, `shopping_agent`, with the request (untranslated) and the language it heard. The browser passes both to `POST /api/agent` with `via: "voice"`, the same agent and checks as typed messages. Spoken numbers are converted first ("three percent" becomes "3%"), and the chat shows the exact text the agent used.
 4. The verified answer goes back to Live, which reads it out loud without changing numbers. The chat shows the request, the answer, live captions and the same progress steps as for typing.
 
-Small talk that never reaches the agent is answered by Live directly and shown in the chat for that page only. Voice needs microphone permission and a secure page (HTTPS or `localhost`).
+A greeting or thanks is answered by Live directly and shown in the chat for that page only. Voice needs microphone permission and a secure page (HTTPS or `localhost`).
+
+**Background speech.** The microphone stays open, so Live also hears people talking to each other, phone calls and television. Its instructions say which speech is meant for SmartCart (shopping, an answer to its last question, its name, or a greeting at the start) and to stay silent for everything else, including small talk such as "how are you?". When only part of a sentence was for SmartCart, the request holds only that part. The browser waits for Live to react: words that get no reaction within two seconds never reach the agent, the chat or the captions. In debug mode they are logged as `ignored speech that was not for SmartCart`. This is the voice model's judgement, so it can be wrong; the listening screen tells customers to start with "SmartCart" when they get no answer. Someone who talks while SmartCart is speaking still stops the spoken answer, and the whole answer stays in the chat.
 
 Replies use the customer's language (English, Hebrew, Arabic or Russian). The backend picks it, not the model: the language Live heard for speech, otherwise the script of most of the message's words, otherwise the customer's previous message. The English suggestion buttons ("Make it cheaper") keep the conversation's language. Live may answer only in those four languages. When it cannot tell which one it heard, it uses the language of the earlier chat, or Hebrew if there is none.
 
 ### Streaming
 
-`POST /api/agent` returns Server-Sent Events that report real backend activity only: `agent.started`, `tool.started`, `tool.progress` (for example "Checked 120 of 392 products for milk"), `tool.completed`, `cart.updated`, `clarification.required`, `agent.completed` and `agent.failed`. Closing the page cancels the run.
+`POST /api/agent` returns Server-Sent Events that report real backend activity only: `agent.started`, `tool.started`, `tool.progress` (for example "Checked 40 of 59 products for milk"), `tool.completed`, `cart.updated`, `clarification.required`, `agent.completed` and `agent.failed`. Closing the page cancels the run.
 
 ### Ordering on the store's website, from any device
 
@@ -225,8 +251,6 @@ docker run -p 3000:3000 --env-file .env smartcart
 
 Set `MONGODB_URI`, `GEMINI_API_KEY` and `SMARTCART_STORE_SESSION_KEY` on the host, run `npm run db:indexes` once, and serve over HTTPS. Give the container at least 1 GB of memory.
 
-Online prices and stock can differ from the price-list snapshot.
-
 ### API
 
 | Route | Purpose |
@@ -250,8 +274,8 @@ Mutating routes reject cross-site `Origin` headers. Errors use `{ error: { code,
 
 | Command | Scope | Network |
 | --- | --- | --- |
-| `npm test` | Legacy engine suite (281) plus unit, agent, voice, language, logging, limit, model-pool and semantic-matching tests (298) | none |
-| `npm run test:db` | Database and integration tests (65) on a disposable `smartcart_test_*` database that is dropped afterwards | Atlas |
+| `npm test` | Legacy engine suite (283) plus unit, agent, voice, language, logging, limit, model-pool and semantic-matching tests (345) | none |
+| `npm run test:db` | Database and integration tests (70) on a disposable `smartcart_test_*` database that is dropped afterwards | Atlas |
 | `npm run test:e2e` | HTTP tests against `next start` (10); run `npm run build` first | Atlas |
 | `npm run typecheck` | TypeScript across the app, scripts and tests | none |
 | `npm run benchmark` | MongoDB search and pipeline timing with a local matcher stand-in | Atlas |
@@ -303,19 +327,20 @@ Repeat the search, match and quantity steps for each item index. The CLI writes 
 
 ## Limitations
 
-- Prices are snapshots, not live stock, promotions, delivery fees or checkout totals. Checkout and payment are future integrations.
-- Two stores are loaded. More stores and fresher snapshots need a recurring import, which the idempotent migration supports.
-- Matching quality depends on catalog wording. Many names are abbreviated, and about a third of offers have no manufacturer, so brand requirements often remain unverified (UNCERTAIN) and those offers are excluded.
-- The app checks at most 160 products per item, sharing the places between the stores and taking the best name matches first. When a search finds more, the agent is told to use more specific Hebrew terms.
-- The first match of a new item costs one reading call plus Gemini calls in proportion to the candidates (about 25 per call). Repeats are served from `match_cache`.
+- Prices come from the published lists and, for Shufersal and Rami Levy, from their websites. The store's checkout decides the final price. Club, coupon and minimum-purchase sales are never counted. Payment happens on the store's site.
+- One branch of each chain is loaded, its online store where the chain publishes one. Prices and assortment can differ in other branches.
+- Only Shufersal and Rami Levy let SmartCart read their websites, so stock and website prices are unknown for the other eight stores.
+- Matching quality depends on catalog wording. Many names are abbreviated, and some offers have no manufacturer in any list, so brand requirements can remain unverified (UNCERTAIN) and those offers are excluded.
+- The app checks at most 50 products per item and store, the likeliest first: proven preferences, plain products, then the lowest price per kilogram or litre. In 500 past store searches the cheapest right product was among them in 99 of 100.
+- The first match of a new item costs one reading call plus Gemini calls in proportion to the candidates (12 per call). Repeats are served from `match_cache`.
 - Semantic matching is a model judgment, so results can vary between runs. Some decisions are debatable and are reported, not scored: plain "milk" accepts goat and lactose-free milk; "breadcrumbs" usually rejects gluten-free breadcrumbs; "tomatoes" may or may not accept cherry tomatoes. When the customer states a requirement such as "lactose-free", the label is still checked deterministically.
 - The server-wide limit on checking calls counts calls within one server process. Several server instances each have their own limit.
-- Weighted products stay out of automatic baskets until store-specific weighing rules are verified.
+- Fruit and vegetables by weight enter a basket as an estimate. Other goods by weight, such as meat and cheese from the counter, stay out of automatic baskets.
 - Recipe quantities are model estimates and are labelled as such.
 - The deterministic validator is strict: unusual phrasing can make the agent retry or ask the customer to rephrase.
 - Voice was tested end to end with real Gemini models (Live, the agent and MongoDB), but without a real microphone and speakers; test it in each browser you support. Gemini's ephemeral tokens are marked experimental in the SDK, and the voice token limit is kept in server memory.
 - A spoken answer starts after the agent finishes, typically about 10 seconds for a new request.
-- When the microphone starts, the voice model gets up to 12 recent saved chat messages so it understands follow-ups such as "yes, do it". Voice small talk that never reached the agent is shown in the chat but not saved on the server.
+- When the microphone starts, the voice model gets up to 12 recent saved chat messages so it understands follow-ups such as "yes, do it". A spoken greeting or thanks is shown in the chat but not saved on the server.
 
 ## Before production
 
@@ -323,5 +348,5 @@ Repeat the search, match and quantity steps for each item index. The CLI writes 
 - Serve over HTTPS; the session cookie becomes `Secure` automatically.
 - Add accounts or another identity layer if carts must follow users across devices, and add per-IP rate limiting at the edge.
 - Monitor Gemini cost and latency through `agent_runs`, and set provider quotas. Set `SMARTCART_MATCH_CONCURRENCY` to fit your Gemini rate limits.
-- Set up recurring catalog imports with verification, and alert when price dates become stale.
+- Set `CRON_SECRET` so the prices are also updated when nobody shops, and alert when `GET /api/health` reports `pricesOld` or a `failure` for a store.
 - Run the live agent and voice smoke scripts with representative requests in each language, and test voice on real devices, before every release.

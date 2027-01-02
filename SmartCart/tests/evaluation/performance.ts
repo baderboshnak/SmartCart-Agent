@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { CatalogRecord } from '@engine/engine-types.mjs';
 import { COLLECTIONS } from '@/lib/db/mongodb';
 import { appendMessages, createSession, MAX_STORED_MESSAGES } from '@/lib/db/sessions.repository';
+import { CANDIDATES_PER_STORE } from '@/lib/shopping/search';
 import { fixtureDb } from './fixture-db';
 import { fixtureCatalog } from './scenario-data';
 import { benchmarkScenario, executeScenario } from './scenarios';
@@ -115,7 +116,8 @@ async function measure(profile: Profile, catalog: CatalogRecord[], timing?: type
     assert.deepEqual(result.actualProducts, scenario.expected.products);
     assert.ok(result.cart.calculation?.verification.passed);
     if (profile.cache === 'warm') {
-      assert.equal(result.metrics.cacheHits, result.metrics.candidates);
+      // Both stores sell the same products, so each saved decision counts for two.
+      assert.equal(result.metrics.cacheHits * 2, result.metrics.candidates);
       assert.equal(result.metrics.matcherCalls + result.metrics.intentReadingCalls, 0);
     } else if (profile.cache === 'partial') {
       assert.ok(result.metrics.cacheHits > 0 && result.metrics.cacheHits < result.metrics.candidates);
@@ -124,7 +126,7 @@ async function measure(profile: Profile, catalog: CatalogRecord[], timing?: type
       assert.equal(result.metrics.cacheHits, 0);
     }
     if (profile.history) assert.ok(result.metrics.sentHistoryMessages < MAX_STORED_MESSAGES);
-    if (profile.addedOffers) assert.ok(result.metrics.candidates >= profile.addedOffers);
+    if (profile.addedOffers) assert.equal(result.metrics.candidates, 2 * CANDIDATES_PER_STORE, 'only the most likely products of each store are checked');
   }
   const stats = results.map(result => result.metrics);
   const sum = (key: keyof typeof stats[number]) => stats.reduce((total, result) => total + result[key], 0);

@@ -1,12 +1,13 @@
+import type { PackDeal } from '@engine/engine-types.mjs';
 import type { Basket } from '@engine/smartcart-basket-optimizer.mjs';
+import { packsPrice, type UnitPricing } from '@engine/smartcart-pack-price.mjs';
 import type { Db } from 'mongodb';
-import { activeBundle, normalizedBarcode, type BundlePromotion } from '@/lib/catalog/bundle-promotions';
 import { storeDisplayName } from '@/lib/catalog/normalize';
-import { publishedBundlePromotions } from '@/lib/catalog/published-promotion-feeds';
+import { isRunningDeal } from '@/lib/catalog/store-deals';
 import { supplierProducts } from '@/lib/catalog/supplier-products';
+import { saveWebsitePrices } from '@/lib/catalog/website-prices';
 import { formatIls } from '@/lib/client/format';
 import { findProductsByIds } from '@/lib/db/products.repository';
-import { getCheckoutConfig } from '@/lib/env';
 import { localizedStore } from '@/lib/i18n/display';
 import type { Language } from '@/lib/i18n/language';
 import { messages } from '@/lib/i18n/messages';
@@ -18,68 +19,43 @@ import { ValidationError } from '@/lib/shared/errors';
 export interface PublishedBundles {
   store: string;
   basis: 'catalog' | 'website';
-  products: Map<string, { unitPriceIls: number; deals: BundlePromotion[] }>;
+  products: Map<string, { pricing: UnitPricing; deals: PackDeal[] }>;
 }
 
 export type PromotionLookup = (db: Db, basket: Basket, signal: AbortSignal, fresh?: boolean) => Promise<PublishedBundles | null>;
 const cents = (value: number) => Math.round(value * 100);
 
+/** The running deals for several packs of a basket's products, with today's prices. */
 export const lookupBasketPromotions: PromotionLookup = async (db, basket, signal, fresh) => {
   signal.throwIfAborted();
-  const products = new Map<string, { unitPriceIls: number; deals: BundlePromotion[] }>();
-  const lines = [...new Map(basket.items.flatMap(line => line.products)
-    .filter(product => !product.package.isWeighted && product.productCode).map(product => [product.productId, product])).values()];
-  if (basket.retailer !== 'rami_levy') {
-    const promotions = await publishedBundlePromotions(basket.storeKey, fresh);
-    if (!promotions) return null;
-    signal.throwIfAborted();
-    const eligible = lines.filter(product => promotions.has(normalizedBarcode(product.productCode!)));
-    const current = await findProductsByIds(db, eligible.map(product => product.productId));
-    for (const product of current.values()) {
-      const deals = promotions.get(normalizedBarcode(product.productCode));
-      if (!product.package.isWeighted && deals?.length) {
-        products.set(product._id, { unitPriceIls: product.pricing.listedPriceIls, deals });
-      }
-    }
-    return { store: storeDisplayName(basket.retailer, basket.storeId), basis: 'catalog', products };
+  const ids = [...new Set(basket.items.flatMap(line => line.products)
+    .filter(product => !product.package.isWeighted).map(product => product.productId))];
+  // Rami Levy publishes its sales only on its website.
+  const online = basket.retailer === 'rami_levy';
+  if (online) {
+    const offers = await supplierProducts(db, ids, { fresh, signal });
+    if (!Object.values(offers).some(({ offer }) => offer?.deals)) return null;
+    await saveWebsitePrices(db, offers);
   }
-  let checked = false;
-  for (let i = 0; i < lines.length; i += 24) {
-    signal.throwIfAborted();
-    const metadata = await supplierProducts(db, lines.slice(i, i + 24).map(product => product.productId), { fresh, signal });
-    for (const [id, entry] of Object.entries(metadata)) {
-      const offer = entry.offer;
-      if (offer?.bundles) checked = true;
-      if (entry.online && offer?.stock === 'inStock' && offer.priceIls && offer.bundles?.length) {
-        products.set(id, { unitPriceIls: offer.priceIls, deals: offer.bundles });
-      }
-    }
-  }
-  if (!checked) return null;
-  return { store: `Rami Levy · store ${getCheckoutConfig().ramiLevyDefaultStoreId}`, basis: 'website', products };
+  signal.throwIfAborted();
+  const products = new Map([...(await findProductsByIds(db, ids)).values()].flatMap(({ _id, pricing, deals }) =>
+    deals ? [[_id, { pricing, deals }] as const] : []));
+  return { store: storeDisplayName(basket.retailer, basket.storeId), basis: online ? 'website' : 'catalog', products };
 };
 
-function quote(count: number, unit: number, deals: BundlePromotion[]) {
-  const regular = count * unit;
-  let best = { total: regular, deal: undefined as BundlePromotion | undefined };
-  for (const deal of deals) {
-    if (deal.quantity > count || deal.quantity < 2 || !Number.isSafeInteger(deal.quantity)) continue;
-    const bundles = Math.min(Math.floor(count / deal.quantity), deal.limit || Number.MAX_SAFE_INTEGER);
-    const total = bundles * cents(deal.totalIls) + (count - bundles * deal.quantity) * unit;
-    if (total < best.total) best = { total, deal };
-  }
-  return { ...best, count, regular };
+function quote(count: number, pricing: UnitPricing, deals: PackDeal[]) {
+  const { cents: total, regularCents: regular, deal } = packsPrice(pricing, deals, count);
+  return { total, regular, count, deal: deal ?? undefined };
 }
 
-export function compareBundles(name: string, count: number, unitPriceIls: number, deals: BundlePromotion[], upsell = true) {
-  const unit = cents(unitPriceIls);
-  const exact = quote(count, unit, deals);
+export function compareBundles(name: string, count: number, pricing: UnitPricing, deals: PackDeal[], upsell = true) {
+  const exact = quote(count, pricing, deals);
   const targets = [...new Set(deals.flatMap(deal => {
     if (!Number.isSafeInteger(deal.quantity) || deal.quantity < 2) return [];
     const nextBundle = Math.floor(count / deal.quantity) + 1;
     return !deal.limit || nextBundle <= deal.limit ? [nextBundle * deal.quantity] : [];
   }))].sort((a, b) => a - b);
-  const option = upsell ? targets.map(target => quote(target, unit, deals)).find(candidate =>
+  const option = upsell ? targets.map(target => quote(target, pricing, deals)).find(candidate =>
     candidate.deal && candidate.total * count < exact.total * candidate.count) : undefined;
   return { name, exact, option };
 }
@@ -96,7 +72,9 @@ export interface QuantityPromotionOffer {
   additionalPacks: number;
   targetCount: number;
   priceCents: number;
-  deal: BundlePromotion;
+  deal: PackDeal;
+  /** What the offered packs save against buying them at the basket's price per pack. */
+  savingCents: number;
 }
 
 type ReportComparison = Comparison & { offer?: QuantityPromotionOffer };
@@ -124,15 +102,16 @@ export async function basketPromotionReport(db: Db, cart: Cart, lookup: Promotio
       const product = source.products.get(productId);
       if (!product) return [];
       const { target } = entry;
-      const comparison = compareBundles(entry.name, entry.count, product.unitPriceIls,
-        product.deals.filter(deal => activeBundle(deal)), Boolean(target) && !entry.fixedQuantity);
+      const comparison = compareBundles(entry.name, entry.count, product.pricing,
+        product.deals.filter(deal => isRunningDeal(deal)), Boolean(target) && !entry.fixedQuantity);
       const { option, exact } = comparison;
       if (target && option?.deal) {
         const deal = option.deal;
         const key = JSON.stringify([basket.storeKey, source.store, source.basis, productId, target.item.id,
           exact.count, exact.total, option.count, option.total, option.regular, deal.quantity, cents(deal.totalIls), deal.limit, deal.endsAt]);
         return [{ ...comparison, offer: { key, storeKey: basket.storeKey, itemId: target.item.id, productId, productCode: target.code,
-          name: entry.name, additionalPacks: option.count - exact.count, targetCount: option.count, priceCents: option.total, deal } }];
+          name: entry.name, additionalPacks: option.count - exact.count, targetCount: option.count, priceCents: option.total, deal,
+          savingCents: Math.round(exact.total * option.count / exact.count) - option.total } }];
       }
       return exact.deal ? [comparison] : [];
     });
@@ -144,15 +123,21 @@ export async function basketPromotionReport(db: Db, cart: Cart, lookup: Promotio
 
 export type PromotionReport = Awaited<ReturnType<typeof basketPromotionReport>>;
 
-/** The report without offers the customer has already seen for the same quantities and prices. */
-export function withoutSeenOffers(report: PromotionReport, seen: readonly string[]): PromotionReport {
-  const isNew = (offer?: QuantityPromotionOffer) => !offer || !seen.includes(offer.key);
+/** Offers shown without being asked for. Many stores have deals on one product in seven. */
+const UNASKED_OFFERS = 3;
+
+/** The best offers that the customer has not seen yet for the same quantities and prices. */
+export function newOffers(report: PromotionReport, seen: readonly string[]): PromotionReport {
+  const best = new Set(report.offers.filter(offer => !seen.includes(offer.key))
+    .sort((a, b) => b.savingCents - a.savingCents).slice(0, UNASKED_OFFERS).map(offer => offer.key));
+  const shown = (offer?: QuantityPromotionOffer) => offer !== undefined && best.has(offer.key);
   return {
     ...report,
-    reports: report.reports.map(part => part && { ...part, comparisons: part.comparisons.filter(comparison => isNew(comparison.offer)) }),
-    offers: report.offers.filter(isNew)
+    reports: report.reports.map(part => part && { ...part, comparisons: part.comparisons.filter(comparison => shown(comparison.offer)) }),
+    offers: report.offers.filter(shown)
   };
 }
+
 const copy = {
   he: {
     title: 'השוואת מבצעי כמות', forCount: 'בכמות שביקשת', alternative: 'אפשרות בכמות גדולה יותר',
@@ -228,7 +213,7 @@ export function examplePromotionMessage(input: { product: string; count: number;
   if ([input.count, input.unitPriceIls, input.bundleCount, input.bundleIls].some(value => !values.has(value))) {
     throw new ValidationError('Use the quantities and prices that the customer gave verbatim.');
   }
-  const comparison = compareBundles(input.product, input.count, input.unitPriceIls,
+  const comparison = compareBundles(input.product, input.count, { listedPriceIls: input.unitPriceIls },
     [{ quantity: input.bundleCount, totalIls: input.bundleIls, limit: 1, label: '' }]);
   const t = copy[language];
   return `**${t.example}**\n\n${renderComparison(comparison, language)}${!comparison.option && !comparison.exact.deal ? `\n\n${t.none}` : ''}`;

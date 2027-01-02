@@ -47,10 +47,13 @@ describe('agent end to end with MongoDB and a scripted Gemini', { skip: database
     photo?: MealPhoto; via?: 'voice'; matcher?: ReturnType<typeof createFakeMatcher>; promotionLookup?: PromotionLookup
   }) {
     const events: AgentEvent[] = [];
+    const unfinished: Promise<unknown>[] = [];
     const result = await runShoppingAgent({
       db: testDb.db, sessionId, message, model, photo: options?.photo, via: options?.via, matcher: { callModel: (options?.matcher ?? matcher).callModel, model: 'fake-matcher' },
-      promotionLookup: options?.promotionLookup, emit: event => events.push(event), signal: new AbortController().signal, limits: { retryDelayMs: 5 }
+      promotionLookup: options?.promotionLookup, emit: event => events.push(event), signal: new AbortController().signal, limits: { retryDelayMs: 5 },
+      defer: work => { unfinished.push(work); }
     });
+    await Promise.all(unfinished);
     return { result, events, cart: (await getCart(testDb.db, sessionId))! };
   }
 
@@ -165,7 +168,7 @@ describe('agent end to end with MongoDB and a scripted Gemini', { skip: database
     const lookup: PromotionLookup = async (_db, basket) => ({
       store: 'Rami Levy · store 331', basis: 'website',
       products: new Map(basket.items.flatMap(line => line.products.map(product =>
-        [product.productId, { unitPriceIls: 10, deals: [{ quantity: 2, totalIls: 14, limit: 1, label: '2 for 14' }] }])))
+        [product.productId, { pricing: { listedPriceIls: 10 }, deals: [{ quantity: 2, totalIls: 14, limit: 1, label: '2 for 14' }] }])))
     });
     const checked = await send(session._id, `Add ${requested}`, scriptedModel([
       functionCallTurn([{ name: 'addItems', args: { requestText: requested, items: [{
@@ -382,7 +385,7 @@ describe('agent end to end with MongoDB and a scripted Gemini', { skip: database
     const offers = names.map((name, index) => ({ code: codes[index]!, name, amount: 30, unit: 'g', price: 5 }));
     await addMealOffers(offers);
     await collections.supplierProducts(testDb.db).insertMany(offers.map(({ code, name }) => ({
-      _id: `offer-v1:shufersal:web:${code}`, retailer: 'shufersal', productCode: code, name, url: null, online: true,
+      _id: `offer-v2:shufersal:web:${code}`, retailer: 'shufersal', productCode: code, name, url: null, online: true,
       imageUrl: `https://res.cloudinary.com/shufersal/image/upload/v1/${code}.jpg`, fetchedAt: new Date(), expiresAt: new Date(Date.now() + 60_000)
     })));
     const requestText = 'תמצא לי את החטיף שהייתי אוכל בבית ספר. עטיפה כחולה, עגול, עם שוקולד בפנים.';
@@ -632,13 +635,17 @@ describe('agent end to end with MongoDB and a scripted Gemini', { skip: database
     assert.equal((await collections.sessions(testDb.db).findOne({ _id: session._id }))?.pendingClarification, null);
   });
 
-  test('a vague request ("something tasty with chocolate") adds the clear item, asks with options and checks no products', async () => {
+  test('a vague request ("something tasty with chocolate") adds the clear item, asks with options and checks only the clear item', async () => {
     const { session } = await createSession(testDb.db);
     const message = 'I want 2 bottles of milk and something tasty with chocolate';
     const milk = { sourceText: '2 bottles of milk', product: 'milk', coreSearchTerm: 'חלב', quantity: { amount: 2, unit: 'bottle' } };
     const vague = { sourceText: 'something tasty with chocolate', product: 'chocolate', coreSearchTerm: 'שוקולד', quantity: { amount: 0, unit: 'unspecified' } };
     const options = ['Chocolate bar', 'Chocolate spread', 'Chocolate cookies', 'Chocolate milk'];
-    const checksBefore = matcher.stats.calls;
+    const checked = new Set<string>();
+    const recording: typeof matcher = { ...matcher, callModel: args => {
+      checked.add(JSON.parse(/^Product wanted: (.*)$/mu.exec(args.prompt)?.[1] ?? 'null'));
+      return matcher.callModel(args);
+    } };
     const model = scriptedModel([
       functionCallTurn([{ name: 'updateCart', args: { operations: [{ op: 'add_items', requestText: '2 bottles of milk and something tasty with chocolate', items: [milk, vague] }] } }]),
       request => {
@@ -647,12 +654,12 @@ describe('agent end to end with MongoDB and a scripted Gemini', { skip: database
       },
       functionCallTurn([{ name: 'requestClarification', args: { question: 'What kind of chocolate treat would you like?', options } }])
     ]);
-    const { result, events, cart } = await send(session._id, message, model);
+    const { result, events, cart } = await send(session._id, message, model, { matcher: recording });
     assert.equal(result.message.kind, 'clarification');
     assert.deepEqual(result.message.options, options);
     assert.deepEqual(cart.items.map(item => item.product), ['milk']);
     assert.equal(cart.calculation, null, 'nothing is priced before the answer');
-    assert.equal(matcher.stats.calls, checksBefore, 'no products were checked');
+    assert.deepEqual([...checked], ['milk'], 'the milk is checked early; the unanswered chocolate never is');
     assert.ok(!events.some(event => event.type === 'tool.started' && event.tool === 'optimizeBasket'), 'no basket search ran');
   });
 
@@ -1060,7 +1067,7 @@ describe('agent end to end with MongoDB and a scripted Gemini', { skip: database
     assert.equal(model.requests.length, 3, 'the backend asked for a final answer after recalculating');
     const lines = result.message.content.split('\n');
     assert.match(lines[0]!, /: ₪67\.26 עבור 4 פריטים, עמידה בהעדפות: \d\/\d\.$/u, 'the backup summary is in Hebrew');
-    assert.equal(lines.at(-1), 'המחירים לקוחים מתמונת מצב של הקטלוג, ולא מהקופה בזמן אמת.');
+    assert.equal(lines.at(-1), 'המחירים כוללים מבצעים. המחיר הסופי נקבע בקופה של החנות.');
   });
 
   test('model failures end the run with a clear error and an unlocked session', async () => {

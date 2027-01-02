@@ -15,8 +15,9 @@ test('a headcount from the request a choice answers ("pizza for 7" → "homemade
     requestText: 'פיצה ביתית מאפס', dish: 'פיצה ביתית', servings: 7, servingsSource: 'EXPLICIT' as const,
     ingredients: [{ name: 'קמח', coreSearchTerm: 'קמח', quantity: { amount: 1, unit: 'kg' } }]
   };
-  assert.throws(() => validateRecipePlan(plan, 'פיצה ביתית מאפס'), /ASSUMED/u);
-  assert.equal(validateRecipePlan(plan, 'פיצה ביתית מאפס', [], 'רוצה פיצה ל 7').plan.servings, 7);
+  assert.equal(validateRecipePlan(plan, 'פיצה ביתית מאפס').plan.servingsSource, 'ASSUMED');
+  const answered = validateRecipePlan(plan, 'פיצה ביתית מאפס', [], 'רוצה פיצה ל 7').plan;
+  assert.deepEqual([answered.servings, answered.servingsSource], [7, 'EXPLICIT']);
   assert.throws(() => validateRecipePlan({ ...plan, servings: 8 }, 'פיצה ביתית מאפס', [], 'רוצה פיצה ל 7'), /ASSUMED/u);
 });
 

@@ -11,7 +11,7 @@ function VoiceOrb({ state }: { state: VoiceState }) {
     <span
       data-state={state}
       aria-hidden
-      className="voice-orb flex size-12 shrink-0 items-center justify-center rounded-full bg-success text-background shadow-glow-success"
+      className="voice-orb flex size-12 items-center justify-center rounded-full bg-success text-background shadow-glow-success sm:row-span-2 sm:self-start"
     >
       {state === 'speaking' ? (
         <span className="flex h-5 items-center gap-[3px]">
@@ -28,10 +28,11 @@ function VoiceOrb({ state }: { state: VoiceState }) {
 export function VoiceBar({ state, caption, onStop }: { state: VoiceState; caption: { user: string; assistant: string }; onStop: () => void }) {
   const t = useMessages();
   return (
-    <div className="flex items-start gap-3.5 rounded-3xl border border-primary/20 bg-card p-3.5 shadow-lift animate-in fade-in slide-in-from-bottom-2 duration-300" aria-live="polite">
+    <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3.5 gap-y-1.5 rounded-3xl border border-primary/20 bg-card p-3.5 shadow-lift animate-in fade-in slide-in-from-bottom-2 duration-300 sm:gap-y-0" aria-live="polite">
       <VoiceOrb state={state} />
-      <div className="min-w-0 flex-1 pt-0.5">
-        <p className="text-sm font-semibold">{t.voiceStates[state]}</p>
+      <p className="text-sm font-semibold sm:pt-0.5">{t.voiceStates[state]}</p>
+      <Button size="sm" variant="outline" className="sm:row-span-2 sm:self-start" onClick={onStop}><X />{t.voiceStop}</Button>
+      <div className="col-span-3 min-w-0 sm:col-span-1 sm:col-start-2">
         <p className="text-xs text-muted-foreground">{t.voiceHints[state]}</p>
         {(caption.user || caption.assistant) && (
           <div className="mt-2.5 space-y-1.5 rounded-2xl bg-surface p-3 text-sm leading-relaxed">
@@ -40,7 +41,6 @@ export function VoiceBar({ state, caption, onStop }: { state: VoiceState; captio
           </div>
         )}
       </div>
-      <Button size="sm" variant="outline" onClick={onStop}><X />{t.voiceStop}</Button>
     </div>
   );
 }

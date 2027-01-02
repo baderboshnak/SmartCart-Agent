@@ -1,6 +1,7 @@
 import type { Messages } from './messages';
 import { PRODUCTION_STORES } from '@/lib/catalog/production-stores';
 import { RETAILER_LABELS, type RetailerLabelKey } from '@/lib/catalog/retailer-labels';
+import { escapeRegex } from '@/lib/shared/escape-regex';
 
 const retailerByLabel = new Map<string, RetailerLabelKey>(
   Object.entries(RETAILER_LABELS).map(([retailer, label]) => [label, retailer as RetailerLabelKey])
@@ -28,7 +29,7 @@ export function withLocalizedStores(t: Messages, text: string): string {
     const name = t.retailerNames[retailer as RetailerLabelKey];
     const branch = String.raw`${BRANCH_WORD} *#? *0*${Number(storeId)}(?!\d)`;
     // Hebrew and Arabic attach prefixes to the name ("ברמי לוי"), so only the English label must stand alone.
-    const mention = new RegExp(String.raw`(?:(?<![\p{L}\p{N}])${label}(?![\p{L}\p{N}])|${name})(\**)(?: *\( *${branch} *\)| *[·,–-]? *${branch}| · store \d+)?`, 'gu');
+    const mention = new RegExp(String.raw`(?:(?<![\p{L}\p{N}])${escapeRegex(label)}(?![\p{L}\p{N}])|${escapeRegex(name)})(\**)(?: *\( *${branch} *\)| *[·,–-]? *${branch}| · store \d+)?`, 'gu');
     return answer.replace(mention, (_mention, bold: string) => name + bold);
   }, text);
 }

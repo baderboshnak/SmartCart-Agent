@@ -140,8 +140,8 @@ describe('the server-wide limit on checking calls', () => {
     }
   }
 
-  test('SMARTCART_MATCH_CONCURRENCY defaults to 12 and accepts whole numbers from 1 to 64', () => {
-    withEnv({ MONGODB_URI: uri, SMARTCART_MATCH_CONCURRENCY: undefined }, () => assert.equal(getServerEnv().SMARTCART_MATCH_CONCURRENCY, 12));
+  test('SMARTCART_MATCH_CONCURRENCY defaults to 32 and accepts whole numbers from 1 to 64', () => {
+    withEnv({ MONGODB_URI: uri, SMARTCART_MATCH_CONCURRENCY: undefined }, () => assert.equal(getServerEnv().SMARTCART_MATCH_CONCURRENCY, 32));
     withEnv({ MONGODB_URI: uri, SMARTCART_MATCH_CONCURRENCY: '20' }, () => assert.equal(getServerEnv().SMARTCART_MATCH_CONCURRENCY, 20));
     for (const invalid of ['0', '65', '2.5', 'many']) {
       withEnv({ MONGODB_URI: uri, SMARTCART_MATCH_CONCURRENCY: invalid }, () => assert.throws(

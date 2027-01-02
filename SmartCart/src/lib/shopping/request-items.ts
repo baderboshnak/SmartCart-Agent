@@ -1,5 +1,5 @@
 import { validateShoppingPlan, type ValidatedPlanItem } from '@engine/smartcart-request-plan.mjs';
-import { REQUEST_UNITS, requiredQualifiersIn, shoppingDetailsIn } from '@engine/smartcart-request-coverage.mjs';
+import { REQUEST_UNITS, requestUnit, requiredQualifiersIn, shoppingDetailsIn } from '@engine/smartcart-request-coverage.mjs';
 import { isCatalogSearchTerm } from '@engine/smartcart-search.mjs';
 import { CONTAINER_UNITS, containerType, normalizeRequestedQuantity } from '@engine/smartcart-package.mjs';
 import { isKnownBrand } from '@engine/smartcart-requirement-evidence.mjs';
@@ -323,6 +323,18 @@ function normalizeHeadcountText(text: string): string {
     .replace(/[۰-۹]/gu, digit => String(digit.charCodeAt(0) - 0x06f0));
 }
 
+// The sign or word after a number says what it counts: "200 שקל", "3%" and "125 גרם" are not people.
+const COUNTED_NUMBER = new RegExp(
+  `(?:(?<![\\d.,]|₪\\s*)\\d+(?:[.,]\\d+)?|(?<![\\p{L}\\p{N}])${JOINED_PREFIX}(?:${[...NUMBER_WORDS.keys()].map(escapeRegex).join('|')})(?![\\p{L}\\p{N}]))` +
+  `\\s*(?<counted>[%٪₪]|[\\p{L}\\p{M}'׳"״]+)?`, 'giu');
+const PRICE_OR_PERCENT = /^(?:[%٪₪]|ש["'׳״]*ח|שקל(?:ים)?|nis|ils|shekels?|شيكل|شيقل|شواكل|шек(?:ел(?:ь|я|ей))?)$/iu;
+
+/** True when the text has a number that could be a headcount: not a price, a percentage or a product amount. */
+function mayStateHeadcount(text: string): boolean {
+  return [...normalizeHeadcountText(text).matchAll(COUNTED_NUMBER)].some(({ groups }) =>
+    !groups?.counted || !(PRICE_OR_PERCENT.test(groups.counted) || requestUnit(groups.counted)));
+}
+
 /** A bare correction to a plan's size, such as "Actually, make it for 6". */
 export function isHeadcountCorrection(message: string): boolean {
   const match = HEADCOUNT_ONLY.exec(normalizeHeadcountText(message));
@@ -390,9 +402,9 @@ export interface NewItemFields {
  */
 /**
  * `askedText` is the original request a choice answers ("pizza for 7" before "homemade from scratch"):
- * a headcount stated there is still the customer's own number.
+ * a headcount stated there is still the customer's own number. `latestMessage` is the answer itself.
  */
-export function validateRecipePlan(args: RecipeArgs, userMessage: string, coveredQuotes: string[] = [], askedText?: string): {
+export function validateRecipePlan(args: RecipeArgs, userMessage: string, coveredQuotes: string[] = [], askedText?: string, latestMessage?: string): {
   plan: { dish: string; servings: number; servingsSource: 'EXPLICIT' | 'ASSUMED'; requestText: string; notes?: string };
   ingredients: Array<NewItemFields & { name: string; optional: boolean; note?: string }>;
 } {
@@ -403,9 +415,13 @@ export function validateRecipePlan(args: RecipeArgs, userMessage: string, covere
   if (!Number.isInteger(args.servings) || args.servings < 1 || args.servings > 100) {
     throw new ValidationError('servings must be a whole number between 1 and 100.');
   }
-  if (args.servingsSource === 'EXPLICIT' && !mentionsNumber(requestText, args.servings) &&
-      !(askedText && mentionsNumber(askedText, args.servings))) {
-    throw new ValidationError(`servingsSource is EXPLICIT but ${args.servings} servings is not stated in requestText. Use ASSUMED and tell the customer.`);
+  let servingsSource = args.servingsSource;
+  if (servingsSource === 'EXPLICIT' && ![requestText, askedText].some(text => text && mentionsNumber(text, args.servings))) {
+    // "Pizza for 4" planned for 6 is refused. Without a headcount from the customer, 6 is an estimate and is saved as one.
+    if ([userMessage, askedText, latestMessage].some(text => text && mayStateHeadcount(text))) {
+      throw new ValidationError(`servingsSource is EXPLICIT but ${args.servings} servings is not stated in requestText. Use ASSUMED and tell the customer.`);
+    }
+    servingsSource = 'ASSUMED';
   }
   const required = args.ingredients.filter(ingredient => !ingredient.optional);
   if (!required.length) throw new ValidationError('A recipe plan needs at least one required ingredient.');
@@ -445,7 +461,7 @@ export function validateRecipePlan(args: RecipeArgs, userMessage: string, covere
   assertNoUnassignedDetails(userMessage, requestText, coveredQuotes);
   return {
     plan: {
-      dish: args.dish.trim().slice(0, 80), servings: args.servings, servingsSource: args.servingsSource, requestText,
+      dish: args.dish.trim().slice(0, 80), servings: args.servings, servingsSource, requestText,
       ...(args.notes ? { notes: args.notes.slice(0, 300) } : {})
     },
     ingredients

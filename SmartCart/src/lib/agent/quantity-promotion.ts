@@ -1,6 +1,6 @@
 import type { Db } from 'mongodb';
 import type { Basket } from '@engine/smartcart-basket-optimizer.mjs';
-import { activeBundle } from '@/lib/catalog/bundle-promotions';
+import { isRunningDeal } from '@/lib/catalog/store-deals';
 import { formatIls } from '@/lib/client/format';
 import { mutableFields, saveCart } from '@/lib/db/carts.repository';
 import type { Language } from '@/lib/i18n/language';
@@ -166,7 +166,7 @@ export async function applyQuantityPromotions(input: {
   }
   const after = basketContents(shownBaskets(next).parts, next.calculation.itemIds);
   if (JSON.stringify(after) !== JSON.stringify(basketContents(before, calculation.itemIds, offers))) return { status: 'cannotApply' };
-  if (!offers.every(offer => activeBundle(offer.deal))) return { status: 'changed' };
+  if (!offers.every(offer => isRunningDeal(offer.deal))) return { status: 'changed' };
   signal.throwIfAborted();
   const saved = await saveCart(db, cart.sessionId, cart.revision, mutableFields(next), { group });
   return { status: 'applied', cart: saved, offers };

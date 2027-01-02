@@ -5,6 +5,7 @@ import { getGeminiConfig, getServerEnv } from '@/lib/env';
 import type { TerminalTrace } from '@/lib/server/terminal-trace';
 import { ConfigurationError } from '@/lib/shared/errors';
 import { createLimiter, type Limiter } from '@/lib/shopping/limiter';
+import { withShortIds } from '@/lib/shopping/short-ids';
 
 /** Time allowed for one agent model attempt. */
 const AGENT_ATTEMPT_TIMEOUT_MS = 30_000;
@@ -36,7 +37,7 @@ export function serverMatcherLimiter(): Limiter {
 /**
  * The product matcher uses the same model as the agent. Every call waits for a slot
  * in the server-wide limit. Each cart's
- * pipeline adds its own limit of 12 around it. Without Gemini configuration only cached
+ * pipeline adds its own limit of 32 around it. Without Gemini configuration only cached
  * decisions can be reused.
  */
 export function getMatcher(signal?: AbortSignal, trace?: TerminalTrace): { callModel: CallModel | null; model: string } {
@@ -54,12 +55,12 @@ export function getMatcher(signal?: AbortSignal, trace?: TerminalTrace): { callM
     });
     const limiter = serverMatcherLimiter();
     return {
-      callModel: args => {
+      callModel: withShortIds(args => {
         if (trace && !signal?.aborted && limiter.active === limiter.max) {
           trace('model.matcher.queued', { active: limiter.active, waiting: limiter.waiting + 1, limit: limiter.max });
         }
         return limiter.run(() => callGemini(args), signal);
-      },
+      }),
       model: config.model
     };
   } catch (error) {

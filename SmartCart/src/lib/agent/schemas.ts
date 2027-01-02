@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { requestUnit } from '@engine/smartcart-request-coverage.mjs';
 import { QUANTITY_UNITS, BASKET_CHOICE_MODES } from '@/lib/shared/types';
 import { MOVE_IN_SUPPLIES } from '@/lib/shared/move-in';
+import { MAX_COMPARED_STORES } from '@/lib/catalog/production-stores';
 import { ReceiptDocumentSchema } from '@/lib/shared/receipt';
 
 export const MAX_MESSAGE_CHARS = 2000;
@@ -234,6 +235,9 @@ export const SelectStoreArgsSchema = z.object({
   storeKey: z.string().trim().max(120).describe('A storeKey from compareStores, "split" to buy from several stores, or "" for the recommended store.'),
   userQuote
 });
+const comparedStores = z.array(z.string().trim().min(1).max(120)).min(1).max(MAX_COMPARED_STORES)
+  .describe(`The complete new list: 1 to ${MAX_COMPARED_STORES} storeKeys from the catalog. Include the stores compared now that the customer keeps.`);
+export const SetComparedStoresArgsSchema = z.object({ storeKeys: comparedStores, userQuote });
 export const ClearCartArgsSchema = z.object({ userQuote });
 export const OfferBasketTransferArgsSchema = z.object({
   storeKey: z.string().trim().max(120).optional().describe('The storeKey of the store the customer named. Omit it when they named none.')
@@ -253,6 +257,7 @@ export const CartOperationSchema = z.discriminatedUnion('op', [
   SetModeArgsSchema.extend({ op: z.literal('set_mode') }),
   SetBudgetArgsSchema.extend({ op: z.literal('set_budget') }),
   SelectStoreArgsSchema.extend({ op: z.literal('select_store') }),
+  SetComparedStoresArgsSchema.extend({ op: z.literal('set_stores') }),
   ClearCartArgsSchema.extend({ op: z.literal('clear') })
 ]);
 
@@ -262,8 +267,8 @@ export const UpdateCartArgsSchema = z.object({ operations: z.array(CartOperation
 
 /** Flat schema for the model: one object with an op discriminator and optional fields. */
 const FlatOperationSchema = z.object({
-  op: z.enum(['add_items', 'add_recipe', 'resize_plan', 'remove_items', 'set_quantity', 'set_constraints', 'set_search_terms', 'replace_product', 'reset_product', 'set_mode', 'set_budget', 'select_store', 'clear'])
-    .describe('add_items: requestText+items. add_recipe: requestText+recipe. resize_plan: planId+servings+quantities+userQuote. remove_items: itemIds+userQuote. set_quantity: itemId+quantity+userQuote. set_constraints: itemId+constraints (the complete new list)+userQuote. set_search_terms: itemId+searchTerms. replace_product: itemId+productId (a product id from searchProducts results)+userQuote. reset_product: itemId+userQuote (SmartCart chooses the product again). set_mode: mode+userQuote. set_budget: budgetIls(+budgetExclusive; omit budgetIls to remove)+userQuote. select_store: storeKey ("" for the recommendation, "split" to buy in several stores)+userQuote. clear: userQuote.'),
+  op: z.enum(['add_items', 'add_recipe', 'resize_plan', 'remove_items', 'set_quantity', 'set_constraints', 'set_search_terms', 'replace_product', 'reset_product', 'set_mode', 'set_budget', 'select_store', 'set_stores', 'clear'])
+    .describe('add_items: requestText+items. add_recipe: requestText+recipe. resize_plan: planId+servings+quantities+userQuote. remove_items: itemIds+userQuote. set_quantity: itemId+quantity+userQuote. set_constraints: itemId+constraints (the complete new list)+userQuote. set_search_terms: itemId+searchTerms. replace_product: itemId+productId (a product id from searchProducts results)+userQuote. reset_product: itemId+userQuote (SmartCart chooses the product again). set_mode: mode+userQuote. set_budget: budgetIls(+budgetExclusive; omit budgetIls to remove)+userQuote. select_store: storeKey ("" for the recommendation, "split" to buy in several stores)+userQuote. set_stores: storeKeys (every store to compare)+userQuote. clear: userQuote.'),
   requestText: requestText.optional(),
   items: z.array(ExtractedItemSchema).max(40).optional(),
   recipe: RecipeSchema.optional(),
@@ -280,6 +285,7 @@ const FlatOperationSchema = z.object({
   budgetIls: z.number().positive().max(100_000).optional(),
   budgetExclusive: z.boolean().optional(),
   storeKey: z.string().max(120).optional(),
+  storeKeys: comparedStores.optional(),
   userQuote: userQuote.optional()
 });
 

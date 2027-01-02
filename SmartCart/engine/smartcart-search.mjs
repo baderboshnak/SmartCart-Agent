@@ -8,7 +8,7 @@
  * Or run this file on its own:
  *   node smartcart-search.mjs shopping-request.json catalog.json
  *
- * Searches ONLY product.name. It does NOT use attributes, manufacturer,
+ * Searches the product's name and its maker. It does NOT use attributes,
  * requirements, preferences, prices, scoring, or a result limit.
  * Product matching is a separate step performed by Gemini.
  */
@@ -38,7 +38,7 @@ export function tokenize(value) {
 const GERESH = "['’‘׳´`]";
 const INNER_GERESH = new RegExp(`([גזצ])${GERESH}(?=[א-ת])`, 'gu');
 
-/** The words of a search phrase, where "צ'יפס" is one word: "ציפס". `tokenize` splits it in two. */
+/** The words of a search phrase, where "צ'יפס" is one word, "ציפס", as half of the lists write it. `tokenize` splits it in two. */
 export function searchWords(term) {
   return tokenize(String(term ?? '').replace(INNER_GERESH, '$1'));
 }
@@ -48,25 +48,60 @@ export function catalogNameWords(name) {
   return [...new Set([...searchWords(name), ...tokenize(name)])];
 }
 
+// Short forms the price lists write, learned on 2027-01-02 from lists that write the same barcode in full.
+const WHOLE_SHORT_FORMS = [
+  [/(?<!\p{L})(?:תפו["״'׳]?א|תפ["״]א)(?!\p{L})/gu, 'תפוחי אדמה'],
+  [/(?<!\p{L})לל["״]?ג(?!\p{L})/gu, 'ללא גלוטן'],
+  [/(?<!\p{L})ללא?ת["״]?ס(?!\p{L})/gu, 'ללא תוספת סוכר'],
+  [/(?<!\p{L})גבנ["״]?צ(?!\p{L})/gu, 'גבינה צהובה']
+];
+/** "שוק.חלב" and "דאוד' ספריי": the start of a word, then a full stop or an apostrophe. */
+const WORD_STARTS = new Map([
+  ['שוק', 'שוקולד'], ['שוקו', 'שוקולד'], ['דאו', 'דאודורנט'], ['דאוד', 'דאודורנט'], ['עוג', 'עוגיות'], ['גב', 'גבינה'], ['גבי', 'גבינה'],
+  ['מש', 'משחת'], ['חט', 'חטיף'], ['קפס', 'קפסולות'], ['קפסו', 'קפסולות'], ['עגב', 'עגבניות'], ['עגבנ', 'עגבניות'], ['מאג', 'מאגדת'],
+  ['תח', 'תחליב'], ['מלפ', 'מלפפון'], ['מלפפ', 'מלפפון'], ['סוכ', 'סוכריות'], ['יוג', 'יוגורט'], ['מגב', 'מגבונים'], ['מב', 'מברשת'],
+  ['תב', 'תבנית'], ['שק', 'שקיות'], ['מט', 'מטליות'], ['פריכ', 'פריכיות'], ['פסט', 'פסטרמה'], ['תער', 'תערובת'], ['מח', 'מחית'],
+  ['אטר', 'אטריות'], ['לחמ', 'לחמניות'], ['לחמנ', 'לחמניות'], ['קוב', 'קוביות'], ['אפר', 'אפרסק'], ['גלי', 'גלידה']
+]);
+/** "מ.כביסה": one letter whose word depends on the word after it. */
+const FIRST_LETTERS = new Map([
+  ['שיבולת', ['ש', 'שועל']], ['מרכך', ['מ', 'כביסה']], ['תחליב', ['ת', 'רחצה', 'גוף']], ['משחת', ['מ', 'שיניים']], ['פירות', ['פ', 'יער']],
+  ['נייר', ['נ', 'טואלט']], ['ללא', ['ל', 'גלוטן', 'סוכר']], ['שוקולד', ['ש', 'לבן', 'חלב', 'מריר']], ['שמן', ['ש', 'זית', 'קנולה', 'חמניות']],
+  ['חטיף', ['ח', 'חלבון', 'דגנים', 'קינואה']], ['קרם', ['ק', 'גוף', 'ידיים', 'לחות', 'פנים']], ['סכיני', ['ס', 'גילוח']], ['אבקת', ['א', 'כביסה']],
+  ['נוזל', ['נ', 'כלים']], ['אגוזי', ['א', 'לוז']], ['גבינה', ['ג', 'צהובה', 'לבנה']]
+].flatMap(([word, [letter, ...next]]) => next.map(following => [`${letter}.${following}`, word])));
+
+/** A product name with the lists' short forms written out: "תפו״א לבן" is "תפוחי אדמה לבן". */
+export function writtenOut(name) {
+  let text = String(name ?? '').normalize('NFKC');
+  for (const [form, full] of WHOLE_SHORT_FORMS) text = text.replace(form, full);
+  return text
+    .replace(/(?<![\p{L}"'׳״])(\p{L})\.\s?(?=(\p{L}+))/gu, (match, letter, next) => {
+      const word = FIRST_LETTERS.get(`${letter}.${next}`);
+      return word ? `${word} ` : match;
+    })
+    .replace(/(?<![\p{L}"'׳״])(\p{L}{2,5})(?:\.\s?|['׳](?!\p{L})\s?)/gu, (match, start) => WORD_STARTS.has(start) ? `${WORD_STARTS.get(start)} ` : match)
+    .trimEnd();
+}
+
+/** The words of what somebody searches for, with short forms written out: "תפו״א" looks for "תפוחי אדמה". */
+export const phraseWords = phrase => searchWords(writtenOut(phrase));
+
+/** Every word that finds a product: those of its names, the first name leading, and its makers. */
+export function productWords(names, makers = []) {
+  const texts = names.flatMap(name => {
+    const full = writtenOut(name);
+    // "לל״ס" means without sugar in one list and without added sugar in another, so names keep it as it is.
+    return full === name ? [name] : [full, name];
+  });
+  return [...new Set([...texts, ...makers].flatMap(catalogNameWords).concat(
+    texts.some(text => /(?<!\p{L})לל["״]?ס(?!\p{L})/u.test(text)) ? ['ללא', 'סוכר'] : []))];
+}
+
 /** The words to type into a store's own website search, which needs the apostrophe. */
 export function websiteSearchWords(term) {
   // U+02BC is an apostrophe that counts as a letter, so the word stays whole.
   return tokenize(String(term ?? '').replace(INNER_GERESH, '$1ʼ')).map(word => word.replace(/ʼ/gu, "'"));
-}
-
-/**
- * The stores write "צ'יפס" and "ציפס" about equally often, and the stored name words split at the
- * apostrophe. For a word that may have one: `endings`, the stored words that can follow it, and
- * `name`, a pattern of the word with its apostrophe. Null for any other word.
- */
-export function gereshForms(word) {
-  if (!HEBREW_WORD.test(word)) return null;
-  const places = [...word.matchAll(/[גזצ](?=[א-ת])/gu)];
-  if (!places.length) return null;
-  return {
-    endings: places.map(({ index }) => word.slice(index + 1)),
-    name: word.replace(/[גזצ](?=[א-ת])/gu, `$&${GERESH}?`)
-  };
 }
 
 /**
@@ -77,6 +112,8 @@ export function isCatalogSearchTerm(term) {
   return typeof term === 'string' && !/[؀-ۿݐ-ݿࢠ-ࣿ]/u.test(term);
 }
 
+const makerOf = ({ manufacturer }) => (typeof manufacturer === 'string' ? manufacturer : manufacturer?.name) ?? '';
+
 /** Index the JSON records in memory. Keep original records unchanged. */
 export function buildCatalog(products) {
   if (!Array.isArray(products)) {
@@ -84,7 +121,7 @@ export function buildCatalog(products) {
   }
   return products
     .filter(product => product && typeof product.name === 'string' && product.name.trim())
-    .map(product => ({ product, words: catalogNameWords(product.name) }));
+    .map(product => ({ product, words: productWords([product.name], [makerOf(product)]) }));
 }
 
 const FINAL_LETTERS = new Map([['כ', 'ך'], ['מ', 'ם'], ['נ', 'ן'], ['פ', 'ף'], ['צ', 'ץ']]);
@@ -121,6 +158,9 @@ function singularPluralForms(word) {
   } else if (word.length === 2) {
     forms.exact.push(`${withRegular(word)}ים`, `${withRegular(word)}ות`);
   }
+  // "שקית" and "שקיות", "מגבת" and "מגבות". "עוגת" is "עוגה" before another word.
+  if (word.length >= 4 && /[^ו]ת$/u.test(word)) forms.exact.push(`${word.slice(0, -1)}ות`, `${word.slice(0, -1)}ה`);
+  else if (word.length >= 5 && word.endsWith('ות')) forms.exact.push(`${word.slice(0, -2)}ת`);
   const prefixes = [...new Set(forms.prefixes)].filter(prefix => prefix !== word);
   return { prefixes, exact: [...new Set(forms.exact)].filter(form => form !== word && !prefixes.some(prefix => form.startsWith(prefix))) };
 }
@@ -132,6 +172,14 @@ const SPELLINGS = [
   ['אפייה', 'אפיה'], ['שתייה', 'שתיה'], ['פיטרי', 'פטרי'], ['קינמון', 'קנמון'], ['באגט', 'בגט'], ['ברוקולי', 'ברוקלי'],
   ['פטרוזיליה', 'פטרוזליה'], ['שוקולד', 'שוקלד'], ['קשקבל', 'קצקבל'], ['קורנפלקס', 'קורנפלייקס'], ['ספגטי', 'ספאגטי'],
   ['מוצרלה', 'מוצארלה'], ['קרואסון', 'קרוסון'], ['קטשופ', 'קטשאופ', 'קטשאפ'],
+  // Learned on 2027-01-02 from equal barcodes in different lists.
+  ['ביסקוויט', 'ביסקויט'], ['אלומיניום', 'אלומניום'], ['וויסקי', 'ויסקי'], ['ווניל', 'וניל'], ['סוביניון', 'סובניון'],
+  ['סנדוויץ', 'סנדויץ', 'סנדביץ'], ['טורטייה', 'טורטיה'], ['ברביקיו', 'ברבקיו'], ['נקניקי', 'נקנקי'], ['סלמון', 'סלומון'],
+  ['גרגיר', 'גרגר'], ['פריכיות', 'פרכיות'], ['גריסיני', 'גריסני'], ['שמפיניון', 'שמפניון'], ['קרצוף', 'קירצוף'], ['איקרה', 'איקרא'],
+  ['אקסטרה', 'אקסטרא'], ['פרימיום', 'פרמיום'], ['אוויר', 'אויר'], ['אחווה', 'אחוה'], ['עיזים', 'עזים'], ['אחסון', 'איחסון'],
+  ['מסכה', 'מסיכה', 'מסכת', 'מסיכת'], ['רצפה', 'ריצפה', 'רצפות', 'ריצפות'], ['סנסיטיב', 'סנסטיב'], ['אוריגינל', 'אורגינל'], ['טוטאל', 'טוטל'],
+  ['מיימונס', 'מימונס'], ['ניוטרוגינה', 'נוטרוגינה'], ['פרודונטקס', 'פרדונטקס'], ['איירוויק', 'אירוויק'], ['פריסקיז', 'פרסקיז'],
+  ['כביסכל', 'כביסכול'], ['באטונציק', 'בטונציק'],
   // Two names for one product.
   ['ריבה', 'ריבת', 'ריבות', 'קונפיטור'], ['חיתול', 'טיטול'], ['מלוואח', 'מלאווח', 'מלווח']
 ];
@@ -177,12 +225,26 @@ function spellingForms(word) {
   return { prefixes: [], exact: [] };
 }
 
+/** Real words of their own that only look like "for" and another word: "לחמניות" are rolls, "חמניות" sunflowers. */
+const NOT_FOR = /^(?:חמני|בני[םת]?$|בנות$|בנה$)/u;
+
+/** "סבון כלים" is listed as "סבון לכלים" and "נוזל לרצפה" as "נוזל רצפה": one letter for the word "for". */
+function forForms(word) {
+  if (!HEBREW_WORD.test(word) || word.length < 4) return [];
+  const bare = word.startsWith('ל') && word.length >= 5 ? word.slice(1) : word;
+  if (NOT_FOR.test(bare)) return [];
+  const { prefixes, exact } = singularPluralForms(bare);
+  return [bare === word
+    ? { prefixes: prefixes.map(prefix => `ל${prefix}`), exact: [word, ...exact].map(form => `ל${form}`) }
+    : { prefixes, exact: [bare, ...exact] }];
+}
+
 /**
- * Other ways a product name may write a Hebrew search word: its singular and plural forms, and its
- * other spellings. `prefixes` match the start of a name word, `exact` the whole word.
+ * Other ways a product name may write a Hebrew search word: its singular and plural forms, its other
+ * spellings, and "for" before it. `prefixes` match the start of a name word, `exact` the whole word.
  */
 export function hebrewWordForms(word) {
-  const forms = [singularPluralForms(word), spellingForms(word)];
+  const forms = [singularPluralForms(word), spellingForms(word), ...forForms(word)];
   const prefixes = [...new Set(forms.flatMap(form => form.prefixes))].filter(prefix => prefix !== word);
   return {
     prefixes,
@@ -190,12 +252,16 @@ export function hebrewWordForms(word) {
   };
 }
 
-/** One search word against one product-name word. */
-export function wordMatches(nameWord, term) {
-  if (nameWord === term || (term.length >= 4 && nameWord.startsWith(term))) return true;
+/** The test of one search word, to use on the words of many product names. */
+export function wordMatcher(term) {
   const { prefixes, exact } = hebrewWordForms(term);
-  return exact.includes(nameWord) || prefixes.some(prefix => nameWord.startsWith(prefix));
+  const words = new Set([term, ...exact]);
+  const starts = term.length >= 4 ? [term, ...prefixes] : prefixes;
+  return nameWord => words.has(nameWord) || starts.some(start => nameWord.startsWith(start));
 }
+
+/** One search word against one product-name word. */
+export const wordMatches = (nameWord, term) => wordMatcher(term)(nameWord);
 
 /**
  * A search phrase matches when every word in it appears in the product name.
@@ -204,9 +270,7 @@ export function wordMatches(nameWord, term) {
  * A Hebrew word also matches its other singular and plural forms (hebrewWordForms).
  * Multiple search phrases are alternatives (OR), maximizing recall.
  */
-function phraseMatches(nameWords, phraseWords) {
-  return phraseWords.every(term => nameWords.some(word => wordMatches(word, term)));
-}
+const phraseMatches = (nameWords, phrase) => phrase.every(matches => nameWords.some(matches));
 
 /** Return ALL matching products, without scores, ranking, or a fixed limit. */
 export function searchCatalog(catalog, { searchTerms } = {}) {
@@ -217,9 +281,10 @@ export function searchCatalog(catalog, { searchTerms } = {}) {
 
   const queries = terms
     .filter(term => typeof term === 'string')
-    .map(searchWords)
+    .map(phraseWords)
     .filter(words => words.length)
-    .flatMap(words => [words, ...otherNames(words)]);
+    .flatMap(words => [words, ...otherNames(words)])
+    .map(words => words.map(wordMatcher));
 
   if (!queries.length) throw new Error('No usable search terms provided.');
 

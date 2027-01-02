@@ -87,24 +87,19 @@ describe('cart operations', () => {
 
 describe('MongoDB search filter', () => {
   test('mirrors the engine: exact tokens under 4 characters, prefixes from 4, phrases ORed', () => {
-    // The same word with an apostrophe in the name, whose stored words split there.
-    const withGeresh = (ending: string | { $regex: string }, before: string, after: string) => ({ $and: [
-      { searchTokens: ending }, { name: { $regex: `(^|[^\\p{L}])${before}['’‘׳´\`]?${after}` } }
-    ] });
+    const starts = (...words: string[]) => words.map(word => ({ searchTokens: { $regex: `^${word}` } }));
     const filter = buildSearchFilter(searchPhrases(['חלב', 'מוצרלה מגורדת']));
     assert.deepEqual(filter, { $or: [
       { $and: [{ $or: [{ searchTokens: 'חלב' }, { searchTokens: { $in: ['חלבים', 'חלבות'] } }] }] },
       { $and: [
-        { $or: [
-          { searchTokens: { $regex: '^מוצרלה' } }, { searchTokens: { $regex: '^מוצרל' } }, { searchTokens: { $regex: '^מוצארלה' } },
-          withGeresh({ $regex: '^רלה' }, 'מוצ', 'רלה')
-        ] },
-        { $or: [{ searchTokens: { $regex: '^מגורדת' } }, withGeresh({ $regex: '^ורדת' }, 'מג', 'ורדת')] }
+        // The word, its plural stem, its other spelling, and "for" before it.
+        { $or: starts('מוצרלה', 'מוצרל', 'מוצארלה', 'למוצרל') },
+        { $or: [...starts('מגורדת'), { searchTokens: { $in: ['מגורדות', 'מגורדה', 'למגורדת', 'למגורדות', 'למגורדה'] } }] }
       ] }
     ] });
     const scoped = buildSearchFilter(searchPhrases(['ביצים']), ['shufersal:1:2:3']);
     assert.deepEqual(scoped, { $and: [
-      { $and: [{ $or: [{ searchTokens: { $regex: '^ביצים' } }, { searchTokens: { $in: ['ביץ', 'ביצה', 'ביצי', 'ביצות'] } }, withGeresh('ים', 'ביצ', 'ים')] }] },
+      { $and: [{ $or: [...starts('ביצים'), { searchTokens: { $in: ['ביץ', 'ביצה', 'ביצי', 'ביצות', 'לביצים', 'לביץ', 'לביצה', 'לביצי', 'לביצות'] } }] }] },
       { storeKey: { $in: ['shufersal:1:2:3'] } }
     ] });
     assert.deepEqual(buildSearchFilter(searchPhrases(['milk'])), { $and: [{ searchTokens: { $regex: '^milk' } }] });
@@ -209,7 +204,7 @@ describe('agent tool declarations', () => {
     // its flat schema, with every field optional, made Gemini misplace fields.
     assert.deepEqual(declarations.map(declaration => declaration.name), [
       'addMealMenu', 'addTravelBreakfast', 'setMoveInBasket', 'reviewReceipt', 'compareBasketPromotions', 'compareProduceWaste', 'createToppingPoll', 'findRememberedProduct', 'offerPhotoMeal', 'restorePreviousCart', 'compareCheaperBasket', 'findStockAlternatives', 'getCurrentCart', 'addItems', 'addRecipe', 'resizeShoppingPlan', 'removeItems', 'setQuantity', 'setConstraints', 'setSearchTerms',
-      'replaceProduct', 'resetProduct', 'setShoppingMode', 'setBudget', 'selectStore', 'clearCart',
+      'replaceProduct', 'resetProduct', 'setShoppingMode', 'setBudget', 'selectStore', 'setComparedStores', 'clearCart',
       'searchProducts', 'matchProducts', 'calculatePurchaseOptions', 'optimizeBasket', 'compareStores', 'offerBasketTransfer', 'explainRecommendation', 'rememberPantryItems', 'rememberBrandPreference', 'offerShoppingChoices', 'requestClarification'
     ]);
     for (const declaration of declarations) walk(declaration.parametersJsonSchema, declaration.name!);

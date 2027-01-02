@@ -1,7 +1,8 @@
 'use client';
 
-import { useContext, useState } from 'react';
+import { useContext, useId, useState } from 'react';
 import { ProductPhoto } from '@/components/cart/product-photo';
+import { QuantityStepper } from '@/components/cart/quantity-stepper';
 import { RetailerCartLink } from '@/components/cart/retailer-cart-link';
 import { ItemSubstitutes } from '@/components/cart/substitute-picker';
 import { Check, ChevronDown, ExternalLink, Heart, Lock, Package, Pencil, Trash2, UserCheck, X } from 'lucide-react';
@@ -13,7 +14,7 @@ import type { CartEditHandler, CartView } from '@/lib/client/api';
 import { CheckoutSyncContext } from '@/lib/client/checkout-sync';
 import { useSupplierProducts } from '@/lib/client/use-supplier-products';
 import { MixedText } from '@/components/ui/mixed-text';
-import { fill, formatIls, friendlyAmount } from '@/lib/client/format';
+import { fill, formatIls, friendlyAmount, saleEnd } from '@/lib/client/format';
 import { productEmoji } from '@/lib/client/product-emoji';
 import { localizedQuantity, localizedStore, useMessages } from '@/lib/i18n/locale';
 import type { QuantityUnit } from '@/lib/shared/types';
@@ -50,7 +51,7 @@ function QuantityEditor({ item, countedPackCount, onSave, onCancel, busy }: {
   const quantity = parseQuantityEdit(amount, maximum, unit);
   return (
     <form
-      className="mt-3 flex flex-wrap items-center gap-2 rounded-xl bg-surface p-2.5"
+      className="flex flex-wrap items-center gap-2 rounded-xl bg-surface p-2.5"
       onSubmit={event => {
         event.preventDefault();
         if (quantity && !busy) onSave(quantity);
@@ -82,7 +83,7 @@ function QuantityEditor({ item, countedPackCount, onSave, onCancel, busy }: {
         ))}
       </select>
       {unit !== 'unspecified' && (
-        <label className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <label className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
           {t.maximumAmount}
           <Input type="number" inputMode="decimal" min="0" step={unit === 'pack' ? 1 : 'any'}
             value={maximum} onChange={event => setMaximum(event.target.value)} className="h-9 w-24" />
@@ -120,7 +121,8 @@ function Tag({ value, kind, state, busy, onToggle, onRemove }: {
         <span className="sr-only">{kind === 'must' ? t.mustHave : t.niceToHave}:</span>
         <bdi><MixedText text={value} /></bdi>
         {state === 'met' && <><Check className="size-3" strokeWidth={3} aria-hidden /><span className="sr-only">({t.wishMet})</span></>}
-        {state === 'missed' && <><X className="size-3" strokeWidth={3} aria-hidden /><span className="sr-only">({t.wishMissed})</span></>}
+        {/* In words: a second ✕ would look like the remove button next to it. */}
+        {state === 'missed' && <span className="font-medium">· {t.wishMissed}</span>}
       </button>
       <button
         type="button"
@@ -135,14 +137,14 @@ function Tag({ value, kind, state, busy, onToggle, onRemove }: {
   );
 }
 
-export function CartItemRow({ item, line, basketComplete, isSplit, manual, missingReason, revision, busy, updating, onEdit, onAsk }: {
+/** One product: what was asked for, what the store sells for it, the price and the amount. The rest opens on request. */
+export function CartItemRow({ item, line, basketComplete, isSplit, manual, revision, busy, updating, onEdit, onAsk }: {
   item: Item;
   line: Line | undefined;
   basketComplete: boolean;
   /** The basket is split between stores: show which store this line comes from. */
   isSplit: boolean;
   manual: boolean;
-  missingReason?: string;
   revision: number;
   busy: boolean;
   /** `line` belongs to the last priced basket, which edits have changed since. */
@@ -151,6 +153,8 @@ export function CartItemRow({ item, line, basketComplete, isSplit, manual, missi
   onAsk?: (text: string) => void;
 }) {
   const t = useMessages();
+  const detailsId = useId();
+  const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const dimmed = cn('transition-opacity', updating && 'opacity-45');
   const orderedProducts = line?.products ?? [];
@@ -167,6 +171,13 @@ export function CartItemRow({ item, line, basketComplete, isSplit, manual, missi
   const supplier = useSupplierProducts(line?.products.map(product => product.productId) ?? []);
   const wishState = (value: string) => line?.preferencesSatisfied.includes(value) ? 'met' as const
     : line?.preferencesMissed.includes(value) ? 'missed' as const : undefined;
+  const saleText = ({ quantity, totalIls, endsAt }: NonNullable<Line['products'][number]['sale']>) => {
+    const until = saleEnd(endsAt, t.lang);
+    return [
+      quantity && totalIls ? fill(t.saleDeal, { count: quantity, price: formatIls(totalIls, t.lang) }) : t.salePrice,
+      ...(until ? [fill(t.saleUntil, { date: until })] : [])
+    ].join(' · ');
+  };
   const toggle = (value: string) => void onEdit({ op: 'toggle_constraint', itemId: item.id, value });
   const removeTag = (value: string) => void onEdit({ op: 'remove_constraint', itemId: item.id, value });
 
@@ -223,7 +234,7 @@ export function CartItemRow({ item, line, basketComplete, isSplit, manual, missi
   );
 
   const productDetails = line && products.length > 0 ? (
-    <div className="mt-2 space-y-2.5 rounded-xl bg-surface p-3">
+    <div className="mt-3 space-y-2.5 rounded-xl bg-surface p-3">
       {products.map(({ product, name, offer, href, note }) => {
         const sameName = products.length === 1 && name.trim().toLowerCase() === item.product.trim().toLowerCase();
         return (
@@ -236,15 +247,16 @@ export function CartItemRow({ item, line, basketComplete, isSplit, manual, missi
                   <ExternalLink className="ms-1 inline size-3 align-baseline" />
                 </RetailerCartLink>
               ) : !sameName && <span className="block text-sm font-medium"><bdi><MixedText text={name} /></bdi></span>}
-              <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
+              <p className="mt-0.5 text-sm text-muted-foreground tabular-nums">
                 {product.isWeighted
                   ? <>≈ {localizedQuantity(t, product.packageLabel)} · {formatIls(product.unitPriceIls, t.lang)} / {localizedQuantity(t, product.priceReferenceLabel ?? '1 kg')}</>
                   : <>{product.packageCount} × {localizedQuantity(t, product.packageLabel)}{product.packageCount > 1 && <> · {formatIls(product.unitPriceIls, t.lang)} {t.each}</>}</>}
               </p>
+              {product.sale && <p className="mt-0.5 text-sm font-medium text-success">{saleText(product.sale)}</p>}
               {note
-                ? <p className="mt-0.5 text-xs font-medium text-gold-foreground">{note}</p>
+                ? <p className="mt-0.5 text-sm font-medium text-gold-foreground">{note}</p>
                 : offer?.priceIls != null && offer.priceIls !== product.unitPriceIls && !product.isWeighted && (
-                  <p className="mt-0.5 text-xs text-muted-foreground">{t.onlinePrice} · {formatIls(offer.priceIls, t.lang)} {t.each}</p>
+                  <p className="mt-0.5 text-sm text-muted-foreground">{t.onlinePrice} · {formatIls(offer.priceIls, t.lang)} {t.each}</p>
                 )}
             </div>
             {products.length > 1 && <span className="shrink-0 text-sm font-semibold tabular-nums">{formatIls(product.linePriceIls, t.lang)}</span>}
@@ -252,8 +264,8 @@ export function CartItemRow({ item, line, basketComplete, isSplit, manual, missi
         );
       })}
       {line.overbuyLabel && (
-        <p className="flex items-start gap-1.5 border-t border-border/60 pt-2.5 text-xs text-muted-foreground">
-          <Package className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+        <p className="flex items-start gap-1.5 border-t border-border/60 pt-2.5 text-sm text-muted-foreground">
+          <Package className="mt-0.5 size-4 shrink-0" aria-hidden />
           <span>
             {fill(t.youGet, { purchased: localizedQuantity(t, friendlyAmount(line.purchasedLabel)) })}
             {' · '}{fill(t.extra, { amount: localizedQuantity(t, friendlyAmount(line.overbuyLabel.replace(/^\+/u, ''))) })}
@@ -264,94 +276,100 @@ export function CartItemRow({ item, line, basketComplete, isSplit, manual, missi
   ) : null;
 
   return (
-    <li>
-      <details className="group">
-        <summary className="flex min-h-16 cursor-pointer list-none items-center gap-2.5 px-3 py-2.5 transition hover:bg-surface focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:px-4 [&::-webkit-details-marker]:hidden">
-          <ProductPhoto productId={thumbnail?.product.productId} name={thumbnail?.name ?? item.product}
-            src={thumbnail?.imageUrl ?? undefined} className="size-9"
-            fallback={<span aria-hidden className="text-lg">{productEmoji(item.product)}</span>} />
-          <span className="min-w-0 flex-1">
-            <span className="block text-sm font-semibold"><bdi><MixedText text={item.product} /></bdi></span>
-            <span className="block text-xs text-muted-foreground">
-              {localizedQuantity(t, item.quantityLabel)}
-              {isSplit && line && <> · {localizedStore(t, line.storeName)}</>}
-            </span>
-            {fixedPackages && (products.length === 1
-              ? <span className={cn('block text-xs font-medium', dimmed)}>{fill(t.storePackageSummary, { quantity: packageText(products[0]!.product) })}</span>
-              : <span className={cn('block text-xs font-medium', dimmed)}>
-                {t.storeDifferentProducts}
-                {products.map(({ product, name }) => (
-                  <span key={product.productId} className="block">{packageText(product)} · <bdi><MixedText text={name} /></bdi></span>
-                ))}
-              </span>)}
-            {missingReason && <span role="status" className="block text-xs text-gold-foreground">{missingReason}</span>}
-            {!missingReason && !manual && attention && <span className="block text-xs text-gold-foreground group-open:hidden">{attention}</span>}
-          </span>
-          <span className="shrink-0 text-end">
-            {line ? <span className={cn('text-sm font-semibold tabular-nums', dimmed)}>{formatIls(line.totalPriceIls, t.lang)}</span>
-              : basketComplete && item.alternativeGroup ? <span className="text-xs text-muted-foreground">{t.alternativeNotChosen}</span>
-                : <span className="text-sm text-muted-foreground">—</span>}
-          </span>
-          <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden />
-        </summary>
-        <div className="px-3 pb-3 sm:px-4">
-          {item.picked && (
-            <p className="inline-flex items-center gap-1 rounded-full bg-primary/8 px-2 py-0.5 text-xs font-semibold text-primary">
-              <UserCheck className="size-3" />{item.originalProduct ? fill(t.pickedInsteadOf, { product: item.originalProduct }) : t.pickedByYou}
-            </p>
-          )}
-          {item.origin.type === 'RECIPE' && (
-            <p className="mt-1 text-xs text-muted-foreground">
-              {!item.origin.moveIn && t.recipe + ' '}<bdi><MixedText text={item.origin.dish} /></bdi>
-            </p>
-          )}
-          {item.servingGroup && (
-            <p className="mt-1 text-xs text-muted-foreground">{t[item.servingGroup]}{item.mealUses?.length
-              ? <> · <bdi><MixedText text={item.mealUses.join(' · ')} /></bdi></> : null}</p>
-          )}
-          {!item.servingGroup && item.mealUses && item.mealUses.length > 1 && (
-            <p className="mt-1 text-xs text-muted-foreground">{t.sharedAcrossMeals} <bdi><MixedText text={item.mealUses.join(' · ')} /></bdi></p>
-          )}
-          {(item.requirements.length > 0 || item.preferences.length > 0) && (
-            <div className="mt-2.5 flex flex-wrap gap-1.5">
-              {item.requirements.map(value => (
-                <Tag key={`r-${value}`} value={value} kind="must" busy={busy} onToggle={() => toggle(value)} onRemove={() => removeTag(value)} />
-              ))}
-              {item.preferences.map(value => (
-                <Tag
-                  key={`p-${value}`}
-                  value={value}
-                  kind="nice"
-                  state={wishState(value)}
-                  busy={busy}
-                  onToggle={() => toggle(value)}
-                  onRemove={() => removeTag(value)}
-                />
-              ))}
+    <li className="p-3.5">
+      <div className="flex gap-3.5">
+        <ProductPhoto productId={thumbnail?.product.productId} name={thumbnail?.name ?? item.product}
+          src={thumbnail?.imageUrl ?? undefined} className="size-14 sm:size-16"
+          fallback={<span aria-hidden className="text-3xl">{productEmoji(item.product)}</span>} />
+        <div className="min-w-0 flex-1 space-y-2.5">
+          {/* A larger target for the same thing as the details button. */}
+          <div className="cursor-pointer" onClick={() => setOpen(current => !current)}>
+            <div className="flex items-start justify-between gap-3">
+              <p className="min-w-0 text-base leading-snug font-semibold"><bdi><MixedText text={item.product} /></bdi></p>
+              <p className="shrink-0 text-end leading-snug">
+                {line ? (
+                  <span className={cn('block text-base font-semibold tabular-nums', dimmed)}>
+                    {formatIls(line.totalPriceIls, t.lang)}
+                    {line.regularPriceIls !== undefined && (
+                      <s className="block text-sm font-normal text-muted-foreground"><span className="sr-only">{t.regularPrice} </span>{formatIls(line.regularPriceIls, t.lang)}</s>
+                    )}
+                  </span>
+                ) : basketComplete && item.alternativeGroup ? <span className="text-sm text-muted-foreground">{t.alternativeNotChosen}</span>
+                    : <span className="text-base text-muted-foreground">—</span>}
+              </p>
             </div>
-          )}
-
-          {!manual && productDetails}
+            {products.map(({ product, name }) => (
+              <p key={product.productId} className={cn('mt-0.5 text-sm leading-snug text-muted-foreground', dimmed)}>
+                {product.isWeighted ? `≈ ${localizedQuantity(t, friendlyAmount(product.packageLabel))}` : packageText(product)} · <bdi><MixedText text={name} /></bdi>
+              </p>
+            ))}
+            {isSplit && line && <p className="text-sm font-medium">{localizedStore(t, line.storeName)}</p>}
+            {attention && <p className="text-sm font-medium text-gold-foreground">{attention}</p>}
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-x-1 gap-y-2">
+            <QuantityStepper item={item} packageStep={line?.packageStep} busy={busy} onEdit={onEdit} />
+            {outOfStock && substitutes}
+            <Button variant="ghost" className="-me-1.5 gap-1 px-1.5 font-medium text-muted-foreground" aria-expanded={open} aria-controls={detailsId}
+              onClick={() => setOpen(current => !current)}>
+              {t.details}<ChevronDown className={cn('transition-transform', open && 'rotate-180')} aria-hidden />
+            </Button>
+          </div>
         </div>
-      </details>
-      {manual && productDetails && <div className="px-3 pb-3 sm:px-4">{productDetails}</div>}
-      {editing && (
-        <div className="px-3 sm:px-4">
+      </div>
+      {manual && productDetails}
+      <div id={detailsId} hidden={!open} className="mt-3 space-y-3">
+        {item.picked && (
+          <p className="inline-flex items-center gap-1.5 rounded-full bg-primary/8 px-2.5 py-1 text-sm font-semibold text-primary">
+            <UserCheck className="size-4" />{item.originalProduct ? fill(t.pickedInsteadOf, { product: item.originalProduct }) : t.pickedByYou}
+          </p>
+        )}
+        {item.origin.type === 'RECIPE' && (
+          <p className="text-sm text-muted-foreground">
+            {!item.origin.moveIn && t.recipe + ' '}<bdi><MixedText text={item.origin.dish} /></bdi>
+          </p>
+        )}
+        {item.servingGroup && (
+          <p className="text-sm text-muted-foreground">{t[item.servingGroup]}{item.mealUses?.length
+            ? <> · <bdi><MixedText text={item.mealUses.join(' · ')} /></bdi></> : null}</p>
+        )}
+        {!item.servingGroup && item.mealUses && item.mealUses.length > 1 && (
+          <p className="text-sm text-muted-foreground">{t.sharedAcrossMeals} <bdi><MixedText text={item.mealUses.join(' · ')} /></bdi></p>
+        )}
+        {(item.requirements.length > 0 || item.preferences.length > 0) && (
+          <div className="flex flex-wrap gap-1.5">
+            {item.requirements.map(value => (
+              <Tag key={`r-${value}`} value={value} kind="must" busy={busy} onToggle={() => toggle(value)} onRemove={() => removeTag(value)} />
+            ))}
+            {item.preferences.map(value => (
+              <Tag
+                key={`p-${value}`}
+                value={value}
+                kind="nice"
+                state={wishState(value)}
+                busy={busy}
+                onToggle={() => toggle(value)}
+                onRemove={() => removeTag(value)}
+              />
+            ))}
+          </div>
+        )}
+        {!manual && productDetails}
+        {editing && (
           <QuantityEditor item={item} countedPackCount={countedPackCount} busy={busy} onCancel={() => setEditing(false)}
             onSave={quantity => {
               setEditing(false);
               void onEdit({ op: 'set_quantity', itemId: item.id, quantity });
             }} />
+        )}
+        <div className="flex flex-wrap gap-2">
+          {!outOfStock && substitutes}
+          {!editing && <Button variant="outline" disabled={busy} onClick={() => setEditing(true)}><Pencil />{t.changeAmount}</Button>}
+          <Button variant="outline" disabled={busy}
+            className="hover:border-destructive/45 hover:bg-destructive/10 hover:text-destructive"
+            onClick={() => void onEdit({ op: 'remove_item', itemId: item.id })}>
+            <Trash2 />{t.remove}
+          </Button>
         </div>
-      )}
-      <div className="flex flex-wrap justify-end gap-1 px-3 pb-2 sm:px-4">
-        {substitutes}
-        {!editing && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(true)}><Pencil />{t.changeAmount}</Button>}
-        <Button size="sm" variant="ghost" disabled={busy}
-          className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-          onClick={() => void onEdit({ op: 'remove_item', itemId: item.id })}>
-          <Trash2 />{t.remove}
-        </Button>
       </div>
     </li>
   );

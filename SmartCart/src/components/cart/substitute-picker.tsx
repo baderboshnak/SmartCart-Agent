@@ -252,7 +252,8 @@ export function SubstitutePicker({ target, revision, busy, onEdit, onSaved, onAs
               const onlinePrice = info?.offer?.priceIls;
               const packages = option.packageCount;
               const priced = onlinePrice != null && packages !== null;
-              const total = priced ? Math.round(onlinePrice * 100) * packages / 100 : option.totalPriceIls;
+              // With the same price per package, the total already has the sale on several packages.
+              const total = priced && onlinePrice !== option.unitPriceIls ? Math.round(onlinePrice * 100) * packages / 100 : option.totalPriceIls;
               return (
                 <label key={option.id} className={cn(
                   'flex min-w-0 items-start gap-3 rounded-2xl border bg-card p-2.5 focus-within:ring-2 focus-within:ring-ring/40',
@@ -368,7 +369,7 @@ export function ItemSubstitutes({ target, revision, busy, onEdit, onAsk, storeKe
       onOpenChange={setOpen}
       title={fill(t.substituteFor, { product: target.product })}
       description={t.substituteHelp}
-      trigger={<Button size="sm" variant={outOfStock ? 'outline' : 'ghost'} disabled={busy}><Sparkles />{outOfStock ? t.chooseSubstitute : t.substitutes}</Button>}
+      trigger={<Button variant="outline" disabled={busy}><Sparkles />{outOfStock ? t.chooseSubstitute : t.substitutes}</Button>}
     >
       {open && (
         <SubstitutePicker target={target} revision={revision} busy={busy} onEdit={onEdit} onAsk={onAsk} storeKey={storeKey}

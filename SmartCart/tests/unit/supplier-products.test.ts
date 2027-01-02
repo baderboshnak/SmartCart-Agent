@@ -5,6 +5,7 @@ import type { CatalogRecord } from '@engine/engine-types.mjs';
 import { backfillSupplierPhotos, parseRamiLevyOffer, parseShufersalOffer, parseShufersalProductPage,
   supplierPhotoUrl, supplierProducts } from '@/lib/catalog/supplier-products';
 import { parseDeliveryFee } from '@/lib/catalog/delivery-fees';
+import { PRODUCTION_STORES } from '@/lib/catalog/production-stores';
 
 test('reads the real product name and photo from a Shufersal product page', () => {
   const page = `<html><head>
@@ -37,14 +38,12 @@ test('published delivery fees are extracted independently of unrelated prices', 
   assert.equal(parseDeliveryFee('rami_levy', '<p>35.90 ₪</p>'), null);
 });
 
-test('a verified barcode photo serves all four stores when retailer lookups fail', async t => {
+test('a verified barcode photo serves every offered store when retailer lookups fail', async t => {
   const productCode = '7290000042015';
-  const stores = ['shufersal:7290027600007:002:413', 'rami_levy:7290058140886:001:039',
-    'keshet_teamim:7290785400000:001:016', 'carrefour:7290055700007:001:530'];
-  const records = stores.map(storeKey => ({ _id: `${storeKey}:${productCode}`,
-    retailer: storeKey.split(':')[0], productCode, name: 'Milk', package: { isWeighted: false } } as CatalogRecord));
-  const [shufersal, ramiLevy, keshet] = records as [CatalogRecord, CatalogRecord, CatalogRecord];
-  const weighted = { ...keshet, _id: `${keshet._id}:loose`, package: { ...keshet.package, isWeighted: true } };
+  const records = PRODUCTION_STORES.map(storeKey => ({ _id: `${storeKey}:${productCode}`,
+    retailer: storeKey.split(':')[0], productCode, name: 'Milk', package: { isWeighted: false }, pricing: { listedPriceIls: 7 } } as CatalogRecord));
+  const [shufersal, ramiLevy, other] = records as [CatalogRecord, CatalogRecord, CatalogRecord];
+  const weighted = { ...other, _id: `${other._id}:loose`, package: { ...other.package, isWeighted: true } };
   const photos = new Map<string, { _id: string; url: string }>();
   const db = { collection(name: string) {
     return {

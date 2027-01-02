@@ -38,12 +38,13 @@ function matches(row: Row, filter: Filter): boolean {
   });
 }
 
-const updateOperators = ['$set', '$setOnInsert', '$inc', '$push', '$pop'];
+const updateOperators = ['$set', '$setOnInsert', '$unset', '$inc', '$push', '$pop'];
 
 function apply(row: Row, update: Update) {
   const unsupported = Object.keys(update).find(operator => !updateOperators.includes(operator));
   if (unsupported) throw new Error(`Unsupported fixture update operator ${unsupported}`);
   Object.assign(row, structuredClone(update.$set ?? {}));
+  for (const key of Object.keys(update.$unset ?? {})) delete row[key];
   for (const [key, increment] of Object.entries(update.$inc ?? {})) row[key] = Number(row[key]) + Number(increment);
   for (const [key, push] of Object.entries(update.$push ?? {})) {
     const { $each, $slice } = push as { $each: unknown[]; $slice?: number };
@@ -109,6 +110,12 @@ export function fixtureDb(catalog: CatalogRecord[], options: { queryDelay?: () =
             apply(row, update);
             return structuredClone(row);
           },
+          async replaceOne(filter: Filter, replacement: Row) {
+            const index = rows.findIndex(row => matches(row, filter));
+            const row = { _id: filter._id, ...structuredClone(replacement) };
+            if (index < 0) rows.push(row);
+            else rows[index] = row;
+          },
           async updateOne(filter: Filter, update: Update) {
             const row = find(filter)[0];
             if (row) apply(row, update);
@@ -129,16 +136,20 @@ export function fixtureDb(catalog: CatalogRecord[], options: { queryDelay?: () =
                 }).slice(0, limit).map(source => {
                   const row = structuredClone(source);
                   for (const [key, flag] of Object.entries(settings.projection ?? {})) {
-                    if (flag === 0) delete row[key];
-                    else throw new Error(`Unsupported fixture projection on ${key}`);
+                    if (flag !== 0) throw new Error(`Unsupported fixture projection on ${key}`);
+                    const path = key.split('.');
+                    const parent = path.length > 1 ? at(row, path.slice(0, -1).join('.')) : row;
+                    if (parent && typeof parent === 'object') delete (parent as Row)[path.at(-1)!];
                   }
                   return row;
                 }));
               }
             };
           },
-          async bulkWrite(operations: Array<{ replaceOne: { filter: Filter; replacement: Row } }>) {
-            for (const { replaceOne } of operations) {
+          async bulkWrite(operations: Array<{ replaceOne?: { filter: Filter; replacement: Row }; updateOne?: { filter: Filter; update: Update } }>) {
+            for (const { replaceOne, updateOne } of operations) {
+              if (updateOne) for (const row of find(updateOne.filter).slice(0, 1)) apply(row, updateOne.update);
+              if (!replaceOne) continue;
               const index = rows.findIndex(row => matches(row, replaceOne.filter));
               const replacement = structuredClone(replaceOne.replacement);
               if (index < 0) rows.push(replacement);

@@ -123,7 +123,7 @@ describe('SmartCart over HTTP', { skip }, () => {
     const available = '7290000042015';
     const photo = 'https://res.cloudinary.com/shufersal/image/upload/product-photo.png';
     await collections.supplierProducts(testDb.db).insertMany([missing, available].map(productCode => ({
-      _id: `offer-v1:shufersal:web:${productCode}`, retailer: 'shufersal', productCode, name: null, url: null,
+      _id: `offer-v2:shufersal:web:${productCode}`, retailer: 'shufersal', productCode, name: null, url: null,
       imageUrl: productCode === available ? photo : null, online: true, fetchedAt: new Date(), expiresAt: new Date(Date.now() + 60_000)
     })));
     const getPhoto = (code: string) => call(`/api/catalog/product-image?${new URLSearchParams({ id: `${STORES.shufersal}:${code}` })}`, {

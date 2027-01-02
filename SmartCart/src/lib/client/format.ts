@@ -1,3 +1,4 @@
+import { israelTime } from '@/lib/catalog/store-deals';
 import { LANGUAGES, type Language } from '@/lib/i18n/language';
 
 const ils = new Map(LANGUAGES.map(language => [language, new Intl.NumberFormat(language === 'en' ? 'en-IL' : language, {
@@ -31,19 +32,36 @@ export function fill(template: string, values: Record<string, string | number>):
   return template.replace(/\{(\w+)\}/gu, (match, key: string) => (key in values ? String(values[key]) : match));
 }
 
+/** "Victory and Tiv Taam", as the language writes a list. */
+export function listOf(names: readonly string[], language: Language = 'en'): string {
+  return new Intl.ListFormat(language).format(names);
+}
+
 /** "1 item" / "3 items". */
 export function count(amount: number, singular: string, plural: string): string {
   return `${amount} ${amount === 1 ? singular : plural}`;
 }
 
-/** Catalog snapshot days such as ["2026-11-16", "2026-11-17"] as "16 Nov 2026 and 17 Nov 2026". */
-export function formatSnapshotDates(dates: string[], language: Language = 'en'): string {
-  const day = new Intl.DateTimeFormat(language === 'en' ? 'en-GB' : language, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
-  const readable = dates
-    .map(date => new Date(`${date}T00:00:00Z`))
-    .filter(date => !Number.isNaN(date.getTime()))
-    .map(date => day.format(date));
-  return new Intl.ListFormat(language).format(readable);
+/** The day of a time such as "2026-12-31T23:59:00", without its clock. */
+const dayOf = (time: string) => new Date(`${time.slice(0, 10)}T00:00:00Z`);
+/** From one such time to another, in calendar days. */
+const daysBetween = (from: string, to: string) => (dayOf(to).getTime() - dayOf(from).getTime()) / 86_400_000;
+
+/** "31 Dec" */
+function formatDay(time: string, language: Language): string {
+  return new Intl.DateTimeFormat(language === 'en' ? 'en-GB' : language, { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(dayOf(time));
+}
+
+/** "today, 14:20" or "31 Dec" for a time on the clock in Israel, and whether that was before yesterday. */
+export function priceAge(time: string, language: Language = 'en', now = new Date()): { label: string; old: boolean } {
+  const days = Math.max(0, daysBetween(time, israelTime(now)));
+  return days > 1 ? { label: formatDay(time, language), old: true }
+    : { label: `${new Intl.RelativeTimeFormat(language, { numeric: 'auto' }).format(0 - days, 'day')}, ${time.slice(11, 16)}`, old: false };
+}
+
+/** The last day of a sale, when it ends within two months. */
+export function saleEnd(endsAt: string | undefined, language: Language = 'en', now = new Date()): string | null {
+  return endsAt && daysBetween(israelTime(now), endsAt) <= 60 ? formatDay(endsAt, language) : null;
 }
 
 /** "2000 ml" -> "2 l", "+1500 g" -> "+1.5 kg"; other labels are unchanged. */

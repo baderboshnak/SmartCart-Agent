@@ -7,7 +7,7 @@
  * (GEMINI_MODEL), answer validation and pricing. No database is used and nothing is cached.
  *   1. Labelled requests: each goes to Gemini once, with all of its candidates in one batch.
  *   2. Catalog run: the catalog-sample offers found for "חלב" are matched for a plain milk request in
- *      batches of 25, as the app does, then priced. Condensed or flavored milk must not match, and the
+ *      batches, as the app does, then priced. Condensed or flavored milk must not match, and the
  *      basket must buy plain milk.
  * --matcher loads another engine matcher module (such as the previous version) to compare results.
  * Exit code 1 when any labelled decision or the catalog check fails.
@@ -85,12 +85,12 @@ runScript(async () => {
     }
   };
   /**
-   * The app's matcher by default: one reading of the request, then parallel batches of 25, with
+   * The app's matcher by default: one reading of the request, then parallel batches, with
    * nothing cached. With --matcher, that module's batches only (older matchers have no reading).
    */
   const check = async (item: EngineItem, products: CatalogRecord[]): Promise<MatchResults> => {
     if (!external) {
-      return (await matchItemCandidates(item, products, { db: null, callModel, model: config.model, batchSize: 25, concurrency: 8 })).results;
+      return (await matchItemCandidates(item, products, { db: null, callModel, model: config.model, concurrency: 8 })).results;
     }
     const batches: CatalogRecord[][] = [];
     for (let start = 0; start < products.length; start += 25) batches.push(products.slice(start, start + 25));

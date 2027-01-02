@@ -1,25 +1,34 @@
 import type { Db } from 'mongodb';
-import type { MatchDecision } from '@engine/smartcart-matcher.mjs';
-import { collections } from '@/lib/db/mongodb';
+import type { MatchDecision, RequestReading } from '@engine/smartcart-matcher.mjs';
+import { COLLECTIONS, collections } from '@/lib/db/mongodb';
 
 export const MATCH_CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 
-/**
- * A validated matcher decision for one key: the item's constraints, the offer, the product
- * fields the matcher judges (name, manufacturer, package) and the model. A price or date
- * change keeps the key. Cached decisions are re-validated deterministically before reuse.
- */
-export interface MatchCacheDocument {
+interface SavedAnswer {
   _id: string;
-  productId: string;
   itemKey: string;
-  /** Fingerprint of the product's name, manufacturer and package (matchProductFingerprint). */
-  productHash: string;
   model: string;
-  decision: MatchDecision;
   createdAt: Date;
   expiresAt: Date;
 }
+
+/**
+ * A validated matcher decision for one key: the item's constraints, the product fields the
+ * matcher judges (name, manufacturer, package) and the model. Products of several stores with
+ * the same fields share it, and a price or date change keeps the key. Cached decisions are
+ * re-validated deterministically before reuse.
+ */
+export interface MatchCacheDocument extends SavedAnswer {
+  decision: MatchDecision;
+}
+
+/** Gemini's reading of a request, kept beside the decisions made with it. */
+interface SavedReading extends SavedAnswer {
+  reading: RequestReading;
+}
+
+const readingId = (itemKey: string) => `reading:${itemKey}`;
+const savedReadings = (db: Db) => db.collection<SavedReading>(COLLECTIONS.matchCache);
 
 export async function getCachedDecisions(db: Db, keys: string[]): Promise<Map<string, MatchCacheDocument>> {
   if (!keys.length) return new Map();
@@ -35,7 +44,12 @@ export async function saveCachedDecisions(db: Db, entries: MatchCacheDocument[])
   );
 }
 
-export async function invalidateProducts(db: Db, productIds: string[]): Promise<number> {
-  if (!productIds.length) return 0;
-  return (await collections.matchCache(db).deleteMany({ productId: { $in: productIds } })).deletedCount;
+export async function getSavedReading(db: Db, itemKey: string): Promise<RequestReading | null> {
+  return (await savedReadings(db).findOne({ _id: readingId(itemKey), expiresAt: { $gt: new Date() } }))?.reading ?? null;
+}
+
+export async function saveReading(db: Db, itemKey: string, model: string, reading: RequestReading): Promise<void> {
+  const now = new Date();
+  await savedReadings(db).replaceOne({ _id: readingId(itemKey) },
+    { itemKey, model, reading, createdAt: now, expiresAt: new Date(now.getTime() + MATCH_CACHE_TTL_MS) }, { upsert: true });
 }

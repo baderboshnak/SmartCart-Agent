@@ -120,7 +120,8 @@ export interface CartCalculation {
   splitChoices?: Record<BasketChoiceMode, { totalPriceIls: number; storeKeys: string[] } | null>;
   verification: VerificationReport;
   itemDiagnostics: ItemDiagnostics[];
-  catalog: { snapshotDates: string[]; priceUpdatedAtRange: { min: string | null; max: string | null } };
+  /** When each store published the prices that were used, on the clock in Israel. */
+  priceLists?: Record<string, string>;
   calculatedAt: Date;
   durationMs: number;
 }
@@ -135,6 +136,8 @@ export interface Cart {
   items: CartItem[];
   recipePlans: RecipePlan[];
   selectedStoreKey: string | null;
+  /** The stores the customer chose to compare (see comparedStoreKeys). Without a choice the default ones are compared. */
+  storeKeys?: string[] | null;
   calculation: CartCalculation | null;
   /** The cart before each recent change, newest last, for undo (prices are recalculated on undo). */
   history?: CartSnapshot[];
@@ -152,6 +155,7 @@ export interface CartSnapshot {
   budget: Budget | null;
   recipePlans: RecipePlan[];
   selectedStoreKey: string | null;
+  storeKeys?: string[] | null;
   at: Date;
   /** The request or edit that changed the cart after this snapshot; one snapshot per request. */
   group?: string;
@@ -299,8 +303,24 @@ export interface StoreDocument {
   weightedProductCount: number;
   snapshotDates: string[];
   priceUpdatedAtRange: { min: string | null; max: string | null };
+  refresh?: StoreRefresh;
   importedAt: Date;
   updatedAt: Date;
+}
+
+/** How far the store's published price lists were read (refresh-prices.ts). */
+export interface StoreRefresh {
+  nextCheckAt: Date;
+  /** The newest price file that was read, and the newest sale file. */
+  version?: string;
+  salesVersion?: string;
+  format?: number;
+  /** Without products that the store still sold the day before. A list of another day that agrees is believed. */
+  shortList?: { date: string; missing: number };
+  /** When the lists were last read without an error. */
+  checkedAt?: Date;
+  /** Why the last reading failed. */
+  failure?: { at: Date; reason: string };
 }
 
 export interface AgentToolSummary {

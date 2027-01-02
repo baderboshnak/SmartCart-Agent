@@ -1,12 +1,18 @@
-import type { Basket, BasketProductLine, SplitBasket } from '@engine/smartcart-basket-optimizer.mjs';
+import type { Basket, BasketProductLine, BasketResult, SplitBasket } from '@engine/smartcart-basket-optimizer.mjs';
 import { normalizeAmount } from '@engine/smartcart-package.mjs';
-import { retailerLabel, storeDisplayName } from '@/lib/catalog/normalize';
+import { retailerLabel, storeNameOf } from '@/lib/catalog/normalize';
+import { comparedStoreKeys } from '@/lib/catalog/production-stores';
+import { israelTime } from '@/lib/catalog/store-deals';
 import { wizStoreCartLinkKey } from '@/lib/checkout/wizstore-handoff';
 import { retailerCartUrl, wizStoreRetailer } from '@/lib/checkout/wizstore-retailers';
-import { BASKET_CHOICE_MODES, SPLIT_STORE_KEY, type BasketChoiceMode, type Budget, type Cart, type CartItem, type ItemDiagnostics, type Quantity, type QuantityUnit, type ShoppingMode } from '@/lib/shared/types';
+import {
+  BASKET_CHOICE_MODES, SPLIT_STORE_KEY, type BasketChoiceMode, type Budget, type Cart, type CartCalculation, type CartItem, type ItemDiagnostics, type Quantity,
+  type QuantityUnit, type ShoppingMode
+} from '@/lib/shared/types';
 import { availableSplit, isCalculationFresh, selectBasket, shownBaskets } from '@/lib/shopping/optimizer';
 import { hasConfirmedBasketStock } from '@/lib/shopping/basket-stock';
-import { formatQuantity, quantityEditorUnits } from '@/lib/shopping/quantity-units';
+import { listCoverage, type ListCoverage } from '@/lib/shopping/list-coverage';
+import { formatQuantity, packageStepOf, quantityEditorUnits } from '@/lib/shopping/quantity-units';
 
 export type CartStatus = 'EMPTY' | 'NEEDS_CALCULATION' | 'COMPLETE' | 'NO_COMPLETE_BASKET' | 'VERIFICATION_FAILED';
 
@@ -19,7 +25,11 @@ export interface CartLineView {
   requestedLabel: string;
   purchasedLabel: string;
   overbuyLabel: string | null;
+  /** How much of the requested unit one package adds. */
+  packageStep?: number;
   totalPriceIls: number;
+  /** What the line would cost without the sales that lower it. */
+  regularPriceIls?: number;
   preferencesSatisfied: string[];
   preferencesMissed: string[];
   products: Array<{
@@ -34,12 +44,12 @@ export interface CartLineView {
     priceReferenceLabel?: string;
     unitPriceIls: number;
     linePriceIls: number;
+    /** The sale that lowers the line: several packs for one price, or a lower price for each pack or kilogram. */
+    sale?: { quantity?: number; totalIls?: number; endsAt?: string };
     preferencesMet: string[];
     requirementChecks: Array<{ requirement: string; result: string; evidence: string }>;
   }>;
 }
-
-export type OnlineQuoteProduct = Pick<CartLineView['products'][number], 'productId' | 'name' | 'packageCount' | 'isWeighted'>;
 
 export interface CartView {
   revision: number;
@@ -50,6 +60,8 @@ export interface CartView {
     itemId: string; product: string; quantityLabel: string; removedAt: string; item: CartView['items'][number]; position?: number;
   }>;
   selectedStoreKey: string | null;
+  /** The stores this cart is compared in. */
+  storeKeys: string[];
   itemsVersion: number;
   mode: ShoppingMode;
   budget: Budget | null;
@@ -100,6 +112,16 @@ export interface CartView {
     }>;
     lines: CartLineView[];
   };
+  /** What one store has when no basket is complete: the chosen store, or the one with the most products. */
+  partialBasket: null | {
+    storeKey: string;
+    storeName: string;
+    totalPriceIls: number;
+    /** Lines of the list this store has, out of all of them. */
+    lineCount: number;
+    listCount: number;
+    lines: CartLineView[];
+  };
   /** Buying the list across several stores, when that is possible. */
   split: null | {
     totalPriceIls: number;
@@ -116,7 +138,10 @@ export interface CartView {
     storeKey: string;
     storeName: string;
     complete: boolean;
-    onlineProducts?: OnlineQuoteProduct[];
+    /** When the store published the shown prices, or when its website was asked for them, on the clock in Israel. */
+    pricesFrom: string | null;
+    /** What a complete basket buys here, in the cart's mode. */
+    productIds?: string[];
     cheapestTotalIls: number | null;
     preferencesFirstTotalIls: number | null;
     preferencesFirstSatisfied: number | null;
@@ -124,24 +149,41 @@ export interface CartView {
     isRecommended: boolean;
     isSelected: boolean;
     missingItems: Array<{ itemId: string | null; product: string; reason: string }>;
+    /** What a store without a complete basket does have, in the cart's mode. */
+    available: { lineCount: number; totalIls: number } | null;
+    /** The price here for only the products every compared store has. Null when no store lacks anything another has. */
+    sharedTotalIls: number | null;
     note: string | null;
   }>;
+  /** Set when some compared stores have products that others lack. */
+  coverage: null | {
+    /** Lines of the list, and how many of them every store has. */
+    listCount: number;
+    sharedCount: number;
+    partlyMissing: Array<{ itemId: string | null; product: string; missingIn: Array<{ storeKey: string; storeName: string }> }>;
+  };
   missingItems: Array<{ itemId: string | null; product: string; reason: string }>;
   weightedEstimates: Array<{ itemId: string | null; product: string; storeName: string; productName: string; estimatedPriceIls: number | null }>;
   recipePlans: Array<{ id: string; dish: string; servings: number; servingsSource: string; moveIn?: true; ingredients: Array<{ name: string; quantityLabel: string; optional: boolean; inCart: boolean }> }>;
   diagnostics: ItemDiagnostics[];
   verification: { passed: boolean; failures: string[] } | null;
-  catalog: { snapshotDates: string[]; priceUpdatedAtRange: { min: string | null; max: string | null } } | null;
   calculatedAt: string | null;
   selectedStoreUnavailable: boolean;
 }
 
-const storeNameOf = (storeKey: string) => {
-  const [retailer = storeKey, , , storeId = ''] = storeKey.split(':');
-  return storeDisplayName(retailer, storeId);
-};
-
 const splitName = (split: SplitBasket) => [...new Set(split.stores.map(store => retailerLabel(store.retailer)))].join(' + ');
+
+/** What the products of a line would cost without today's sales, or undefined when no sale lowers them. */
+function regularPrice(products: BasketProductLine[]): number | undefined {
+  if (!products.some(product => product.regularLinePriceIls)) return undefined;
+  return products.reduce((cents, product) => cents + Math.round((product.regularLinePriceIls ?? product.linePriceIls) * 100), 0) / 100;
+}
+
+/** The website's prices count from when it was asked, when it answered for the whole basket. Otherwise the price list does. */
+function pricesFrom(basket: Basket | null | undefined, { confirmedStock = {}, priceLists }: CartCalculation, storeKey: string): string | null {
+  const checks = basket?.items.flatMap(line => line.products.map(product => confirmedStock[product.productId])) ?? [];
+  return checks.length && checks.every(check => check !== undefined) ? israelTime(new Date(checks.sort()[0]!)) : priceLists?.[storeKey] ?? null;
+}
 
 function lineView(basket: Basket, itemIds: string[]): CartLineView[] {
   return basket.items.map(line => ({
@@ -154,7 +196,9 @@ function lineView(basket: Basket, itemIds: string[]): CartLineView[] {
       ? `${line.packageCount} package${line.packageCount === 1 ? '' : 's'}`
       : `${line.purchasedQuantity.amount} ${line.purchasedQuantity.unit}`,
     overbuyLabel: line.overbuy && line.overbuy.amount > 0 ? `+${line.overbuy.amount} ${line.overbuy.unit}` : null,
+    packageStep: packageStepOf(line),
     totalPriceIls: line.totalPriceIls,
+    regularPriceIls: regularPrice(line.products),
     preferencesSatisfied: line.preferencesSatisfied,
     preferencesMissed: line.preferencesMissed,
     products: line.products.map(product => {
@@ -169,6 +213,9 @@ function lineView(basket: Basket, itemIds: string[]): CartLineView[] {
         ...(product.priceReference ? { priceReferenceLabel: `${product.priceReference.quantity} ${product.priceReference.unit}` } : {}),
         unitPriceIls: product.listedUnitPriceIls,
         linePriceIls: product.linePriceIls,
+        ...(product.regularLinePriceIls ? { sale: {
+          ...(product.deal ? { quantity: product.deal.quantity, totalIls: product.deal.totalIls } : {}), endsAt: product.saleEndsAt
+        } } : {}),
         preferencesMet: product.preferencesMet,
         requirementChecks: product.requirementChecks.map(check => ({ requirement: check.requirement, result: check.result, evidence: check.evidence }))
       };
@@ -196,6 +243,14 @@ function itemView(item: CartItem, products?: readonly BasketProductLine[]): Cart
   };
 }
 
+/** The store to show when no basket is complete: the customer's choice, or the one with the most of the list, then the lowest price. */
+function partialBasketOf(cart: Cart, coverage: ListCoverage | null): Basket | null {
+  const stores = (coverage?.stores ?? []).filter((store): store is typeof store & { basket: Basket } => Boolean(store.basket));
+  const chosen = cart.selectedStoreKey && cart.selectedStoreKey !== SPLIT_STORE_KEY ? cart.selectedStoreKey : null;
+  if (chosen) return stores.find(store => store.storeKey === chosen)?.basket ?? null;
+  return stores.sort((a, b) => b.basket.items.length - a.basket.items.length || a.basket.totalPriceIls - b.basket.totalPriceIls)[0]?.basket ?? null;
+}
+
 /** The customer-facing cart. Contains catalog data and calculations, never secrets. */
 export function toCartView(cart: Cart): CartView {
   const fresh = isCalculationFresh(cart);
@@ -203,7 +258,11 @@ export function toCartView(cart: Cart): CartView {
   const itemIds = calculation?.itemIds ?? [];
   const selection = selectBasket(cart);
   const shown = shownBaskets(cart);
-  const productsByItem = new Map(shown.parts.flatMap(part => part.items.map(line => [itemIds[line.itemIndex], line.products] as const)));
+  const coverage = calculation?.verification.passed ? listCoverage(calculation.result, cart.mode) : null;
+  const coverageOf = new Map(coverage?.stores.map(store => [store.storeKey, store]));
+  const partial = shown.parts.length ? null : partialBasketOf(cart, coverage);
+  const productsByItem = new Map([...shown.parts, ...(partial ? [partial] : [])]
+    .flatMap(part => part.items.map(line => [itemIds[line.itemIndex], line.products] as const)));
   const split = availableSplit(cart);
   const status: CartStatus = !cart.items.length ? 'EMPTY' : !calculation ? 'NEEDS_CALCULATION' :
     calculation.status === 'VERIFICATION_FAILED' ? 'VERIFICATION_FAILED' : shown.parts.length ? 'COMPLETE' : 'NO_COMPLETE_BASKET';
@@ -232,13 +291,13 @@ export function toCartView(cart: Cart): CartView {
     }
   }
 
+  const inMode = (store: BasketResult['storeComparisons'][number]) => cart.mode === 'cheapest' ? store.cheapest : store.preferencesFirst;
   const complete = (result?.storeComparisons ?? []).map(store => ({
     storeKey: store.storeKey,
     storeName: storeNameOf(store.storeKey),
     complete: true,
-    onlineProducts: store.cheapest.items.flatMap(line => line.products.map(product => ({
-      productId: product.productId, name: product.productName, packageCount: product.packageCount, isWeighted: product.package.isWeighted
-    }))),
+    pricesFrom: pricesFrom(inMode(store), calculation!, store.storeKey),
+    productIds: inMode(store).items.flatMap(line => line.products.map(product => product.productId)),
     cheapestTotalIls: store.cheapest.totalPriceIls,
     preferencesFirstTotalIls: store.preferencesFirst.totalPriceIls,
     preferencesFirstSatisfied: store.preferencesFirst.preferencesSatisfied,
@@ -246,12 +305,15 @@ export function toCartView(cart: Cart): CartView {
     isRecommended: store.storeKey === recommendedKey,
     isSelected: !shown.split && selection.basket?.storeKey === store.storeKey,
     missingItems: [],
+    available: null,
+    sharedTotalIls: coverageOf.get(store.storeKey)?.sharedTotalIls ?? null,
     note: null
   }));
-  const excluded = (result?.excludedStores ?? []).map(store => ({
+  const excluded = (result?.excludedStores ?? []).map(store => ({ store, has: coverageOf.get(store.storeKey) })).map(({ store, has }) => ({
     storeKey: store.storeKey,
     storeName: storeNameOf(store.storeKey),
     complete: false,
+    pricesFrom: pricesFrom(has?.basket, calculation!, store.storeKey),
     cheapestTotalIls: null,
     preferencesFirstTotalIls: null,
     preferencesFirstSatisfied: null,
@@ -263,6 +325,8 @@ export function toCartView(cart: Cart): CartView {
       product: itemName(missing.itemIndex),
       reason: missing.reason ?? 'Not available'
     })),
+    available: has?.basket ? { lineCount: has.basket.items.length, totalIls: has.basket.totalPriceIls } : null,
+    sharedTotalIls: has?.sharedTotalIls ?? null,
     note: store.reason ?? null
   }));
 
@@ -286,6 +350,7 @@ export function toCartView(cart: Cart): CartView {
       item: itemView(item), ...(position === undefined ? {} : { position })
     })),
     selectedStoreKey: cart.selectedStoreKey,
+    storeKeys: [...comparedStoreKeys(cart) ?? []],
     itemsVersion: cart.itemsVersion,
     mode: cart.mode,
     budget: cart.budget,
@@ -324,6 +389,14 @@ export function toCartView(cart: Cart): CartView {
       }),
       lines: shown.parts.flatMap(part => lineView(part, itemIds)).sort((a, b) => itemIds.indexOf(a.itemId) - itemIds.indexOf(b.itemId))
     } : null,
+    partialBasket: partial && coverage ? {
+      storeKey: partial.storeKey,
+      storeName: storeNameOf(partial.storeKey),
+      totalPriceIls: partial.totalPriceIls,
+      lineCount: partial.items.length,
+      listCount: coverage.lines.length,
+      lines: lineView(partial, itemIds)
+    } : null,
     split: split ? {
       totalPriceIls: split.totalPriceIls,
       storeKeys: split.stores.map(store => store.storeKey),
@@ -341,6 +414,15 @@ export function toCartView(cart: Cart): CartView {
       })))
     } : null,
     stores: [...complete, ...excluded],
+    coverage: coverage?.partlyMissing.length ? {
+      listCount: coverage.lines.length,
+      sharedCount: coverage.sharedCount,
+      partlyMissing: coverage.partlyMissing.map(line => ({
+        itemId: itemIds[line.itemIndexes[0]!] ?? null,
+        product: line.itemIndexes.map(itemName).join(' / '),
+        missingIn: line.missingIn.map(storeKey => ({ storeKey, storeName: storeNameOf(storeKey) }))
+      }))
+    } : null,
     missingItems: [...missingEverywhere].map(([index, reason]) => ({ itemId: itemIds[index] ?? null, product: itemName(index), reason })),
     weightedEstimates: (result?.weightedEstimatesExcluded ?? []).slice(0, 12).map(estimate => ({
       itemId: itemIds[estimate.itemIndex] ?? null,
@@ -367,10 +449,14 @@ export function toCartView(cart: Cart): CartView {
     })),
     diagnostics: calculation?.itemDiagnostics ?? [],
     verification: calculation ? { passed: calculation.verification.passed, failures: calculation.verification.failures.slice(0, 5) } : null,
-    catalog: calculation?.catalog ?? null,
     calculatedAt: calculation?.calculatedAt ? new Date(calculation.calculatedAt).toISOString() : null,
     selectedStoreUnavailable: Boolean(cart.selectedStoreKey && fresh && !shown.split && !selection.selectedStoreAvailable)
   };
+}
+
+/** "2 for ₪20, until 2027-01-05" */
+export function saleText({ deal, saleEndsAt }: BasketProductLine): string {
+  return [deal ? `${deal.quantity} for ₪${deal.totalIls}` : 'lower price', ...(saleEndsAt ? [`until ${saleEndsAt.slice(0, 10)}`] : [])].join(', ');
 }
 
 function basketForAgent(basket: Basket | null, itemIds: string[]) {
@@ -386,7 +472,8 @@ function basketForAgent(basket: Basket | null, itemIds: string[]) {
       requested: formatQuantity(line.requestedQuantity),
       purchased: `${line.purchasedQuantity.amount} ${line.purchasedQuantity.unit}`,
       overbuy: line.overbuy && line.overbuy.amount > 0 ? `${line.overbuy.amount} ${line.overbuy.unit}` : null,
-      products: line.products.map(product => `${product.packageCount} × ${product.productName} (${product.package.quantity} ${product.package.unit}) = ₪${product.linePriceIls}`),
+      products: line.products.map(product => `${product.packageCount} × ${product.productName} (${product.package.quantity} ${product.package.unit}) = ₪${product.linePriceIls}${
+        product.regularLinePriceIls ? ` (sale: ${saleText(product)}; regular price ₪${product.regularLinePriceIls})` : ''}`),
       totalIls: line.totalPriceIls,
       preferencesMet: line.preferencesSatisfied,
       preferencesMissed: line.preferencesMissed
@@ -400,8 +487,10 @@ export function summarizeCartForAgent(cart: Cart) {
   const calculation = fresh ? cart.calculation : null;
   const selection = selectBasket(cart);
   const shown = shownBaskets(cart);
+  const compared = comparedStoreKeys(cart);
   return {
     revision: cart.revision,
+    ...(compared ? { comparedStores: compared.map(storeNameOf) } : {}),
     selectedStore: cart.selectedStoreKey === SPLIT_STORE_KEY ? 'split between stores' : cart.selectedStoreKey ? storeNameOf(cart.selectedStoreKey) : null,
     mode: cart.mode,
     budget: cart.budget,
@@ -444,6 +533,12 @@ export function summarizeCalculationForAgent(cart: Cart) {
   if (!calculation) return { status: cart.items.length ? 'STALE_OR_MISSING' : 'EMPTY' };
   const { result, itemIds } = calculation;
   const totals = (basket: Basket | null) => basket ? { store: storeNameOf(basket.storeKey), totalIls: basket.totalPriceIls, preferences: `${basket.preferencesSatisfied}/${basket.preferencesPossible}` } : null;
+  const coverage = calculation.verification.passed ? listCoverage(result, cart.mode) : null;
+  const has = new Map(coverage?.stores.map(store => [store.storeKey, store]));
+  const sameProducts = (storeKey: string) => {
+    const total = has.get(storeKey)?.sharedTotalIls;
+    return typeof total === 'number' ? { sameProductsTotalIls: total } : {};
+  };
   return {
     status: calculation.status,
     mode: calculation.mode,
@@ -459,14 +554,29 @@ export function summarizeCalculationForAgent(cart: Cart) {
         store: storeNameOf(store.storeKey), storeKey: store.storeKey, complete: true,
         cheapestIls: store.cheapest.totalPriceIls,
         preferencesFirstIls: store.preferencesFirst.totalPriceIls,
-        preferencesFirst: `${store.preferencesFirst.preferencesSatisfied}/${store.preferencesFirst.preferencesPossible}`
+        preferencesFirst: `${store.preferencesFirst.preferencesSatisfied}/${store.preferencesFirst.preferencesPossible}`,
+        ...sameProducts(store.storeKey),
+        pricesFrom: pricesFrom(cart.mode === 'cheapest' ? store.cheapest : store.preferencesFirst, calculation, store.storeKey)
       })),
-      ...result.excludedStores.map(store => ({
-        store: storeNameOf(store.storeKey), storeKey: store.storeKey, complete: false,
-        missing: store.missingItems.map(missing => `${missing.product}: ${missing.reason}`),
-        ...(store.reason ? { reason: store.reason } : {})
-      }))
+      ...result.excludedStores.map(store => {
+        const basket = has.get(store.storeKey)?.basket;
+        return {
+          store: storeNameOf(store.storeKey), storeKey: store.storeKey, complete: false,
+          missing: store.missingItems.map(missing => `${missing.product}: ${missing.reason}`),
+          ...(store.reason ? { reason: store.reason } : {}),
+          ...(!basket ? {} : store.missingItems.length
+            ? { productsAvailable: `${basket.items.length} of ${coverage!.lines.length}`, availableTotalIls: basket.totalPriceIls }
+            : { completeTotalIls: basket.totalPriceIls }),
+          ...sameProducts(store.storeKey),
+          pricesFrom: pricesFrom(basket, calculation, store.storeKey)
+        };
+      })
     ],
+    ...(coverage?.partlyMissing.length ? { fairComparison: {
+      missingInSomeStores: coverage.partlyMissing.map(line => ({ product: line.product, missingIn: line.missingIn.map(storeNameOf) })),
+      productsInEveryStore: `${coverage.sharedCount} of ${coverage.lines.length}`,
+      meaning: 'sameProductsTotalIls is what each store charges for only the products that all of these stores have.'
+    } } : {}),
     splitBetweenStores: calculation.split ? {
       complete: calculation.split.complete,
       totalIls: calculation.split.totalPriceIls,
@@ -482,7 +592,6 @@ export function summarizeCalculationForAgent(cart: Cart) {
       itemId: diagnostic.itemId,
       product: diagnostic.product,
       candidates: diagnostic.candidates,
-      ...(diagnostic.truncated ? { truncatedFrom: diagnostic.totalMatched } : {}),
       matched: diagnostic.matched,
       uncertain: diagnostic.uncertain,
       rejected: diagnostic.rejected,
@@ -493,6 +602,6 @@ export function summarizeCalculationForAgent(cart: Cart) {
       })
     })),
     ...(result.warning ? { warning: result.warning } : {}),
-    note: 'Prices are catalog snapshots, not live stock, promotions, delivery fees or checkout totals.'
+    note: 'Prices are from the time in pricesFrom, with the sales that every customer gets. They are no proof of stock, and delivery fees are not included.'
   };
 }

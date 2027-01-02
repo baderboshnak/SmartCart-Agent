@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { ArrowUpRight, Cake, Keyboard, Languages, Mic, Pizza, ShoppingBasket, Sparkles } from 'lucide-react';
 import { useMessages } from '@/lib/i18n/locale';
 import { cn } from '@/lib/utils';
@@ -19,10 +20,17 @@ const TILES = [
 
 const sectionTitle = 'text-xs font-semibold tracking-[0.16em] text-muted-foreground uppercase';
 
-export function Welcome({ onPick, onVoice, disabled }: { onPick: (text: string) => void; onVoice?: () => void; disabled?: boolean }) {
+export function Welcome({ onPick, onVoice, disabled, stores }: {
+  onPick: (text: string) => void;
+  onVoice?: () => void;
+  disabled?: boolean;
+  /** The choice of stores. A wide screen shows it in the cart next to this one. */
+  stores?: ReactNode;
+}) {
   const t = useMessages();
   return (
-    <div className="flex flex-col gap-10 pb-4">
+    <div className="flex flex-col gap-5 pb-4 sm:gap-10">
+      {stores && <div className="lg:hidden">{stores}</div>}
       <section className="relative isolate overflow-hidden rounded-[2rem] border border-primary/25 bg-card/55 px-5 py-9 text-center shadow-lift sm:px-12 sm:py-14 animate-in fade-in slide-in-from-bottom-2 duration-500">
         <span aria-hidden className="aurora pointer-events-none absolute -top-40 start-1/2 -z-10 size-[30rem] -translate-x-1/2 rounded-full bg-primary/25 blur-3xl rtl:translate-x-1/2" />
         <span aria-hidden className="aurora pointer-events-none absolute -end-28 -bottom-40 -z-10 size-96 rounded-full bg-violet/20 blur-3xl [animation-delay:-7s]" />

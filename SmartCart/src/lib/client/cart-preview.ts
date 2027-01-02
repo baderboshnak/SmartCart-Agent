@@ -11,18 +11,21 @@ type Basket = NonNullable<CartView['basket']>;
 const NO_BASKET: Pick<Basket, 'preferencesSatisfied' | 'preferencesPossible' | 'packageCount' | 'isRecommended' | 'parts' | 'lines'> =
   { preferencesSatisfied: 0, preferencesPossible: 0, packageCount: 0, isRecommended: false, parts: [], lines: [] };
 
-/** What the last basket buys for the products that are still on the list. */
-function linesFor(cart: CartView, items: Item[]): CartView['basket'] {
-  const products = new Map(cart.items.map(item => [item.id, item.product]));
-  const same = new Set(items.filter(item => products.get(item.id) === item.product).map(item => item.id));
-  return cart.basket && { ...cart.basket, lines: cart.basket.lines.filter(line => same.has(line.itemId)) };
-}
-
 function withItems(cart: CartView, items: Item[]): CartView {
   if (!items.length) {
-    return { ...cart, items, status: 'EMPTY', basket: null, basketChoices: null, split: null, stores: [], missingItems: [] };
+    return {
+      ...cart, items, status: 'EMPTY', basket: null, partialBasket: null, basketChoices: null, split: null, stores: [], coverage: null, missingItems: []
+    };
   }
-  return { ...cart, items, basket: linesFor(cart, items), status: cart.status === 'EMPTY' ? 'NEEDS_CALCULATION' : cart.status };
+  // What the last basket buys for the products that are still on the list.
+  const products = new Map(cart.items.map(item => [item.id, item.product]));
+  const same = new Set(items.filter(item => products.get(item.id) === item.product).map(item => item.id));
+  const withLines = <T extends Pick<Basket, 'lines'>>(basket: T | null) =>
+    basket && { ...basket, lines: basket.lines.filter(line => same.has(line.itemId)) };
+  return {
+    ...cart, items, basket: withLines(cart.basket), partialBasket: withLines(cart.partialBasket),
+    status: cart.status === 'EMPTY' ? 'NEEDS_CALCULATION' : cart.status
+  };
 }
 
 /** A choice needs two alternatives. */
@@ -39,7 +42,7 @@ function inStore(cart: CartView, storeKey: string | null): CartView {
   const split = cart.split && { ...cart.split, isSelected: storeKey === SPLIT_STORE_KEY };
   const chosen = cart.stores.find(store => storeKey ? store.storeKey === storeKey : store.isRecommended);
   const next: CartView = {
-    ...cart, selectedStoreKey: storeKey, selectedStoreUnavailable: false, split,
+    ...cart, selectedStoreKey: storeKey, selectedStoreUnavailable: false, split, partialBasket: null,
     stores: cart.stores.map(store => ({ ...store, isSelected: store === chosen }))
   };
   if (split?.isSelected) {
@@ -50,7 +53,13 @@ function inStore(cart: CartView, storeKey: string | null): CartView {
     } };
   }
   const total = cart.mode === 'cheapest' ? chosen?.cheapestTotalIls : chosen?.preferencesFirstTotalIls;
-  if (!chosen || typeof total !== 'number') return { ...next, status: 'NO_COMPLETE_BASKET', basket: null, basketChoices: null };
+  if (!chosen || typeof total !== 'number') {
+    const { available } = chosen ?? {};
+    return { ...next, status: 'NO_COMPLETE_BASKET', basket: null, basketChoices: null, partialBasket: chosen && available ? {
+      storeKey: chosen.storeKey, storeName: chosen.storeName, totalPriceIls: available.totalIls,
+      lineCount: available.lineCount, listCount: available.lineCount + chosen.missingItems.length, lines: []
+    } : null };
+  }
   return { ...next, status: 'COMPLETE', basket: {
     ...NO_BASKET, ...cart.basket, storeKey: chosen.storeKey, storeName: chosen.storeName, isSplit: false, totalPriceIls: total
   } };
@@ -106,6 +115,16 @@ function previewEdit(current: CartView, operation: UiCartOperation, before: Cart
     }
     case 'select_store':
       return inStore(cart, operation.storeKey || null);
+    case 'set_stores': {
+      const compared = new Set(operation.storeKeys);
+      const { selectedStoreKey } = cart;
+      return {
+        ...cart, storeKeys: operation.storeKeys,
+        selectedStoreKey: selectedStoreKey && selectedStoreKey !== SPLIT_STORE_KEY && !compared.has(selectedStoreKey) ? null : selectedStoreKey,
+        stores: cart.stores.filter(store => compared.has(store.storeKey)),
+        split: cart.split?.storeKeys?.every(key => compared.has(key)) ? cart.split : null, coverage: null
+      };
+    }
     case 'recalculate':
       return current;
     case 'replace_catalog_product':
@@ -133,11 +152,11 @@ export function previewEdits(cart: CartView, undoSteps: readonly CartView[], ope
  * previous revision, so everything that belongs to a priced cart changes once, together with the prices.
  */
 export function withLastPrices(saved: CartView, shown: CartView, editedItemId?: string): CartView {
-  const { items, removedItems, recipePlans, canUndo, mode, budget, selectedStoreKey, itemsVersion } = saved;
+  const { items, removedItems, recipePlans, canUndo, mode, budget, selectedStoreKey, storeKeys, itemsVersion } = saved;
   // The stores were not asked for the edited product yet, so it is not known to be missing.
   const stillMissing = (missing: CartView['missingItems']) => missing.filter(entry => entry.itemId === null || entry.itemId !== editedItemId);
   return {
-    ...withItems(shown, items), removedItems, recipePlans, canUndo, mode, budget, selectedStoreKey, itemsVersion,
+    ...withItems(shown, items), removedItems, recipePlans, canUndo, mode, budget, selectedStoreKey, storeKeys, itemsVersion,
     missingItems: stillMissing(shown.missingItems),
     stores: shown.stores.map(store => store.missingItems.length ? { ...store, missingItems: stillMissing(store.missingItems) } : store)
   };

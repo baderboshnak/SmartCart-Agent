@@ -10,7 +10,7 @@ type MissingItem = CartView['stores'][number]['missingItems'][number];
 type ResolvableItem = MissingItem & { itemId: string };
 
 /** Finish a basket at one store: pick a substitute (or skip) for each product the store lacks. */
-export function StoreSubstitutes({ storeKey, items, cartItems, revision, busy, onEdit, onAsk, onlineOnly = false }: {
+export function StoreSubstitutes({ storeKey, items, cartItems, revision, busy, onEdit, onAsk, onlineOnly = false, className = 'w-full' }: {
   storeKey: string;
   items: MissingItem[];
   cartItems: CartView['items'];
@@ -20,6 +20,8 @@ export function StoreSubstitutes({ storeKey, items, cartItems, revision, busy, o
   onAsk?: (text: string) => void;
   /** Only substitutes the retailer's online store sells. */
   onlineOnly?: boolean;
+  /** For the button that opens the picker. */
+  className?: string;
 }) {
   const t = useMessages();
   const available = items.filter((item): item is ResolvableItem => Boolean(item.itemId));
@@ -35,7 +37,7 @@ export function StoreSubstitutes({ storeKey, items, cartItems, revision, busy, o
       onOpenChange={setOpen}
       title={t.chooseSubstitute}
       description={<><bdi>{item.product}</bdi> · {t.substituteTitle}</>}
-      trigger={<Button variant="outline" className="w-full" disabled={busy}>{t.chooseSubstitute}</Button>}
+      trigger={<Button variant="outline" className={className} disabled={busy}>{t.chooseSubstitute}</Button>}
     >
       {available.length > 1 && (
         <label className="flex shrink-0 flex-wrap items-center gap-2 px-4 pt-3 text-sm sm:px-5">

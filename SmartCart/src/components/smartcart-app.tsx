@@ -13,6 +13,7 @@ import { MessageBubble } from '@/components/chat/message-bubble';
 import { Welcome } from '@/components/chat/welcome';
 import { ChatBasketTransfer } from '@/components/cart/basket-transfer';
 import { CartTabs } from '@/components/cart/cart-tabs';
+import { ComparedStores } from '@/components/stores/store-picker';
 import { api, ApiError, streamAgent, type ActivityStep, type ClientMessage, type UiCartOperation } from '@/lib/client/api';
 import { CartEdits, type CartProblem } from '@/lib/client/cart-edits';
 import { CheckoutSyncContext, useCheckoutSync } from '@/lib/client/checkout-sync';
@@ -202,12 +203,12 @@ export function SmartCartApp() {
       onToolRequest: (request, language, voiceId) => runAgent(request, 'voice', language, voiceId),
       onExchangeComplete: ({ userText, assistantText, usedTool }) => {
         // Exchanges that reached the agent are already in the chat (request and verified answer).
-        if (usedTool || (!userText && !assistantText)) return;
+        if (usedTool) return;
         const now = new Date().toISOString();
         setChat(current => [
           ...current,
-          ...(userText ? [{ id: localId('voice-user'), role: 'user' as const, content: userText, kind: 'text' as const, via: 'voice' as const, createdAt: now }] : []),
-          ...(assistantText ? [{ id: localId('voice-reply'), role: 'assistant' as const, content: assistantText, kind: 'text' as const, createdAt: now }] : [])
+          { id: localId('voice-user'), role: 'user', content: userText, kind: 'text', via: 'voice', createdAt: now },
+          { id: localId('voice-reply'), role: 'assistant', content: assistantText, kind: 'text', createdAt: now }
         ]);
       },
       onError: message => setNotice(localizedError(t, { message }))
@@ -240,6 +241,7 @@ export function SmartCartApp() {
   };
 
   const itemCount = cart?.items.length ?? 0;
+  const pricedBasket = cart?.basket ?? cart?.partialBasket;
   // The transfer button always moves the current cart, so only the latest offer shows it.
   const transferId = chat.findLast(message => message.attachment?.type === 'basketTransfer')?.id;
   // The latest failed answer offers "Try again" with the customer's last message.
@@ -294,7 +296,10 @@ export function SmartCartApp() {
                     <Button onClick={() => void load()}><RotateCcw />{t.tryAgain}</Button>
                   </div>
                 )}
-                {phase === 'ready' && chat.length === 0 && !running && <Welcome onPick={send} onVoice={() => void toggleVoice()} disabled={running} />}
+                {phase === 'ready' && chat.length === 0 && !running && (
+                  <Welcome onPick={send} onVoice={() => void toggleVoice()} disabled={running}
+                    stores={cart && <ComparedStores storeKeys={cart.storeKeys} busy={busy} onEdit={editCart} />} />
+                )}
                 {chat.map((message, index) => (
                   <MessageBubble
                     key={message.id}
@@ -344,14 +349,17 @@ export function SmartCartApp() {
                     )}
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-semibold">{t.mobileCart}</span>
-                    <span className="block truncate text-xs text-muted-foreground">
-                      {itemCount ? (cart?.basket ? `${count(itemCount, t.item, t.items)} · ${localizedStore(t, cart.basket.storeName)}` : count(itemCount, t.item, t.items)) : t.emptyCartTitle}
+                    <span className="block text-base font-semibold">{t.mobileCart}</span>
+                    <span className="block truncate text-sm text-muted-foreground">
+                      {!itemCount ? t.emptyCartTitle : [
+                        cart?.partialBasket ? fill(t.someProducts, { count: cart.partialBasket.lineCount, total: cart.partialBasket.listCount }) : count(itemCount, t.item, t.items),
+                        ...(pricedBasket ? [localizedStore(t, pricedBasket.storeName)] : [])
+                      ].join(' · ')}
                     </span>
                   </span>
-                  <span className={cn('text-sm font-semibold tabular-nums transition-opacity', updating && 'opacity-45')}>
-                    {cart?.basket ? formatIls(cart.basket.totalPriceIls, t.lang)
-                      : cart?.status === 'NEEDS_CALCULATION' ? <span className="text-xs text-gold-foreground">{updating ? t.updatingPrices : t.pricesNeeded}</span> : null}
+                  <span className={cn('text-base font-semibold tabular-nums transition-opacity', updating && 'opacity-45')}>
+                    {pricedBasket ? formatIls(pricedBasket.totalPriceIls, t.lang)
+                      : cart?.status === 'NEEDS_CALCULATION' ? <span className="text-sm text-gold-foreground">{updating ? t.updatingPrices : t.pricesNeeded}</span> : null}
                   </span>
                   <ChevronUp className="size-4 shrink-0 text-muted-foreground" />
                 </button>

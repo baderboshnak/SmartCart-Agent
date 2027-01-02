@@ -3,10 +3,13 @@ import { after, before, describe, test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { CallModel } from '@engine/smartcart-matcher.mjs';
 import { createLimiter, type Limiter } from '@/lib/shopping/limiter';
-import { CartPipeline, DEFAULT_MAX_CONCURRENT_MODEL_CALLS } from '@/lib/shopping/pipeline';
+import { CartPipeline } from '@/lib/shopping/pipeline';
 import { referenceItems } from '../helpers/fixtures';
 import { createFakeMatcher } from '../helpers/fake-models';
 import { createTestDatabase, databaseSkipReason, type TestDatabase } from '../helpers/test-db';
+
+/** Small enough for the four reference items to fill. */
+const CART_LIMIT = 6;
 
 describe('Gemini checking calls running at once', { skip: databaseSkipReason }, () => {
   let testDb: TestDatabase;
@@ -38,26 +41,26 @@ describe('Gemini checking calls running at once', { skip: databaseSkipReason }, 
     return { matcher: { callModel, model: `limits-${name}-${Date.now()}` }, cart, fake };
   }
 
-  test(`one cart runs at most ${DEFAULT_MAX_CONCURRENT_MODEL_CALLS} checks at once, and a big item can use them all`, async () => {
+  test('one cart never runs more checks at once than its limit, and uses all of it', async () => {
     everyCart.peak = 0;
     // The server allows more than one cart's limit, so the cart limit is what holds.
-    const { matcher, cart, fake } = cartMatcher('single', createLimiter(DEFAULT_MAX_CONCURRENT_MODEL_CALLS * 2));
-    const pipeline = new CartPipeline({ db: testDb.db, matcher });
+    const { matcher, cart, fake } = cartMatcher('single', createLimiter(CART_LIMIT * 2));
+    const pipeline = new CartPipeline({ db: testDb.db, matcher, maxConcurrentModelCalls: CART_LIMIT });
     await Promise.all(referenceItems().map(item => pipeline.match(item)));
-    assert.ok(fake.stats.calls > DEFAULT_MAX_CONCURRENT_MODEL_CALLS, `enough work to fill the limit (${fake.stats.calls} calls)`);
-    assert.equal(cart.peak, DEFAULT_MAX_CONCURRENT_MODEL_CALLS);
+    assert.ok(fake.stats.calls > CART_LIMIT, `enough work to fill the limit (${fake.stats.calls} calls)`);
+    assert.equal(cart.peak, CART_LIMIT);
   });
 
   test('the server-wide limit holds across carts, and each cart keeps its own limit', async () => {
     everyCart.peak = 0;
-    const serverLimit = DEFAULT_MAX_CONCURRENT_MODEL_CALLS + 4;
+    const serverLimit = CART_LIMIT + 2;
     const server = createLimiter(serverLimit);
     const carts = [cartMatcher('first', server), cartMatcher('second', server)];
-    const pipelines = carts.map(({ matcher }) => new CartPipeline({ db: testDb.db, matcher }));
+    const pipelines = carts.map(({ matcher }) => new CartPipeline({ db: testDb.db, matcher, maxConcurrentModelCalls: CART_LIMIT }));
     await Promise.all(pipelines.flatMap(pipeline => referenceItems().map(item => pipeline.match(item))));
-    assert.ok(everyCart.peak > DEFAULT_MAX_CONCURRENT_MODEL_CALLS, `the two carts ran checks at the same time (${everyCart.peak} at once)`);
+    assert.ok(everyCart.peak > CART_LIMIT, `the two carts ran checks at the same time (${everyCart.peak} at once)`);
     assert.ok(everyCart.peak <= serverLimit, `never more than the server limit (${everyCart.peak} at once)`);
-    for (const { cart } of carts) assert.ok(cart.peak <= DEFAULT_MAX_CONCURRENT_MODEL_CALLS, `a cart ran ${cart.peak} at once`);
+    for (const { cart } of carts) assert.ok(cart.peak <= CART_LIMIT, `a cart ran ${cart.peak} at once`);
     assert.equal(server.active, 0);
     assert.equal(server.waiting, 0);
   });

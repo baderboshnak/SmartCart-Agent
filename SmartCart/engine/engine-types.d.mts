@@ -31,6 +31,16 @@ export interface EngineItem {
   choiceGroup?: string;
 }
 
+/** Several packs of one product for one price. */
+export interface PackDeal {
+  quantity: number;
+  totalIls: number;
+  /** Times one purchase can use it; 0 for any number. */
+  limit: number;
+  label: string;
+  endsAt?: string;
+}
+
 /** An original catalog offer record (fields preserved from the source catalog). */
 export interface CatalogRecord {
   _id: string;
@@ -43,10 +53,17 @@ export interface CatalogRecord {
   manufacturer?: { name?: string; country?: string; [key: string]: unknown };
   package: { quantity: number; unit?: string; isWeighted: boolean };
   pricing: {
+    /** What one pack costs. In records read for shopping, a running sale has already lowered it. */
     listedPriceIls: number;
+    /** The price without the running sale, and until when and for how many packs the sale counts. */
+    regularPriceIls?: number;
+    saleEndsAt?: string;
+    saleLimit?: number;
     publishedUnitPriceIls?: number;
     publishedUnitPriceBasis?: string;
   };
+  /** Running sales for several packs together, in records read for shopping. */
+  deals?: PackDeal[];
   priceUpdatedAt?: string;
   snapshotDate?: string;
   source?: { itemType?: string; allowDiscount?: boolean; [key: string]: unknown };

@@ -2,7 +2,7 @@ import type { Db } from 'mongodb';
 import type { CatalogRecord } from '@engine/engine-types.mjs';
 import { websiteSearchWords } from '@engine/smartcart-search.mjs';
 import { collections } from '@/lib/db/mongodb';
-import { CATALOG_RECORD_PROJECTION, storeKeyOf } from '@/lib/catalog/normalize';
+import { findProductsByCodes } from '@/lib/db/products.repository';
 import { isActiveStore } from '@/lib/catalog/production-stores';
 import { getCheckoutConfig } from '@/lib/env';
 import { errorMessage } from '@/lib/shared/errors';
@@ -16,6 +16,9 @@ import { errorMessage } from '@/lib/shared/errors';
 //   writes them as 729 + the code padded to 10 digits ("7290003107216").
 // - Rami Levy: POST /api/catalog { q, store, aggs: 1, size } returns { data: [{ barcode, name }] }.
 // Results are cached in MongoDB (supplier_searches, TTL index) and in memory.
+
+/** The chains whose website search answers this app. */
+export const SEARCHABLE_WEBSITES = ['shufersal', 'rami_levy'];
 
 /** One product in a store's own search results, as its website names it. */
 export interface StoreSearchHit {
@@ -123,7 +126,7 @@ export async function supplierSearchCodes(db: Db, retailer: string, rawQuery: st
 
 /** The store's search results with their website names, in the store's own order. */
 export async function supplierSearchHits(db: Db, retailer: string, rawQuery: string): Promise<StoreSearchHit[]> {
-  if (retailer !== 'shufersal' && retailer !== 'rami_levy') return [];
+  if (!SEARCHABLE_WEBSITES.includes(retailer)) return [];
   const query = normalizeSupplierQuery(rawQuery);
   if (!query) return [];
   const key = `${retailer}:${query}`;
@@ -191,14 +194,7 @@ export async function supplierRanking(db: Db, storeKey: string, query: string): 
       if (!positionByCode.has(candidate)) positionByCode.set(candidate, position);
     }
   });
-  const rows = await collections.products(db)
-    .find({ storeKey, productCode: { $in: [...positionByCode.keys()] } }, { projection: CATALOG_RECORD_PROJECTION })
-    .toArray() as unknown as CatalogRecord[];
-  const rank = new Map<string, number>();
-  for (const record of rows) {
-    if (storeKeyOf(record) !== storeKey) continue;
-    rank.set(record._id, positionByCode.get(String(record.productCode))!);
-  }
-  const records = rows.filter(record => rank.has(record._id)).sort((a, b) => rank.get(a._id)! - rank.get(b._id)!);
-  return { records, rank };
+  const records = await findProductsByCodes(db, [...positionByCode.keys()], storeKey);
+  const rank = new Map(records.map(record => [record._id, positionByCode.get(record.productCode)!]));
+  return { records: records.sort((a, b) => rank.get(a._id)! - rank.get(b._id)!), rank };
 }

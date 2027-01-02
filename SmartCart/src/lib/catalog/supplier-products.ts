@@ -7,7 +7,8 @@ import { findProductsByIds } from '@/lib/db/products.repository';
 import { getCheckoutConfig } from '@/lib/env';
 import { withDeadline } from '@/lib/shared/deadline';
 import { errorMessage } from '@/lib/shared/errors';
-import { parseRamiBundlePromotions, type BundlePromotion } from './bundle-promotions';
+import { sharedBarcode } from './barcodes';
+import { parseRamiLevyDeals, singlePackDeal, type StoreDeal } from './store-deals';
 
 // The product as the store itself shows it online: its name, photo and page. Price-list names are
 // abbreviated ("חלב 3% מהדרין שקית 1 ל"); the store's site has the full name and a real photo.
@@ -30,11 +31,15 @@ export interface SupplierProduct {
   url: string | null;
   online: boolean;
   offer?: {
+    /** One pack today, with any sale on a single pack. */
     priceIls: number | null;
+    /** The price without that sale, where the website tells it. */
+    regularPriceIls?: number;
     stock: 'inStock' | 'outOfStock' | 'unknown';
     checkedAt: string;
     purchaseLimit?: number;
-    bundles?: BundlePromotion[];
+    /** Every running sale, on a website that lists them (Rami Levy). */
+    deals?: StoreDeal[];
   };
 }
 
@@ -70,22 +75,19 @@ const memory = (globalStore.__smartcartSupplierProducts ??= new Map());
 const inflight = (globalStore.__smartcartSupplierLookups ??= new Map());
 
 const keyOf = (record: Pick<CatalogRecord, 'retailer' | 'productCode'>) =>
-  `offer-v1:${record.retailer}:${record.retailer === 'shufersal' ? 'web' : getCheckoutConfig().ramiLevyDefaultStoreId}:${record.productCode}`;
+  `offer-v2:${record.retailer}:${record.retailer === 'shufersal' ? 'web' : getCheckoutConfig().ramiLevyDefaultStoreId}:${record.productCode}`;
 
 /** Cross-store photos are safe only for packaged products with a global barcode. */
 function sharedPhotoKey(record: CatalogRecord): string | null {
-  if (record.package.isWeighted) return null;
-  const code = record.productCode.replace(/^0+/u, '').padStart(13, '0');
-  if (!/^\d{13}$/u.test(code) || /^(?:000|02|04|2)/u.test(code)) return null;
-  return [...code].reduce((sum, digit, index) => sum + Number(digit) * (index % 2 ? 3 : 1), 0) % 10 === 0
-    ? `gtin:${code}` : null;
+  const barcode = record.package.isWeighted ? null : sharedBarcode(record.productCode);
+  return barcode && `gtin:${barcode}`;
 }
 
 const photoKey = (record: CatalogRecord) => sharedPhotoKey(record) ?? `offer:${record._id}`;
 
+/** Shufersal and Rami Levy answer with photo, price and stock. Every other chain can only share a photo by barcode. */
 function supportsSupplierProduct(record: CatalogRecord, fresh?: boolean): boolean {
-  return record.retailer === 'shufersal' || record.retailer === 'rami_levy' ||
-    (!fresh && (record.retailer === 'carrefour' || record.retailer === 'keshet_teamim') && sharedPhotoKey(record) !== null);
+  return record.retailer === 'shufersal' || record.retailer === 'rami_levy' || (!fresh && sharedPhotoKey(record) !== null);
 }
 
 function verifiedPhoto(record: CatalogRecord, product?: SupplierProduct): string | null {
@@ -253,10 +255,12 @@ async function readRamiLevyCatalog(records: CatalogRecord[], signal: AbortSignal
       const small = item.images?.small;
       if (item.name) {
         const now = new Date();
-        const bundles = parseRamiBundlePromotions(item.sale, now);
+        const offer = parseRamiLevyOffer(item, store);
+        const deals = Array.isArray(item.sale) ? parseRamiLevyDeals(item.sale, now) : undefined;
+        const sale = offer.priceIls === null ? undefined : singlePackDeal(deals ?? [], offer.priceIls);
         const image = typeof small === 'string' && small.startsWith('/product/') ? `${RAMI_LEVY_IMAGES}${small}` : null;
         found.set(barcode, { name: item.name.trim().slice(0, 160), image: image && isSupplierPhotoUrl(image) ? image : null,
-          offer: { ...parseRamiLevyOffer(item, store), checkedAt: now.toISOString(), ...(Array.isArray(item.sale) ? { bundles } : {}) } });
+          offer: { ...offer, ...(sale ? { priceIls: sale.totalIls, regularPriceIls: offer.priceIls! } : {}), checkedAt: now.toISOString(), ...(deals ? { deals } : {}) } });
       }
     }
   }
@@ -329,7 +333,9 @@ const publicView = ({ name, imageUrl, imageFromSupplier, url, online, offer }: S
 
 /** Fetch missing verified photos without updating the stock and price cache. */
 export async function backfillSupplierPhotos(db: Db, records: CatalogRecord[], signal?: AbortSignal): Promise<{ lookedUp: number; saved: number }> {
-  if (records.length > MAX_FETCHES_PER_CALL) throw new Error(`Photo backfill accepts at most ${MAX_FETCHES_PER_CALL} products per batch.`);
+  if (withinFetchLimits(records, record => record).length < records.length) {
+    throw new Error(`Photo backfill accepts at most ${MAX_FETCHES_PER_CALL} Shufersal and ${MAX_RAMI_LEVY_PER_CALL} other products per batch.`);
+  }
   const candidates = records.filter(record => supportsSupplierProduct(record));
   const known = await savedPhotos(db, candidates);
   const missing = candidates.filter(record => !known.has(photoKey(record)));

@@ -41,6 +41,23 @@ test('independent verification rejects a tampered weighed price or weight', () =
   assert.match(verify(lighter).failures.join('\n'), /weighed amount/u);
 });
 
+test('what an incomplete store charges for the products it has is verified too', () => {
+  const { result, verify } = basket([item('בצל', 2, 'units'), item('עגבניות', 1, 'kg')], [record('onion', 'בצל יבש', 5)]);
+  const { available } = result.excludedStores[0]!;
+  assert.equal(result.recommendedBasket, null);
+  assert.equal(available?.cheapest.items.length, 1);
+  assert.deepEqual(verify().failures, []);
+
+  const cheaper = structuredClone(result);
+  cheaper.excludedStores[0]!.available!.cheapest.items[0]!.products[0]!.linePriceIls = 1;
+  assert.match(verify(cheaper).failures.join('\n'), /estimated weighed price/u);
+
+  // The store may not hide a product it lacks.
+  const silent = structuredClone(result);
+  silent.excludedStores[0]!.missingItems = [];
+  assert.ok(verify(silent).failures.length > 0);
+});
+
 test('weighed goods that are not loose produce never pass verification', () => {
   const { result } = basket([item('בצל', 2, 'units')], [record('onion', 'בצל יבש', 5)]);
   const cheese = item('גבינה צהובה', 2, 'units');

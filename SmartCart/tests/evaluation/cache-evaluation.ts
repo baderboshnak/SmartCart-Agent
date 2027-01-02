@@ -23,6 +23,7 @@ export async function runCache(): Promise<EvaluationSection> {
   const cases: EvaluationCase[] = [];
   const fixture = fixtureDb([]);
   const documents = () => (fixture.tables.get(COLLECTIONS.matchCache) ?? []) as unknown as MatchCacheDocument[];
+  const decisions = () => documents().filter(entry => entry.decision);
   const documentFor = (id: string) => documents().find(entry => entry._id === id);
   const model = `eval-cache-${randomUUID()}`;
   const productCodes = new Set(['7290000042015', '7290004131074']);
@@ -79,7 +80,7 @@ export async function runCache(): Promise<EvaluationSection> {
   const warm = expected(2, 2, 0, 0, 0);
   await scenario('cold', 'User A with an empty cache', 'I want milk', cold, async () => {
     const result = await check();
-    baseline = structuredClone(documents());
+    baseline = structuredClone(decisions());
     return result;
   }, () => {
     assert.equal(baseline.length, 2);
@@ -91,7 +92,7 @@ export async function runCache(): Promise<EvaluationSection> {
     const freshCart = await getOrCreateCart(fixture.db, fresh.session._id);
     assert.notEqual(fresh.session._id, a.session._id);
     assert.equal(freshCart.items.length, 0);
-    assert.equal(documents().length, 2);
+    assert.equal(decisions().length, 2);
     return check();
   });
   await scenario('cross-user', 'User B reuses checks across sessions', 'I want milk', warm, async () => {
@@ -106,7 +107,7 @@ export async function runCache(): Promise<EvaluationSection> {
       matcher: { model, callModel: null }
     });
     assert.equal(result.cart.items.length, 0);
-    assert.equal(documents().length, 2);
+    assert.equal(decisions().length, 2);
     return check();
   });
   await scenario('language', 'Equivalent translation uses its own key when product wording differs', 'אני רוצה חלב', cold, () => check({ ...plain, product: 'חלב' }));
@@ -127,7 +128,7 @@ export async function runCache(): Promise<EvaluationSection> {
     const oldItemKey = matchItemKey(plain, model, previousVersion);
     assert.notEqual(itemKey, oldItemKey);
     for (const product of products) {
-      const record = baseline.find(entry => entry.productId === product._id)!;
+      const record = baseline.find(entry => entry._id === key(product))!;
       const currentIndex = documents().findIndex(entry => entry._id === key(product));
       assert.notEqual(currentIndex, -1);
       const oldKey = matchCacheKey(oldItemKey, product);

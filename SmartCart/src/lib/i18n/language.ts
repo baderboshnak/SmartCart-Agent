@@ -36,8 +36,16 @@ export function detectLanguage(text: string): Language | null {
   return top ? firstSeen.find(language => counts[language] === top) ?? null : null;
 }
 
+/**
+ * The language of a spoken request. The transcript decides, because the voice model sometimes
+ * translates the request. The transcript can also hold other people's words, so a request
+ * that repeats what was heard (most of its words are there) decides itself.
+ */
 export function resolveSpokenLanguage(transcript: string, reported: unknown, request: string, inferred: unknown): Language | undefined {
-  return detectLanguage(transcript) ?? parseLanguage(reported) ?? detectLanguage(request) ?? parseLanguage(inferred) ?? undefined;
+  const heard = new Set(transcript.toLowerCase().match(WORD));
+  const asked = request.toLowerCase().match(WORD) ?? [];
+  const repeated = asked.filter(word => heard.has(word)).length > asked.length / 2;
+  return (repeated ? detectLanguage(request) : null) ?? detectLanguage(transcript) ?? parseLanguage(reported) ?? detectLanguage(request) ?? parseLanguage(inferred) ?? undefined;
 }
 
 /** The language of the customer's most recent message that has words, or null. */

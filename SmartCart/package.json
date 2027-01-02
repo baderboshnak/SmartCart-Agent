@@ -38,6 +38,7 @@
     "db:indexes": "tsx scripts/create-indexes.ts",
     "db:migrate": "tsx scripts/migrate-products.ts",
     "db:verify": "tsx scripts/verify-migration.ts",
+    "catalog:refresh": "tsx scripts/refresh-prices.ts",
     "catalog:keshet": "tsx scripts/convert-published-prices.ts",
     "catalog:price-full": "tsx scripts/convert-published-prices.ts",
     "catalog:photos": "tsx scripts/backfill-product-photos.ts",

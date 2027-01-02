@@ -14,7 +14,7 @@ export function UndoButton({ cart, busy, onEdit }: { cart: CartView; busy: boole
   const t = useMessages();
   if (!cart.canUndo) return null;
   return (
-    <Button size="sm" variant="outline" disabled={busy} onClick={() => void onEdit({ op: 'undo' })} title={t.undoHint}>
+    <Button variant="outline" disabled={busy} onClick={() => void onEdit({ op: 'undo' })} title={t.undoHint}>
       <Undo2 />{t.undo}
     </Button>
   );
@@ -34,12 +34,12 @@ export function RecentRemoval({ removed, busy, onEdit, onDone }: {
   }, []);
 
   return (
-    <div className="flex items-center justify-between gap-2 rounded-xl border border-border/70 px-3 py-1.5 text-sm">
+    <div className="sticky top-0 z-10 flex items-center justify-between gap-2 rounded-xl border border-border bg-popover px-3.5 py-2 text-base shadow-lift">
       <p role="status" className="min-w-0">
         <bdi className="font-medium"><MixedText text={removed.product} /></bdi>
         <span className="text-muted-foreground"> · {t.removedFromCart}</span>
       </p>
-      <Button size="sm" variant="ghost" disabled={busy} onClick={() => void onEdit({ op: 'restore_item', itemId: removed.itemId })}>
+      <Button variant="ghost" disabled={busy} onClick={() => void onEdit({ op: 'restore_item', itemId: removed.itemId })}>
         <Undo2 />{t.undo}
       </Button>
     </div>
@@ -74,15 +74,15 @@ export function RecordPurchase({ storeKey, revision, busy, storeLabel }: {
   return (
     <div className="space-y-1.5">
       {savedRevision === revision
-        ? <p role="status" className="flex items-start gap-2 text-xs font-medium text-primary">
-          <CheckCircle2 className="size-4 shrink-0" />
+        ? <p role="status" className="flex items-start gap-2 text-sm font-medium text-primary">
+          <CheckCircle2 className="mt-0.5 size-4 shrink-0" />
           <span>{storeLabel && <><bdi>{storeLabel}</bdi> · </>}{t.purchaseRecorded}</span>
         </p>
-        : <Button size="sm" variant="outline" disabled={busy || saving} onClick={() => void recordPurchase()}>
+        : <Button variant="outline" disabled={busy || saving} onClick={() => void recordPurchase()}>
           {saving ? <Loader2 className="animate-spin" /> : <CheckCircle2 />}
           {storeLabel ? fill(t.recordStorePurchase, { store: storeLabel }) : t.recordPurchase}
         </Button>}
-      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     </div>
   );
 }
@@ -92,18 +92,18 @@ export function RemovedItems({ cart, busy, onEdit }: { cart: CartView; busy: boo
   const t = useMessages();
   if (!cart.removedItems.length) return null;
   return (
-    <details className="rounded-xl border border-border/70 p-3">
-      <summary className="cursor-pointer text-sm font-medium select-none">
+    <details className="rounded-2xl border border-border/70 bg-card p-4">
+      <summary className="cursor-pointer text-base font-semibold select-none">
         {fill(t.removedTitle, { count: cart.removedItems.length })}
       </summary>
       <ul className="mt-3 space-y-2">
         {cart.removedItems.map(entry => (
-          <li key={entry.itemId} className="flex items-center justify-between gap-3 text-sm">
+          <li key={entry.itemId} className="flex items-center justify-between gap-3 text-base">
             <span className="min-w-0">
               <span className="block truncate text-foreground/80 line-through decoration-destructive/50"><bdi><MixedText text={entry.product} /></bdi></span>
-              <span className="text-xs text-muted-foreground">{localizedQuantity(t, entry.quantityLabel)}</span>
+              <span className="text-sm text-muted-foreground">{localizedQuantity(t, entry.quantityLabel)}</span>
             </span>
-            <Button size="sm" variant="outline" className="shrink-0" disabled={busy}
+            <Button variant="outline" className="shrink-0" disabled={busy}
               onClick={() => void onEdit({ op: 'restore_item', itemId: entry.itemId })}>
               <RotateCcw />{t.restoreItem}
             </Button>

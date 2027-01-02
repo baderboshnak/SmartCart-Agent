@@ -1,8 +1,10 @@
 import type { Db, UpdateFilter } from 'mongodb';
 import { productIdentityConflict } from '@engine/smartcart-requirement-evidence.mjs';
-import { isActiveStore } from '@/lib/catalog/production-stores';
+import { comparedStoreKeys } from '@/lib/catalog/production-stores';
+import { israelTime } from '@/lib/catalog/store-deals';
 import { collections } from '@/lib/db/mongodb';
 import { isCalculationFresh } from '@/lib/shopping/optimizer';
+import { partialBasketsIn } from '@/lib/shopping/validation';
 import { newId, SESSION_TTL_MS } from '@/lib/db/sessions.repository';
 import { ConflictError, NotFoundError, ValidationError } from '@/lib/shared/errors';
 import { DEFAULT_SHOPPING_MODE, SPLIT_STORE_KEY, supportedMode, type Cart, type CartSnapshot, type RemovedCartItem } from '@/lib/shared/types';
@@ -21,11 +23,11 @@ const NEWEST_STEP = { history: { $slice: -1 } } as const;
 const WITHOUT_PRICES = {
   ...NEWEST_STEP,
   'calculation.result': 0, 'calculation.split': 0, 'calculation.otherSplit': 0, 'calculation.splitChoices': 0,
-  'calculation.verification': 0, 'calculation.itemDiagnostics': 0, 'calculation.itemIds': 0, 'calculation.catalog': 0,
+  'calculation.verification': 0, 'calculation.itemDiagnostics': 0, 'calculation.itemIds': 0, 'calculation.priceLists': 0,
   'calculation.confirmedStock': 0
 } as const;
 
-function emptyCart(sessionId: string, now: Date): Cart {
+function emptyCart(sessionId: string, now: Date, storeKeys: Cart['storeKeys'] = null): Cart {
   return {
     _id: newId('cart'),
     sessionId,
@@ -36,6 +38,7 @@ function emptyCart(sessionId: string, now: Date): Cart {
     items: [],
     recipePlans: [],
     selectedStoreKey: null,
+    storeKeys,
     calculation: null,
     createdAt: now,
     updatedAt: now,
@@ -43,8 +46,10 @@ function emptyCart(sessionId: string, now: Date): Cart {
   };
 }
 
-function activeSelection(key: string | null): string | null {
-  return key && key !== SPLIT_STORE_KEY && !isActiveStore(key) ? null : key;
+/** The store the customer buys in, as long as it is one of the compared stores. */
+function activeSelection({ selectedStoreKey: key, storeKeys }: Pick<Cart, 'selectedStoreKey' | 'storeKeys'>): string | null {
+  const compared = comparedStoreKeys({ storeKeys });
+  return key && key !== SPLIT_STORE_KEY && compared && !compared.includes(key) ? null : key;
 }
 
 /** A cart saved in a removed mode moves to the default; its prices followed the old mode, so they are recalculated. */
@@ -55,23 +60,24 @@ function withSupportedMode(cart: Cart): Cart {
 
 async function checkCatalogAvailability(db: Db, cart: Cart): Promise<Cart> {
   cart = withSupportedMode(cart);
-  const selectedStoreKey = activeSelection(cart.selectedStoreKey);
+  const selectedStoreKey = activeSelection(cart);
   if (selectedStoreKey !== cart.selectedStoreKey) cart = { ...cart, selectedStoreKey };
   const calculation = cart.calculation;
   if (!calculation) return cart;
   if (!isCalculationFresh(cart)) return { ...cart, calculation: null };
   const baskets = [...calculation.result.storeComparisons.flatMap(store => [store.cheapest, store.preferencesFirst]),
-    ...(calculation.split?.stores ?? [])];
+    ...partialBasketsIn(calculation.result), ...(calculation.split?.stores ?? [])];
   const items = new Map(cart.items.map(item => [item.id, item]));
   const lines = baskets.flatMap(basket => basket.items);
-  if (lines.some(line => line.products.some(product =>
+  const now = israelTime(new Date());
+  if (lines.some(line => line.products.some(product => (product.saleEndsAt && product.saleEndsAt < now) ||
     productIdentityConflict(items.get(calculation.itemIds[line.itemIndex]!), { name: product.productName })))) {
     return { ...cart, calculation: null };
   }
   const ids = [...new Set(lines.flatMap(line => line.products.map(product => product.productId)))];
   if (!ids.length) return cart;
-  const inactive = await collections.products(db).findOne({ _id: { $in: ids }, 'catalog.inactive': true }, { projection: { _id: 1 } });
-  return inactive ? { ...cart, calculation: null } : cart;
+  const gone = await collections.products(db).findOne({ _id: { $in: ids }, $or: [{ 'catalog.inactive': true }, { 'catalog.held': true }] }, { projection: { _id: 1 } });
+  return gone ? { ...cart, calculation: null } : cart;
 }
 
 export async function getCart(db: Db, sessionId: string): Promise<Cart | null> {
@@ -79,9 +85,9 @@ export async function getCart(db: Db, sessionId: string): Promise<Cart | null> {
   return cart && checkCatalogAvailability(db, cart);
 }
 
-/** Idempotently create the session's single cart. */
-export async function getOrCreateCart(db: Db, sessionId: string): Promise<Cart> {
-  const { _id, ...fields } = emptyCart(sessionId, new Date());
+/** Idempotently create the session's single cart, comparing `storeKeys` when it is new. */
+export async function getOrCreateCart(db: Db, sessionId: string, storeKeys?: Cart['storeKeys']): Promise<Cart> {
+  const { _id, ...fields } = emptyCart(sessionId, new Date(), storeKeys);
   const cart = await collections.carts(db).findOneAndUpdate(
     { sessionId },
     { $setOnInsert: { _id, ...fields } },
@@ -92,11 +98,11 @@ export async function getOrCreateCart(db: Db, sessionId: string): Promise<Cart> 
 }
 
 type MutableCartFields = Pick<Cart,
-  'items' | 'itemsVersion' | 'mode' | 'budget' | 'recipePlans' | 'selectedStoreKey' | 'calculation'>;
+  'items' | 'itemsVersion' | 'mode' | 'budget' | 'recipePlans' | 'selectedStoreKey' | 'storeKeys' | 'calculation'>;
 
 function snapshotOf(cart: MutableCartFields, at: Date, group?: string): CartSnapshot {
   const { calculation: _calculation, ...fields } = cart;
-  return { ...fields, at, ...(group ? { group } : {}) };
+  return { ...fields, storeKeys: fields.storeKeys ?? null, at, ...(group ? { group } : {}) };
 }
 
 /** What the customer chose: everything but the prices, which only follow from it. */
@@ -158,7 +164,7 @@ export async function saveCart(db: Db, sessionId: string, expectedRevision: numb
   const sameGroup = Boolean(options.group) && previous.history?.at(-1)?.group === options.group;
   return writeRevision(db, sessionId, expectedRevision, now, {
     ...choices,
-    selectedStoreKey: activeSelection(choices.selectedStoreKey),
+    selectedStoreKey: activeSelection(choices),
     ...(sameContent(previous.items, items) ? {} : { items, removedItems: nextRemovedItems(previous, items, now) }),
     ...(sameContent(previous.recipePlans, recipePlans) ? {} : { recipePlans }),
     ...(sameCalculation(previous.calculation, calculation) ? {} : { calculation })
@@ -177,7 +183,9 @@ export async function undoCart(db: Db, sessionId: string, expectedRevision: numb
   return writeRevision(db, sessionId, expectedRevision, new Date(), {
     ...fields,
     mode: supportedMode(fields.mode),
-    selectedStoreKey: activeSelection(fields.selectedStoreKey),
+    selectedStoreKey: activeSelection(fields),
+    // Steps saved before stores could be chosen used the default ones.
+    storeKeys: fields.storeKeys ?? null,
     // A new version, so no older calculation can look current.
     itemsVersion: current.itemsVersion + 1,
     calculation: null,
@@ -201,6 +209,6 @@ export async function restoreRemovedItem(db: Db, sessionId: string, expectedRevi
 }
 
 export function mutableFields(cart: Cart): MutableCartFields {
-  const { items, itemsVersion, mode, budget, recipePlans, selectedStoreKey, calculation } = cart;
-  return { items, itemsVersion, mode, budget, recipePlans, selectedStoreKey, calculation };
+  const { items, itemsVersion, mode, budget, recipePlans, selectedStoreKey, storeKeys = null, calculation } = cart;
+  return { items, itemsVersion, mode, budget, recipePlans, selectedStoreKey, storeKeys, calculation };
 }

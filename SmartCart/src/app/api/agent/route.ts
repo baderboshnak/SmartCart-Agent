@@ -1,3 +1,4 @@
+import { after } from 'next/server';
 import { z } from 'zod';
 import { MAX_MESSAGE_CHARS, runShoppingAgent } from '@/lib/agent/agent';
 import { encodeSse, type AgentEvent } from '@/lib/agent/events';
@@ -68,6 +69,9 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   const { db, session, message, photo, via, language, replyTo, model, matcher } = prepared;
+  // On Vercel, keep the function running for product checks that outlive the reply.
+  const unfinished: Promise<unknown>[] = [];
+  if (process.env.VERCEL) after(() => Promise.allSettled(unfinished));
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
     cancel() {
@@ -91,7 +95,7 @@ export async function POST(request: Request): Promise<Response> {
       const heartbeat = setInterval(() => write(': keep-alive\n\n'), 15_000);
       try {
         await runShoppingAgent({ db, sessionId: session._id, message, photo, via, language, replyTo, model, matcher, emit: send, signal, trace,
-          promotionLookup: lookupBasketPromotions });
+          promotionLookup: lookupBasketPromotions, defer: work => { unfinished.push(work); } });
       } catch (error) {
         // Failures inside a run are handled by the run; these stopped it from starting.
         const publicError = toPublicError(error);

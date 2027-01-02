@@ -111,3 +111,27 @@ test('the default is the cheapest basket: a preference wins only a price tie, an
   assert.equal(optimizeBaskets(over, { mode: 'preferences-first' }).recommendedBasket.storeId, '202');
   assert.throws(() => optimizeBaskets(over, { mode: 'balanced' }), /Mode must be cheapest or preferences-first/u);
 });
+
+test('a store without every item still reports the best basket of what it has', () => {
+  const offer = (cents, preferences = []) => ({ size: 1, cents, preferences });
+  const files = scenarioFiles([1, 1, 1], [
+    [[offer(500), offer(700, ['Local'])], [offer(600)]],
+    [[offer(300)], [offer(200)]],
+    [[], [offer(900)]]
+  ]);
+  const { storeComparisons, excludedStores, cheapestCompleteBasket } = optimizeBaskets(files);
+  assert.deepEqual(storeComparisons.map(store => store.storeId), ['202']);
+  assert.equal(cheapestCompleteBasket.totalPriceIls, 17, 'a cheaper incomplete store is never the best basket');
+  const [{ available, missingItems }] = excludedStores;
+  assert.deepEqual(missingItems.map(item => item.itemIndex), [2]);
+  assert.deepEqual([available.cheapest.totalPriceIls, available.preferencesFirst.totalPriceIls], [8, 10]);
+  assert.deepEqual(available.cheapest.items.map(line => line.itemIndex), [0, 1]);
+});
+
+test('a compared store that sells nothing from the list is reported, with everything missing', () => {
+  const files = scenarioFiles([1], [[[{ size: 1, cents: 500, preferences: [] }], []]]);
+  const empty = 'other:1:1:303';
+  const { excludedStores, storeComparisons } = optimizeBaskets(files, { storeKeys: ['market:1:1:101', empty] });
+  assert.equal(storeComparisons.length, 1);
+  assert.deepEqual(excludedStores.map(store => [store.storeKey, store.retailer, store.missingItems.length, 'available' in store]), [[empty, 'other', 1, false]]);
+});

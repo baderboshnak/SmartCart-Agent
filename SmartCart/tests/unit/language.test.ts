@@ -56,6 +56,12 @@ describe('the customer\'s language comes from their words', () => {
     assert.equal(resolveSpokenLanguage('רוטב עגבניות לبيتزا', 'he-IL', 'tomato sauce for pizza', 'English'), 'he');
     assert.equal(resolveSpokenLanguage('بدي صلصة بيتزا', '', 'רוטב לפיצה', 'Hebrew'), 'ar');
     assert.equal(resolveSpokenLanguage('2%', 'ru-RU', 'dva', 'English'), 'ru');
+    assert.equal(resolveSpokenLanguage('אני רוצה חלב Tnuva', '', 'I want Tnuva milk', 'English'), 'he', 'one shared brand name does not make it the customer\'s words');
+  });
+
+  test('other people\'s words in the transcript do not change the language of the request', () => {
+    assert.equal(resolveSpokenLanguage('شو عم تعمل هلأ؟ تعال لهون. תוסיף חלב', 'ar', 'תוסיף חלב', 'Hebrew'), 'he');
+    assert.equal(resolveSpokenLanguage('Ты где сейчас, скоро приедешь домой? Add 2 liters of milk', '', 'Add 2 liters of milk', 'English'), 'en');
   });
 });
 
@@ -112,7 +118,9 @@ test('all four interface languages cover the same strings and placeholders', () 
 test('an answer names the stores in its own language', () => {
   assert.equal(withLocalizedStores(messages.he, 'הסל מוכן ב-**Shufersal (סניף 413)**: ₪31.80'), 'הסל מוכן ב-**שופרסל**: ₪31.80');
   assert.equal(withLocalizedStores(messages.ar, 'Rami Levy · store 039'), localizedStore(messages.ar, 'Rami Levy · store 039'));
-  assert.equal(withLocalizedStores(messages.he, 'קורנפלקס Victory'), 'קורנפלקס Victory');
+  assert.equal(withLocalizedStores(messages.he, 'הסל ב-H. Cohen · store 035 זול יותר מ-Victory'), 'הסל ב-ח. כהן זול יותר מ-ויקטורי');
+  // A name that only looks like one, and a chain SmartCart does not offer, stay as written.
+  for (const text of ['עוגיות HX Cohen', 'קורנפלקס Super Sapir']) assert.equal(withLocalizedStores(messages.he, text), text);
 });
 
 test('a store is named without its branch number', () => {

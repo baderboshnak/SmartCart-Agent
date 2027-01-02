@@ -13,7 +13,7 @@ export function SplitDeliveryNote({ split, stores }: { split: NonNullable<CartVi
   const price = (amount: number) => formatIls(amount, t.lang);
   const savings = quote.savingsIls;
   return (
-    <div className="space-y-1 text-xs leading-relaxed">
+    <div className="space-y-1 text-sm leading-relaxed">
       {quote.splitTotalIls !== null && quote.deliveryIls !== null
         ? <p>{fill(t.splitDeliveryEstimate, { total: price(quote.splitTotalIls), fees: price(quote.deliveryIls) })}</p>
         : <p>{t.splitDeliveryUnknown}</p>}

@@ -11,6 +11,7 @@ import { AppError, ConflictError, errorMessage, RateLimitError, toPublicError, U
 import type { AgentToolSummary, Cart, ChatAttachment, ChatMessage, ShoppingContinuation, ShoppingSession } from '@/lib/shared/types';
 import type { MealPhoto } from '@/lib/shared/meal-photo';
 import { summarizeCalculationForAgent, toCartView } from '@/lib/shopping/cart-view';
+import { listCoverage } from '@/lib/shopping/list-coverage';
 import { availableSplit, isCalculationFresh, shownBaskets } from '@/lib/shopping/optimizer';
 import { CartPipeline, type PipelineProgress } from '@/lib/shopping/pipeline';
 import type { AgentEventSink } from '@/lib/agent/events';
@@ -30,7 +31,7 @@ import { messages } from '@/lib/i18n/messages';
 import { formatQuantity } from '@/lib/shopping/cart-ops';
 import { formatDuration, type TerminalTrace } from '@/lib/server/terminal-trace';
 import { RECEIPT_REQUEST } from '@/lib/shopping/receipt-review';
-import { basketPromotionReport, basketPromotionsMessage, withoutSeenOffers, type PromotionLookup } from '@/lib/shopping/basket-promotions';
+import { basketPromotionReport, basketPromotionsMessage, newOffers, type PromotionLookup } from '@/lib/shopping/basket-promotions';
 import { applyQuantityPromotions, isPromotionButton, promotionAppliedMessage, promotionCopy, promotionQuestion, readPromotionAnswer } from '@/lib/agent/quantity-promotion';
 import { MAX_MESSAGE_CHARS } from '@/lib/agent/schemas';
 
@@ -52,6 +53,8 @@ export interface RunAgentOptions {
   signal: AbortSignal;
   limits?: Partial<LoopLimits>;
   promotionLookup?: PromotionLookup;
+  /** Receives work that may outlive the reply, so a serverless host can keep running until it ends. */
+  defer?: (work: Promise<unknown>) => void;
   now?: () => Date;
   /** The customer spoke this message. */
   via?: 'voice';
@@ -92,13 +95,19 @@ interface SummaryText {
   notPriced: string;
   unverified: string;
   noBasket: (missing: string[]) => string;
+  overBudget: (totalIls: number, budgetIls: number) => string;
+  /** What one store has from the list, its price, and what it lacks. */
+  partial: (store: string, totalIls: number, has: number, count: number, missing: string[]) => string;
+  all: (store: string, totalIls: number, count: number) => string;
+  /** The stores' prices for only the products that all of them have. */
+  sameProducts: (count: number, totals: string[]) => string;
   /** No price list matched the product, which says nothing about stock. */
   notIdentified: (product: string, closest: string[]) => string;
   substitutions: string;
   splitOffer: (count: number, total: number) => string;
   split: (count: number, total: number) => string;
   basket: (store: string, totalIls: number, items: number, met: number, possible: number) => string;
-  snapshot: string;
+  prices: string;
 }
 
 const SUMMARY_TEXT: Record<Language, SummaryText> = {
@@ -117,12 +126,16 @@ const SUMMARY_TEXT: Record<Language, SummaryText> = {
     notPriced: 'I don’t have verified prices for the current cart yet.',
     unverified: 'I could not verify the basket against the catalog, so I am not showing a total. Please try again.',
     noBasket: missing => `No single store has confirmed products for every item${missing.length ? ` (missing: ${missing.join(', ')})` : ''}.`,
+    overBudget: (total, budget) => `The cheapest complete basket costs ₪${total}, over your budget of ₪${budget}.`,
+    partial: (store, total, has, count, missing) => `${store}: ₪${total} for ${has} of ${count} products (missing: ${missing.join(', ')}).`,
+    all: (store, total, count) => `${store}: ₪${total} for all ${count} products.`,
+    sameProducts: (count, totals) => `Only the products that all of these stores have (${count}): ${totals.join(', ')}.`,
     notIdentified: (product, closest) => `I couldn’t identify “${product}” in the stores’ price lists.${closest.length ? ` Did you mean one of these: ${closest.join(', ')}?` : ''}`,
     substitutions: 'You can pick substitutes for the missing items.',
     splitOffer: (count, total) => `You can pick substitutes or buy the list in ${count} stores for ₪${total}.`,
     split: (count, total) => `Split between ${count} stores: ₪${total} in total.`,
     basket: (store, total, items, met, possible) => `${store}: ₪${total} for ${items} item(s), ${met}/${possible} preferences met.`,
-    snapshot: 'Prices are catalog snapshots, not live checkout prices.'
+    prices: 'Sales are included. The store sets the final price at checkout.'
   },
   he: {
     empty: 'העגלה שלך ריקה. ספרו לי מה תרצו לקנות.',
@@ -139,12 +152,16 @@ const SUMMARY_TEXT: Record<Language, SummaryText> = {
     notPriced: 'עדיין אין לי מחירים מאומתים לעגלה הנוכחית.',
     unverified: 'לא הצלחתי לאמת את הסל מול הקטלוג, ולכן לא מוצג סכום כולל. נסו שוב בבקשה.',
     noBasket: missing => `אין חנות אחת עם מוצרים מאושרים לכל הפריטים${missing.length ? ` (חסרים: ${missing.join(', ')})` : ''}.`,
+    overBudget: (total, budget) => `הסל המלא הזול ביותר עולה ₪${total}, יותר מהתקציב של ₪${budget}.`,
+    partial: (store, total, has, count, missing) => `${store}: ₪${total} עבור ${has} מתוך ${count} מוצרים (חסרים: ${missing.join(', ')}).`,
+    all: (store, total, count) => `${store}: ₪${total} עבור כל ${count} המוצרים.`,
+    sameProducts: (count, totals) => `רק המוצרים שיש בכל החנויות האלה (${count}): ${totals.join(', ')}.`,
     notIdentified: (product, closest) => `לא הצלחתי לזהות את "${product}" ברשימות המוצרים של החנויות.${closest.length ? ` אולי התכוונתם לאחד מאלה: ${closest.join(', ')}?` : ''}`,
     substitutions: 'אפשר לבחור תחליפים לפריטים החסרים.',
     splitOffer: (count, total) => `אפשר לבחור תחליפים או לקנות את הרשימה ב־${count} חנויות בסכום כולל של ₪${total}.`,
     split: (count, total) => `פיצול בין ${count} חנויות, בסכום כולל של ₪${total}.`,
     basket: (store, total, items, met, possible) => `${store}: ₪${total} עבור ${items === 1 ? 'פריט אחד' : `${items} פריטים`}, עמידה בהעדפות: ${met}/${possible}.`,
-    snapshot: 'המחירים לקוחים מתמונת מצב של הקטלוג, ולא מהקופה בזמן אמת.'
+    prices: 'המחירים כוללים מבצעים. המחיר הסופי נקבע בקופה של החנות.'
   },
   ar: {
     replacementFailed: 'لم أتمكن من إعداد القائمة الجديدة. ما زالت القائمة السابقة في السلة.',
@@ -161,12 +178,16 @@ const SUMMARY_TEXT: Record<Language, SummaryText> = {
     notPriced: 'ليست لدي أسعار مؤكدة للسلة الحالية بعد.',
     unverified: 'لم أتمكن من التحقق من السلة مقابل الكتالوج، لذلك لا أعرض المجموع. يرجى المحاولة مرة أخرى.',
     noBasket: missing => `لا يوجد متجر واحد فيه منتجات مؤكدة لكل الأصناف${missing.length ? ` (الأصناف الناقصة: ${missing.join('، ')})` : ''}.`,
+    overBudget: (total, budget) => `أرخص سلة كاملة تكلّف ₪${total}، أكثر من ميزانيتك (₪${budget}).`,
+    partial: (store, total, has, count, missing) => `${store}: ₪${total} مقابل ${has} من أصل ${count} من الأصناف (الناقص: ${missing.join('، ')}).`,
+    all: (store, total, count) => `${store}: ₪${total} مقابل كل الأصناف (${count}).`,
+    sameProducts: (count, totals) => `فقط الأصناف الموجودة في كل هذه المتاجر (${count}): ${totals.join('، ')}.`,
     notIdentified: (product, closest) => `لم أتمكن من التعرف على "${product}" في قوائم منتجات المتاجر.${closest.length ? ` هل تقصد أحد هذه المنتجات: ${closest.join('، ')}؟` : ''}`,
     substitutions: 'يمكنك اختيار بدائل للأصناف الناقصة.',
     splitOffer: (count, total) => `يمكنك اختيار بدائل أو شراء القائمة من ${count} متاجر مقابل ₪${total}.`,
     split: (count, total) => `القائمة مقسّمة على ${count} متاجر بإجمالي ₪${total}.`,
     basket: (store, total, items, met, possible) => `${store}: ₪${total} — عدد الأصناف: ${items}، التفضيلات المحققة: ${met}/${possible}.`,
-    snapshot: 'الأسعار مأخوذة من نسخة محفوظة من الكتالوج، وليست أسعار الدفع الحالية.'
+    prices: 'الأسعار تشمل العروض. يُحدَّد السعر النهائي عند الدفع في المتجر.'
   },
   ru: {
     replacementFailed: 'Не удалось составить новый список. В корзине остался прежний список.',
@@ -183,12 +204,16 @@ const SUMMARY_TEXT: Record<Language, SummaryText> = {
     notPriced: 'Проверенных цен для этой корзины пока нет.',
     unverified: 'Не удалось проверить корзину по каталогу. Попробуйте ещё раз.',
     noBasket: missing => `В одном магазине нет всех нужных продуктов${missing.length ? ` (не найдены: ${missing.join(', ')})` : ''}.`,
+    overBudget: (total, budget) => `Самая дешёвая полная корзина стоит ₪${total}, это больше бюджета ₪${budget}.`,
+    partial: (store, total, has, count, missing) => `${store}: ₪${total} за ${has} из ${count} продуктов (нет: ${missing.join(', ')}).`,
+    all: (store, total, count) => `${store}: ₪${total} за все продукты (${count}).`,
+    sameProducts: (count, totals) => `Только продукты, которые есть во всех этих магазинах (${count}): ${totals.join(', ')}.`,
     notIdentified: (product, closest) => `Не удалось найти «${product}» в списках товаров магазинов.${closest.length ? ` Возможно, вы имели в виду: ${closest.join(', ')}?` : ''}`,
     substitutions: 'Можно выбрать замену для отсутствующих продуктов.',
     splitOffer: (count, total) => `Можно выбрать замену или разделить покупки между магазинами (${count}). Итого ₪${total}.`,
     split: (count, total) => `Корзина разделена между магазинами (${count}). Итого ₪${total}.`,
     basket: (store, total, items, met, possible) => `${store}: ₪${total}, позиции: ${items}, пожелания учтены: ${met}/${possible}.`,
-    snapshot: 'Цены указаны по последнему доступному каталогу.'
+    prices: 'Цены указаны с учётом акций. Окончательную цену магазин покажет при оформлении.'
   }
 };
 
@@ -199,14 +224,32 @@ export function fallbackSummary(cart: Cart, language: Language = 'en', cartChang
   if (!isCalculationFresh(cart) || !cart.calculation) return cartChanged ? text.stale : text.notPriced;
   if (cart.calculation.status === 'VERIFICATION_FAILED') return text.unverified;
   const { parts, split } = shownBaskets(cart);
+  const localName = (storeKey: string) => localizedStore(messages[language], storeName(storeKey));
   if (!parts.length) {
-    const missing = cart.calculation.result.excludedStores.flatMap(store => store.missingItems.map(item => item.product));
+    const { result } = cart.calculation;
+    const missing = result.excludedStores.flatMap(store => store.missingItems.map(item => item.product));
     const unidentified = cart.calculation.itemDiagnostics.filter(entry => entry.matched === 0 && (!missing.length || missing.includes(entry.product)));
     const offer = availableSplit(cart);
-    return [text.noBasket([...new Set(missing)]), ...unidentified.map(entry => text.notIdentified(entry.product, entry.closestProducts ?? [])), offer ? text.splitOffer(offer.storeCount, offer.totalPriceIls) : text.substitutions].join(' ');
+    const coverage = listCoverage(result, cart.mode);
+    const lacks = new Map(result.excludedStores.map(store => [store.storeKey, store.missingItems.map(item => item.product)]));
+    const perStore = coverage.stores.flatMap(({ storeKey, basket }) => !basket ? [] : lacks.get(storeKey)?.length
+      ? [text.partial(localName(storeKey), basket.totalPriceIls, basket.items.length, coverage.lines.length, lacks.get(storeKey)!)]
+      : [text.all(localName(storeKey), basket.totalPriceIls, coverage.lines.length)]);
+    const shared = coverage.stores.flatMap(store => store.sharedTotalIls === null ? [] : [`${localName(store.storeKey)} ₪${store.sharedTotalIls}`]);
+    const next = [
+      ...unidentified.map(entry => text.notIdentified(entry.product, entry.closestProducts ?? [])),
+      ...(offer ? [text.splitOffer(offer.storeCount, offer.totalPriceIls)] : missing.length || unidentified.length ? [text.substitutions] : [])
+    ].join(' ');
+    return [
+      cart.budget && result.cheapestOverBudgetIls ? text.overBudget(result.cheapestOverBudgetIls, cart.budget.amountIls)
+        : result.storeComparisons.length ? '' : text.noBasket(perStore.length ? [] : [...new Set(missing)]),
+      ...perStore,
+      ...(shared.length ? [text.sameProducts(coverage.sharedCount, shared)] : []),
+      next
+    ].filter(Boolean).join('\n');
   }
   const describe = (basket: (typeof parts)[number]) => [
-    text.basket(localizedStore(messages[language], storeName(basket.storeKey)), basket.totalPriceIls, basket.items.length, basket.preferencesSatisfied, basket.preferencesPossible),
+    text.basket(localName(basket.storeKey), basket.totalPriceIls, basket.items.length, basket.preferencesSatisfied, basket.preferencesPossible),
     ...basket.items.map(line => `• ${line.item}: ${line.products.map(product => product.package.isWeighted
       ? `≈${product.package.quantity} ${product.package.unit} ${product.productName}`
       : `${product.packageCount} × ${product.productName}`).join(' + ')} — ₪${line.totalPriceIls}`)
@@ -214,7 +257,7 @@ export function fallbackSummary(cart: Cart, language: Language = 'en', cartChang
   return [
     ...(split ? [text.split(split.storeCount, split.totalPriceIls)] : []),
     ...parts.flatMap(describe),
-    text.snapshot
+    text.prices
   ].join('\n');
 }
 
@@ -438,6 +481,11 @@ export async function runShoppingAgent(options: RunAgentOptions): Promise<RunAge
     const cartForTurn = async () => {
       const cart = loadedCart ?? await getOrCreateCart(db, sessionId);
       loadedCart = null;
+      // Check changed products while Gemini plans its next step, so pricing joins work already under way.
+      if (cart.items.length && cart.revision !== initialCart.revision && !isCalculationFresh(cart)) {
+        const checks = toolContext.pipeline.prepare(cart);
+        options.defer?.(checks);
+      }
       return cart;
     };
     let promotionReply: LoopOutcome | null = null;
@@ -642,7 +690,7 @@ export async function runShoppingAgent(options: RunAgentOptions): Promise<RunAge
       emit({ type: 'tool.started', runId, callId, tool, label: 'Checking quantity offers' });
       const seen = session.offeredPromotions ?? [];
       const report = await basketPromotionReport(db, cart, options.promotionLookup, signal)
-        .then(found => withoutSeenOffers(found, seen), () => null);
+        .then(found => newOffers(found, seen), () => null);
       const status = report?.reports.some(Boolean) ? 'ok' : 'error';
       const summary = status === 'ok' ? 'Checked quantity offers' : 'Published quantity offers were unavailable';
       const durationMs = Date.now() - started;

@@ -134,7 +134,7 @@ export const MATCH_DECLARATION = {
   }
 };
 
-// Batches see different candidates: a batch of 25 search results may hold no real match, and
+// Batches see different candidates: a batch of search results may hold no real match, and
 // Gemini then tends to accept the closest ones. One reading per request, made before any
 // candidate is seen, gives every batch the same standard.
 const READING_RULES = `- wanted: one short sentence: the product a reasonable shopper means by this request in a supermarket, and the variations that still count. A generic product name means the ordinary, plain product. Ordinary variations are brand, package size, variety, how it is cut (whole, sliced, shredded), fat level, fresh, frozen or long-life, origin, label claims such as organic, lactose-free or salted, and the other common forms it is sold in for the same use. Every flavor, type or processing word in the request is part of the wanted product. Never add restrictions the customer did not state.

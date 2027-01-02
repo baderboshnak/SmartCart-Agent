@@ -5,7 +5,8 @@ import { catalogNameWords, searchWords, tokenize, wordMatches } from '@engine/sm
 import type { MatchResults } from '@engine/smartcart-matcher.mjs';
 import { storeKeyOf } from '@/lib/catalog/normalize';
 import { catalogCodesForSupplierCode, supplierSearchHits, type StoreSearchHit } from '@/lib/catalog/supplier-search';
-import { findProductsByCodes, rankCatalogResults } from '@/lib/db/products.repository';
+import { rankCatalogResults } from '@/lib/catalog/search-order';
+import { findProductsByCodes } from '@/lib/db/products.repository';
 import { approvedCatalogMatches } from '@/lib/shopping/substitutions';
 
 // Price lists shorten product names: Shufersal's website sells "נייר טואלט פיור קלין" (brand לילי),

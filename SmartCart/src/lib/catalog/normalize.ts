@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { tokenize } from '@engine/smartcart-search.mjs';
+import { productWords } from '@engine/smartcart-search.mjs';
 import type { CatalogRecord } from '@engine/engine-types.mjs';
+import { sharedBarcode } from './barcodes';
 import { RETAILER_LABELS, type RetailerLabelKey } from './retailer-labels';
+import type { StoreDeal } from './store-deals';
 
 const identifier = z.string().trim().min(1).max(64).refine(value => !value.includes(':'), 'must not contain ":"');
 const twoDecimals = (value: number) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-7;
@@ -32,8 +34,10 @@ export const CatalogRecordSchema = z.object({
   source: z.object({}).loose().optional()
 }).loose();
 
-/** Fields the import adds. They are excluded when original records are read back. */
-export const DERIVED_FIELDS = ['storeKey', 'normalizedName', 'searchTokens', 'catalog', 'dataQuality', 'importedAt', 'updatedAt'] as const;
+/** Fields that SmartCart adds to what the price list says. They are excluded when original records are read back. */
+export const DERIVED_FIELDS = [
+  'storeKey', 'searchTokens', 'catalog', 'dataQuality', 'importedAt', 'updatedAt', 'barcode', 'linked', 'deals', 'website'
+] as const;
 
 /** Exclusion projection that returns exactly the original catalog record. */
 export const CATALOG_RECORD_PROJECTION: Record<string, 0> = {
@@ -43,10 +47,30 @@ export const CATALOG_RECORD_PROJECTION: Record<string, 0> = {
 
 export interface ProductDocument extends CatalogRecord {
   storeKey: string;
-  normalizedName: string;
   searchTokens: string[];
   pricing: CatalogRecord['pricing'] & { listedPriceCents: number };
-  catalog: { sourceFile: string; sourceSha256: string; contentHash: string; inactive?: true };
+  catalog: {
+    sourceFile: string; sourceSha256: string; contentHash: string;
+    /** The store no longer lists it. */
+    inactive?: true;
+    /** Its price is far below every other store's, so it waits for a believable one. */
+    held?: true;
+    /** New or changed, so the lists of all stores must be read side by side again (link-products.ts). */
+    relink?: true;
+  };
+  /** The international barcode of a packaged product, the same in every store. */
+  barcode?: string;
+  /** What the lists of all stores agree on for this product, where this store's own list says something else. */
+  linked?: { name?: string; manufacturer?: string; package?: { quantity: number; unit: string } };
+  /** Sales open to everybody, from the store's published sale list. */
+  deals?: StoreDeal[];
+  /** What the store's own website asked when it was looked up for a customer, where that differs from the lists. */
+  website?: {
+    /** The regular price where the website lists its sales (Rami Levy), or else one pack with any sale (Shufersal). */
+    priceIls: number;
+    deals?: StoreDeal[];
+    checkedAt: Date;
+  };
   dataQuality?: string[];
   importedAt: Date;
   updatedAt: Date;
@@ -60,6 +84,12 @@ export function retailerLabel(retailer: string): string {
 /** Display names are derived from known identifiers. Addresses are never invented. */
 export function storeDisplayName(retailer: string, storeId: string): string {
   return `${retailerLabel(retailer)} · store ${storeId}`;
+}
+
+/** The display name of a store key ("retailer:chain:subchain:store"). */
+export function storeNameOf(storeKey: string): string {
+  const [retailer = storeKey, , , storeId = ''] = storeKey.split(':');
+  return storeDisplayName(retailer, storeId);
 }
 
 export function storeKeyOf(record: Pick<CatalogRecord, 'retailer' | 'chainId' | 'subChainId' | 'storeId'>): string {
@@ -89,9 +119,10 @@ export function contentHash(record: unknown): string {
   return sha256(canonicalJson(record));
 }
 
-export function searchFields(name: string): { normalizedName: string; searchTokens: string[] } {
-  const tokens = tokenize(name);
-  return { normalizedName: tokens.join(' '), searchTokens: [...new Set(tokens)] };
+/** The words that find a product: those of its name and its maker's text, and the maker. */
+function searchTokens(record: CatalogRecord): string[] {
+  const description = record.source?.description;
+  return productWords([record.name, ...(typeof description === 'string' ? [description] : [])], [record.manufacturer?.name ?? '']);
 }
 
 const SUPPORTED_UNITS = new Set(['g', 'kg', 'ml', 'l', 'unit', 'units']);
@@ -106,18 +137,23 @@ function dataQuality(record: CatalogRecord): string[] {
   return flags;
 }
 
+/** The barcode that pairs a packaged product with the other stores'. Goods sold by weight have a number of their own store. */
+export const packageBarcode = (record: CatalogRecord) => record.package.isWeighted ? null : sharedBarcode(record.productCode);
+
 export function toProductDocument(
   record: CatalogRecord,
   meta: { sourceFile: string; sourceSha256: string; now: Date; importedAt?: Date }
 ): ProductDocument {
   const original = structuredClone(record);
   const flags = dataQuality(record);
+  const barcode = packageBarcode(record);
   return {
     ...original,
     storeKey: storeKeyOf(record),
-    ...searchFields(record.name),
+    searchTokens: searchTokens(record),
     pricing: { ...original.pricing, listedPriceCents: Math.round(record.pricing.listedPriceIls * 100) },
-    catalog: { sourceFile: meta.sourceFile, sourceSha256: meta.sourceSha256, contentHash: contentHash(record) },
+    catalog: { sourceFile: meta.sourceFile, sourceSha256: meta.sourceSha256, contentHash: contentHash(record), relink: true },
+    ...(barcode ? { barcode } : {}),
     ...(flags.length ? { dataQuality: flags } : {}),
     importedAt: meta.importedAt ?? meta.now,
     updatedAt: meta.now

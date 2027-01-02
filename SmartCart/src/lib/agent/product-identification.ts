@@ -41,7 +41,7 @@ async function photos(db: Db, offers: CatalogRecord[], signal: AbortSignal): Pro
 }
 
 export async function identifyProduct(db: Db, search: Search, previous: ProductIdentification | undefined,
-  language: Language, signal: AbortSignal): Promise<PendingClarification> {
+  language: Language, signal: AbortSignal, storeKeys?: readonly string[]): Promise<PendingClarification> {
   if (search.reference && !previous?.candidates[search.reference - 1]) {
     throw new ValidationError('Use only a photo number from the previous product search.');
   }
@@ -56,7 +56,7 @@ export async function identifyProduct(db: Db, search: Search, previous: ProductI
   ];
   const reference = search.reference ? previous?.candidates[search.reference - 1] : undefined;
   const referenceWords = new Set(tokenize(reference?.name ?? ''));
-  const results = await Promise.all(criteria.map(({ term }) => findProducts(db, { terms: [term], limit: 260 })));
+  const results = await Promise.all(criteria.map(({ term }) => findProducts(db, { terms: [term], storeKeys, limit: 260 })));
   const matches = new Map<string, { product: CatalogRecord; score: number; base: boolean }>();
   results.forEach(({ products }, index) => {
     const criterion = criteria[index]!;

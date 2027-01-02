@@ -6,7 +6,7 @@
  *   node smartcart-quantity-price.mjs match-results.json shopping-options.json
  *
  * Reads ONLY match-results.matches (never rejected/uncertain products).
- * Uses original pricing.listedPriceIls; ignores unreliable publishedUnitPriceIls.
+ * Uses pricing.listedPriceIls with the running sales; ignores unreliable publishedUnitPriceIls.
  * A weighted product is an ESTIMATE, not a confirmed purchasable offer.
  * This is a single-SKU-per-option evaluator, NOT the full multi-item basket optimizer.
  */
@@ -15,6 +15,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buysSalePackages, containerType, interpretPackage, normalizeRequestedQuantity, parseUnit } from './smartcart-package.mjs';
 import { typicalUnitGrams } from './smartcart-produce-weights.mjs';
+import { packsPrice, weighedPrice } from './smartcart-pack-price.mjs';
 import { assertItemContext, exactStoreKey, hasConfirmedRequirements, offerId } from './smartcart-pipeline-context.mjs';
 import { corroborateRequirement, corroborateSizeRequirement, isKnownBrand, productIdentityConflict } from './smartcart-requirement-evidence.mjs';
 
@@ -107,14 +108,12 @@ function evaluateMatch(match, item, requested, hasSpecifiedQuantity, bound) {
     // NOT necessarily a fixed package size. Calculate a pro-rated estimate only.
     quantityTicks = targetTicks;
     packageCount = null;
-    const denominator = BigInt(packageTicks);
-    const numerator = BigInt(listedCents) * BigInt(targetTicks);
-    totalCents = Number((numerator + denominator / 2n) / denominator);
+    totalCents = weighedPrice(p.pricing, packageTicks, targetTicks).cents;
   } else {
     // Fixed packages: buy enough WHOLE packages, never fractional packs.
     packageCount = Number((BigInt(targetTicks) + BigInt(packageTicks) - 1n) / BigInt(packageTicks));
     quantityTicks = packageTicks * packageCount;
-    totalCents = listedCents * packageCount;
+    totalCents = packsPrice(p.pricing, p.deals, packageCount).cents;
   }
   const mixedOnly = !isWeighted && maxTicks !== null && quantityTicks > maxTicks;
   if (!mixedOnly && (!Number.isSafeInteger(totalCents) || !Number.isSafeInteger(quantityTicks))) {
@@ -164,6 +163,10 @@ function evaluateMatch(match, item, requested, hasSpecifiedQuantity, bound) {
     ...packageAudit,
     ...purchase,
     listedPriceIls: listedPrice,
+    ...(p.pricing.regularPriceIls ? { regularPriceIls: p.pricing.regularPriceIls } : {}),
+    ...(p.pricing.saleEndsAt ? { saleEndsAt: p.pricing.saleEndsAt } : {}),
+    ...(p.pricing.saleLimit ? { saleLimit: p.pricing.saleLimit } : {}),
+    ...(!isWeighted && p.deals?.length ? { deals: p.deals } : {}),
     priceUpdatedAt: p.priceUpdatedAt ?? null,
     snapshotDate: p.snapshotDate ?? null,
     identityStatus: match.identityStatus,

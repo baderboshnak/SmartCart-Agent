@@ -118,7 +118,7 @@ describe('saved checks: which product changes need a new check', () => {
       assert.notEqual(matchProductFingerprint(other), matchProductFingerprint(product), `${label} must change the fingerprint`);
     keeps('a new price', { ...product, pricing: { ...product.pricing, listedPriceIls: product.pricing.listedPriceIls + 2, publishedUnitPriceIls: 9.99 } });
     keeps('new dates and source flags', { ...product, priceUpdatedAt: '2026-12-01T08:00:00', snapshotDate: '2026-12-02', source: { itemType: '0', allowDiscount: false } });
-    keeps('new import fields', { ...product, storeKey: 'x', normalizedName: 'x', searchTokens: ['x'], catalog: { contentHash: 'x' }, dataQuality: ['X'], importedAt: new Date() });
+    keeps('new import fields', { ...product, storeKey: 'x', searchTokens: ['x'], catalog: { contentHash: 'x' }, dataQuality: ['X'], importedAt: new Date() });
     changes('a new name', { ...product, name: `${product.name} 2` });
     changes('another manufacturer', { ...product, manufacturer: { name: 'יצרן אחר', country: 'IL' } });
     changes('a removed manufacturer', { ...product, manufacturer: undefined });
@@ -240,8 +240,7 @@ describe('quantities, packages and prices', () => {
       ...cart,
       calculation: {
         status: 'COMPLETE', itemsVersion: cart.itemsVersion, requestFingerprint: 'x', mode: 'cheapest',
-        itemIds: cart.items.map(item => item.id), result, verification, itemDiagnostics: [],
-        catalog: { snapshotDates: [], priceUpdatedAtRange: { min: null, max: null } }, calculatedAt: new Date(), durationMs: 1
+        itemIds: cart.items.map(item => item.id), result, verification, itemDiagnostics: [], calculatedAt: new Date(), durationMs: 1
       }
     };
     const pinned = { ...priced, selectedStoreKey: STORES.shufersal };

@@ -1,4 +1,4 @@
-import type { EngineItem, ItemContext, PackageInterpretation, RequirementCheck, SellablePackage } from './engine-types.mjs';
+import type { EngineItem, ItemContext, PackageInterpretation, PackDeal, RequirementCheck, SellablePackage } from './engine-types.mjs';
 
 export interface PurchaseOption {
   productId: string;
@@ -18,7 +18,12 @@ export interface PurchaseOption {
   quantityToPurchase: { amount: number; unit: string; normalizedAmount: number; normalizedUnit: string } | null;
   overbuyBase: number | null;
   totalPriceIls: number | null;
+  /** The price of one package (or reference weight) today, and the running sales it is part of. */
   listedPriceIls: number;
+  regularPriceIls?: number;
+  saleEndsAt?: string;
+  saleLimit?: number;
+  deals?: PackDeal[];
   priceUpdatedAt: string | null;
   snapshotDate: string | null;
   identityStatus: string;

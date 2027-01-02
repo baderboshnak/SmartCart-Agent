@@ -2,6 +2,7 @@ import type { Db } from 'mongodb';
 import { z } from 'zod';
 import type { CallModel } from '@engine/smartcart-matcher.mjs';
 import { isKnownBrand } from '@engine/smartcart-requirement-evidence.mjs';
+import { MAX_COMPARED_STORES } from '@/lib/catalog/production-stores';
 import { getOrCreateCart, mutableFields, restoreRemovedItem, saveCart, undoCart } from '@/lib/db/carts.repository';
 import { archiveCart } from '@/lib/db/shopping-memory.repository';
 import { ConflictError, errorMessage, toPublicError, ValidationError } from '@/lib/shared/errors';
@@ -26,6 +27,8 @@ export const UiCartOperationSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('mark_product_unavailable'), itemId, productId: z.string().trim().min(1).max(180) }),
   z.object({ op: z.literal('set_mode'), mode: z.enum(BASKET_CHOICE_MODES) }),
   z.object({ op: z.literal('select_store'), storeKey: z.string().trim().max(120).nullable() }),
+  /** The stores the customer wants to compare. */
+  z.object({ op: z.literal('set_stores'), storeKeys: z.array(z.string().trim().min(1).max(120)).min(1).max(MAX_COMPARED_STORES) }),
   z.object({ op: z.literal('remove_constraint'), itemId, value: z.string().trim().min(1).max(60) }),
   z.object({ op: z.literal('toggle_constraint'), itemId, value: z.string().trim().min(1).max(60) }),
   z.object({ op: z.literal('recalculate') }),
@@ -88,6 +91,8 @@ async function toOperations(db: Db, cart: Cart, operation: UiCartOperation): Pro
       }
       return [{ op: 'select_store', storeKey: operation.storeKey || null }];
     }
+    case 'set_stores':
+      return [operation];
     case 'remove_constraint':
       return [constraintsUpdate(cart, operation.itemId, entries => {
         const next = entries.filter(entry => entry.value !== operation.value);

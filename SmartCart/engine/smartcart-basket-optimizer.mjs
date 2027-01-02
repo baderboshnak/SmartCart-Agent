@@ -13,12 +13,13 @@
  * - Preferences are SOFT, mandatory matching is handled by Step 3.
  * - Each requested item is filled with ONE product. Different SKUs are combined within an item
  *   and store only when no single product fits the requested quantity range.
- * - Prices are catalog snapshots, not live availability or checkout offers.
+ * - Prices are today's list prices with the running sales, not live availability or checkout offers.
  */
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { countsPackages, normalizeAmount, normalizeRequestedQuantity } from './smartcart-package.mjs';
+import { packsPrice, weighedPrice } from './smartcart-pack-price.mjs';
 import { isLooseProduce } from './smartcart-produce-weights.mjs';
 import { assertItemContext, createItemContext, exactStoreKey, hasConfirmedRequirements } from './smartcart-pipeline-context.mjs';
 
@@ -83,7 +84,7 @@ class MinHeap {
 }
 
 function makePackagedProducts(file, store, target, preferences) {
-  const unique = new Map();
+  const products = [];
   for (const o of store.options ?? []) {
     if (!o || o.type !== 'PACKAGED' || (o.status !== 'CALCULATED_FIXED_PACKAGES' &&
         !(o.status === 'MIXED_PACKAGES_ONLY' && target?.maxTicks != null))) continue;
@@ -101,16 +102,30 @@ function makePackagedProducts(file, store, target, preferences) {
       ...o, ticks, baseUnit: perPackage ? 'units' : p.base,
       costCents: toCents(o.listedPriceIls), mask: preferenceMask(o, preferences)
     };
-    if (!Number.isSafeInteger(product.costCents) || product.costCents <= 0) continue;
-    // Same package size and same preferences: a more expensive SKU cannot improve the basket.
-    const key = `${product.ticks}|${product.mask}`;
-    const previous = unique.get(key);
-    if (!previous || product.costCents < previous.costCents ||
-        (product.costCents === previous.costCents && product.productId < previous.productId)) {
-      unique.set(key, product);
-    }
+    if (Number.isSafeInteger(product.costCents) && product.costCents > 0) products.push(product);
   }
-  return [...unique.values()].sort((a,b) => a.costCents-b.costCents || a.productId.localeCompare(b.productId));
+  return products.sort((a,b) => a.costCents-b.costCents || a.productId.localeCompare(b.productId));
+}
+
+/** Same package size and same preferences: a more expensive SKU cannot improve a mix. Expects the cheapest first. */
+function cheapestOfEachSize(products) {
+  const unique = new Map();
+  for (const product of products) {
+    const key = `${product.ticks}|${product.mask}`;
+    if (!unique.has(key)) unique.set(key, product);
+  }
+  return [...unique.values()];
+}
+
+/** What a sale changes in a line: its price without the sale, the deal for several packs, and when the sale ends. */
+function saleFields(price, saleEndsAt) {
+  if (price.cents >= price.regularCents) return {};
+  const endsAt = price.deal ? price.deal.endsAt : saleEndsAt;
+  return {
+    regularLinePriceIls: money(price.regularCents),
+    ...(price.deal ? { deal: price.deal } : {}),
+    ...(endsAt ? { saleEndsAt: endsAt } : {})
+  };
 }
 
 /**
@@ -130,6 +145,8 @@ function weighedVariants(file, store, target, preferences) {
     if (!Number.isSafeInteger(costCents) || costCents <= 0 || !bought || !(bought.normalizedAmount > 0)) continue;
     const mask = preferenceMask(o, preferences);
     const satisfied = satisfiedByMask(preferences, mask);
+    const reference = quantityTicks(o.package?.quantity, o.package?.unit);
+    const sale = reference ? saleFields(weighedPrice(o, reference.ticks, Math.round(bought.normalizedAmount * 1000)), o.saleEndsAt) : {};
     variants.push({
       costCents,
       totalPriceIls: money(costCents),
@@ -153,6 +170,7 @@ function weighedVariants(file, store, target, preferences) {
         priceUpdatedAt: o.priceUpdatedAt,
         snapshotDate: o.snapshotDate,
         linePriceIls: money(costCents),
+        ...sale,
         listedUnitPriceIls: o.listedPriceIls,
         preferencesMet: o.preferencesMet ?? []
       }]
@@ -161,9 +179,10 @@ function weighedVariants(file, store, target, preferences) {
   return variants;
 }
 
-function optionFromPurchases(products, counts, totalTicks, costCents, mask, requested, preferences) {
-  const lines = counts.map((count, index) => ({ p:products[index], count })).filter(r => r.count);
-  const packages = lines.map(({p,count}) => ({
+function optionFromPurchases(purchases, totalTicks, mask, requested, preferences) {
+  const lines = purchases.map(({ p, count }) => ({ p, count, price: packsPrice(p, p.deals, count) }));
+  const costCents = lines.reduce((sum, { price }) => sum + price.cents, 0);
+  const packages = lines.map(({p,count,price}) => ({
     productId: p.productId, productName:p.productName, productCode:p.productCode,
     packageCount:count,
     package: p.package,
@@ -173,7 +192,8 @@ function optionFromPurchases(products, counts, totalTicks, costCents, mask, requ
     requirementChecks: p.requirementChecks,
     priceUpdatedAt: p.priceUpdatedAt,
     snapshotDate: p.snapshotDate,
-    linePriceIls: money(p.costCents*count),
+    linePriceIls: money(price.cents),
+    ...saleFields(price, p.saleEndsAt),
     listedUnitPriceIls:money(p.costCents),
     preferencesMet: p.preferencesMet ?? []
   }));
@@ -230,26 +250,22 @@ function optimizeItemStore(file, store) {
       : { variants:[],reason:'No qualifying fixed-price packages in this store' };
   }
   if (!target) {
-    for (let i=0;i<products.length;i++) {
-      const counts = products.map((_,j) => i===j?1:0);
-      offer(optionFromPurchases(products,counts,products[i].ticks,products[i].costCents,products[i].mask,null,preferences));
-    }
+    for (const p of products) offer(optionFromPurchases([{ p, count: 1 }], p.ticks, p.mask, null, preferences));
     return {variants:[...bestByScore.values()].sort((a,b)=>a.costCents-b.costCents),reason:null};
   }
 
   // One product per item, even when mixing two products would be cheaper: customers read a second
   // product in the store cart as a mistake.
   let overflowed = false;
-  for (const [i,p] of products.entries()) {
+  for (const p of products) {
     const count = Math.ceil(target.ticks / p.ticks);
-    const totalTicks = count * p.ticks, costCents = count * p.costCents;
+    const totalTicks = count * p.ticks;
     if (target.maxTicks !== null && totalTicks > target.maxTicks) continue;
-    if (!Number.isSafeInteger(totalTicks) || !Number.isSafeInteger(costCents)) {
+    if (!Number.isSafeInteger(totalTicks) || !Number.isSafeInteger(packsPrice(p, p.deals, count).regularCents)) {
       overflowed = true;
       continue;
     }
-    const counts = products.map((_,j) => i===j?count:0);
-    offer(optionFromPurchases(products,counts,totalTicks,costCents,p.mask,target,preferences));
+    offer(optionFromPurchases([{ p, count }], totalTicks, p.mask, target, preferences));
   }
   if (bestByScore.size) {
     return {variants:[...bestByScore.values()].sort((a,b)=>a.costCents-b.costCents),reason:null};
@@ -258,20 +274,23 @@ function optimizeItemStore(file, store) {
   // No single product fits the range, so combine products.
   // Unbounded shortest path on (quantity capped to target, satisfied-preferences mask).
   // Cap to target because purchasing more than requested never improves an option.
+  // The search counts one-pack prices; the plans it finds are priced with every sale.
+  const mixed = cheapestOfEachSize(products);
   const initialMask = (1 << preferences.length) - 1;
   const first = { key:`0|${initialMask}`,sum:0,mask:initialMask,totalTicks:0,
-    costCents:0,packages:0,counts:new Array(products.length).fill(0) };
+    costCents:0,packages:0,counts:new Array(mixed.length).fill(0) };
   const heap = new MinHeap(); heap.push(first);
   const best = new Map([[first.key, first]]);
   while (heap.length) {
     const current = heap.pop();
     if (best.get(current.key) !== current) continue;
     if (current.sum >= target.ticks) {
-      offer(optionFromPurchases(products,current.counts,current.totalTicks,current.costCents,current.mask,target,preferences));
+      const purchases = current.counts.flatMap((count, index) => count ? [{ p: mixed[index], count }] : []);
+      offer(optionFromPurchases(purchases, current.totalTicks, current.mask, target, preferences));
       continue;
     }
-    for (let i=0;i<products.length;i++) {
-      const p = products[i];
+    for (let i=0;i<mixed.length;i++) {
+      const p = mixed[i];
       const totalTicks = current.totalTicks + p.ticks;
       if (target.maxTicks !== null && totalTicks > target.maxTicks) continue;
       const costCents = current.costCents + p.costCents;
@@ -450,12 +469,18 @@ function orderedItemFiles(files, request) {
   return [...byIndex.values()].sort((a, b) => a.context.itemIndex - b.context.itemIndex);
 }
 
+/** The best basket of one store for each way of choosing. */
+function choicesOf(variants) {
+  return { cheapest: summaryBasket([...variants].sort(byCheapest)[0]), preferencesFirst: summaryBasket([...variants].sort(byPreferences)[0]) };
+}
+
 /**
  * Accept Step-4 outputs as an ordered array (one file per requested item).
  * Default cheapest: the lowest complete fixed-package basket; fulfilled preferences only
  * break price ties. preferences-first maximizes fulfilled preferences, then minimizes price.
+ * storeKeys names stores that must be reported even when they have none of the items.
  */
-export function optimizeBaskets(itemFiles, {mode=DEFAULT_MODE,request}={}) {
+export function optimizeBaskets(itemFiles, {mode=DEFAULT_MODE,request,storeKeys:comparedKeys=[]}={}) {
   if (!Array.isArray(itemFiles) || !itemFiles.length ||
       itemFiles.some(f => !f || !f.item || !Array.isArray(f.stores))) {
     throw new Error('Provide at least one valid Step-4 shopping-options.json file, one per item.');
@@ -465,7 +490,7 @@ export function optimizeBaskets(itemFiles, {mode=DEFAULT_MODE,request}={}) {
   const groups = groupItems(itemFiles);
   const { budgetIls, budgetExclusive } = itemFiles[0].context ?? {};
   const budgetCents = budgetIls === undefined ? null : toCents(budgetIls) - Number(budgetExclusive === true);
-  const storeKeys = [...new Set(itemFiles.flatMap(f => f.stores.map(s => s.storeKey)))].sort();
+  const storeKeys = [...new Set([...comparedKeys, ...itemFiles.flatMap(f => f.stores.map(s => s.storeKey))])].sort();
   const completeVariants = [], excludedStores = [], storeSummaries = [];
   let cheapestOverBudgetCents = null;
   for (const storeKey of storeKeys) {
@@ -474,7 +499,13 @@ export function optimizeBaskets(itemFiles, {mode=DEFAULT_MODE,request}={}) {
     const groupOffers = groups.map(group => storeGroupOffers(group, available));
     const missingItems = groupOffers.flatMap(group => group.variants.length ? [] : group.failures);
     if (missingItems.length) {
-      excludedStores.push({storeKey,retailer:firstStore.retailer,missingItems});
+      // What the store does have stays comparable with the other stores, product by product.
+      const sold = groupOffers.filter(group => group.variants.length);
+      const partial = sold.length ? combineStore(firstStore, sold.map(group => group.variants)) : [];
+      excludedStores.push({
+        storeKey, retailer: firstStore?.retailer ?? storeKey.split(':')[0], missingItems,
+        ...(partial.length ? { available: choicesOf(partial) } : {})
+      });
       continue;
     }
     const allVariants = combineStore(firstStore, groupOffers.map(group => group.variants));
@@ -492,14 +523,13 @@ export function optimizeBaskets(itemFiles, {mode=DEFAULT_MODE,request}={}) {
       excludedStores.push({
         storeKey, retailer: firstStore.retailer, missingItems: [],
         reason: 'The cheapest confirmed complete basket exceeds the shopping budget.',
-        lowestCompletePriceIls: money(lowestCost)
+        lowestCompletePriceIls: money(lowestCost),
+        available: choicesOf(allVariants)
       });
       continue;
     }
     completeVariants.push(...variants);
-    storeSummaries.push({storeKey,retailer:variants[0].retailer,storeId:variants[0].storeId,
-      cheapest:summaryBasket([...variants].sort(byCheapest)[0]),
-      preferencesFirst:summaryBasket([...variants].sort(byPreferences)[0])});
+    storeSummaries.push({storeKey,retailer:variants[0].retailer,storeId:variants[0].storeId,...choicesOf(variants)});
   }
   const cheapest = [...completeVariants].sort(byCheapest)[0]??null;
   const preferencesFirst = [...completeVariants].sort(byPreferences)[0]??null;
@@ -514,7 +544,7 @@ export function optimizeBaskets(itemFiles, {mode=DEFAULT_MODE,request}={}) {
     settings:{mode,
       pricingField:'pricing.listedPriceIls',weightedAutomaticallyPurchasable:false,looseProducePricing:'estimated weight',
       ...(budgetIls === undefined ? {} : { budgetIls, budgetExclusive: budgetExclusive === true }),
-      note:'All complete baskets are restricted to one exact store. Prices are catalog snapshots, not live availability, promotions, delivery fees or checkout.'},
+      note:'All complete baskets are restricted to one exact store. Prices are list prices with the sales open to everybody, not live availability, club offers, delivery fees or checkout.'},
     requestedItems:itemFiles.map((f,i)=>({itemIndex:i,product:f.item.product,
       requirements:f.item.requirements??[],preferences:f.item.preferences??[],quantity:f.item.quantity,
       ...(f.item.choiceGroup !== undefined ? { choiceGroup: f.item.choiceGroup } : {}),
@@ -612,7 +642,7 @@ export function optimizeSplitBasket(itemFiles, {mode=DEFAULT_MODE,request}={}) {
     stores,
     missingItems,
     overBudget: budgetCents !== null && totalCents > budgetCents,
-    note: 'Each store part is a separate order. Prices are catalog snapshots, not live availability, promotions, delivery fees or checkout.'
+    note: 'Each store part is a separate order. Prices are list prices with the sales open to everybody, not live availability, club offers, delivery fees or checkout.'
   };
 }
 

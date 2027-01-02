@@ -56,7 +56,7 @@ function catalog(records: CatalogRecord[]): Db {
   }) } as unknown as Db;
 }
 const listed = (storeKey: string, productCode: string) =>
-  ({ _id: `${storeKey}:${productCode}`, retailer: storeKey.split(':')[0], productCode, name: 'חלב', package: { isWeighted: false } } as CatalogRecord);
+  ({ _id: `${storeKey}:${productCode}`, retailer: storeKey.split(':')[0], productCode, name: 'חלב', package: { isWeighted: false }, pricing: { listedPriceIls: 7 } } as CatalogRecord);
 
 test('a product Rami Levy leaves out of its answer is out of stock, unless the whole answer is empty', async t => {
   const records = ['7290004131074', '7290000042435'].map(code => listed('rami_levy:7290058140886:001:039', code));

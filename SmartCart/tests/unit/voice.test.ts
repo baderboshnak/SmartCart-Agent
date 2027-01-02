@@ -124,6 +124,21 @@ describe('voice session security', () => {
     assert.deepEqual(schema.required, ['request', 'language']);
   });
 
+  test('speech that is not meant for SmartCart is to be ignored', () => {
+    const config = buildLiveConfig();
+    const instruction = String(config.systemInstruction);
+    assert.equal(config.realtimeInputConfig?.automaticActivityDetection?.startOfSpeechSensitivity, 'START_SENSITIVITY_LOW');
+    assert.ok(instruction.indexOf('# Who is talking to you') < instruction.indexOf('# Shopping'), 'who is spoken to is decided first');
+    assert.match(instruction, /React only to words meant for SmartCart/u);
+    assert.match(instruction, /For everything else stay completely silent: do not call shopping_agent, do not answer/u);
+    // What people said to each other in real sessions, and SmartCart answered.
+    for (const sideTalk of ['מה נשמע?', 'מה אתה עושה עכשיו?', 'ואז הוא נותן לנו את המצרכים ושם אותם בעגלה']) assert.ok(instruction.includes(sideTalk), sideTalk);
+    assert.match(instruction, /Call shopping_agent for everything the customer says to you except/u);
+    assert.doesNotMatch(instruction, /EVERYTHING the customer says/u);
+    const declaration = config.tools?.flatMap(tool => 'functionDeclarations' in tool ? tool.functionDeclarations ?? [] : [])[0];
+    assert.match(String(declaration?.description), /never for words said to someone else/u);
+  });
+
   test('when the voice model cannot tell the language, it uses the chat\'s language, else Hebrew', () => {
     assert.match(String(buildLiveConfig().systemInstruction), /If you cannot tell which language the customer spoke, use Hebrew\.\n/u);
     assert.match(String(buildLiveConfig([], 'ru').systemInstruction), /Speak in Russian for every answer/u);

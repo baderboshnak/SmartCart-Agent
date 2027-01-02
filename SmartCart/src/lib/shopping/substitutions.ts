@@ -2,13 +2,13 @@ import type { Db } from 'mongodb';
 import type { CatalogRecord, ConstraintEvidence, EngineItem, RequirementCheck } from '@engine/engine-types.mjs';
 import { buildQuantityPriceOptions, type PurchaseOption } from '@engine/smartcart-quantity-price.mjs';
 import { containerType, normalizeAmount, normalizeRequestedQuantity } from '@engine/smartcart-package.mjs';
-import { corroborateRequirement, corroborateSizeRequirement, isKnownBrand } from '@engine/smartcart-requirement-evidence.mjs';
-import { catalogNameWords, searchWords, websiteSearchWords, wordMatches } from '@engine/smartcart-search.mjs';
+import { constraintProof, isKnownBrand } from '@engine/smartcart-requirement-evidence.mjs';
+import { catalogNameWords, phraseWords, searchWords, websiteSearchWords, wordMatches, writtenOut } from '@engine/smartcart-search.mjs';
 import type { MatchRelation, MatchResults } from '@engine/smartcart-matcher.mjs';
 import { storeDisplayName, storeKeyOf } from '@/lib/catalog/normalize';
 import { isStoreRetailer } from '@/lib/checkout/types';
 import { supplierProducts } from '@/lib/catalog/supplier-products';
-import { activeStoreKeys, isActiveStore } from '@/lib/catalog/production-stores';
+import { activeStoreKeys, comparedStoreKeys, isActiveStore } from '@/lib/catalog/production-stores';
 import { siteGroup, supplierRanking } from '@/lib/catalog/supplier-search';
 import { findProducts, findProductsByIds } from '@/lib/db/products.repository';
 import { getCachedDecisions } from '@/lib/db/match-cache.repository';
@@ -35,6 +35,8 @@ export interface StoreSubstitute {
   /** Null for products sold by weight: the store weighs them, so the price is an estimate. */
   packageCount: number | null;
   packageLabel: string;
+  /** One package today, or the reference weight of a product sold by weight. */
+  unitPriceIls: number;
   totalPriceIls: number;
   /** Requirements of the line this product does not prove (dropped if the customer picks it). */
   unmetRequirements: string[];
@@ -114,17 +116,10 @@ const storeName = (storeKey: string) => {
 };
 
 function catalogCheck(item: EngineItem, record: CatalogRecord, value: string, type: 'REQUIREMENT' | 'PREFERENCE'): RequirementCheck {
-  const kind = isKnownBrand(value)
-    ? 'BRAND'
-    : item.constraintEvidence?.find(entry => entry.value === value && entry.type === type)?.kind ?? 'OTHER';
-  const size = kind === 'OTHER' ? corroborateSizeRequirement(value, record, item) : null;
-  const proof = size ?? corroborateRequirement(value, record, kind);
-  const source = proof.evidenceSource;
+  const declared = item.constraintEvidence?.find(entry => entry.value === value && entry.type === type)?.kind;
+  const { kind, evidence, evidenceSource: source, result, conflict } = constraintProof(value, record, item, declared);
   const evidenceSource = source === 'NAME' || source === 'MANUFACTURER' || source === 'PACKAGE' ? source : 'NONE';
-  return {
-    requirement: value, kind, evidenceSource, evidence: proof.evidence,
-    result: 'conflict' in proof && proof.conflict ? 'CONTRADICTED' : proof.result
-  };
+  return { requirement: value, kind, evidenceSource, evidence, result: conflict ? 'CONTRADICTED' : result };
 }
 
 /** Approval supplies the product identity. Catalog evidence still decides all constraints. */
@@ -171,7 +166,7 @@ async function substituteStores(db: Db, cart: Cart): Promise<string[]> {
     const keys = [...calculation.result.storeComparisons, ...calculation.result.excludedStores].map(store => store.storeKey);
     if (keys.length) return [...new Set(keys)].sort();
   }
-  return (await findStores(db)).map(store => store._id);
+  return [...comparedStoreKeys(cart) ?? (await findStores(db)).map(store => store._id)];
 }
 
 /** The store a line is bought in now, or the store the customer is looking at. */
@@ -191,7 +186,7 @@ function currentProductIds(cart: Cart, itemId: string): Set<string> {
 
 function queryWords(query: string, words = searchWords): string[] {
   // Numbers stay ("1%" is tokenized as "1"): fat percentages and sizes matter.
-  return [...new Set(words(query).filter(word => (word.length >= 2 || /^\d/u.test(word)) && !STOP_WORDS.has(word)))].slice(0, 8);
+  return [...new Set(words(writtenOut(query)).filter(word => (word.length >= 2 || /^\d/u.test(word)) && !STOP_WORDS.has(word)))].slice(0, 8);
 }
 
 /** Letter words of the customer's query that a product name has. */
@@ -238,8 +233,12 @@ function requestedItem(item: CartItem): CartItem {
 /** How each product relates to the request, from the answers saved when carts were priced. */
 async function savedRelations(db: Db, item: CartItem, records: CatalogRecord[]): Promise<Map<string, MatchRelation>> {
   const itemKey = matchItemKey(engineItemCore(requestedItem(item)), getServerEnv().GEMINI_MODEL);
-  const decisions = await getCachedDecisions(db, records.map(record => matchCacheKey(itemKey, record)));
-  return new Map([...decisions.values()].map(({ productId, decision }) => [productId, decision.relation]));
+  const keys = records.map(record => matchCacheKey(itemKey, record));
+  const decisions = await getCachedDecisions(db, [...new Set(keys)]);
+  return new Map(records.flatMap((record, index) => {
+    const saved = decisions.get(keys[index]!);
+    return saved ? [[record._id, saved.decision.relation] as const] : [];
+  }));
 }
 
 /** The name starts with the whole phrase's product word ("חלב תנובה"), not "body wash with milk". */
@@ -269,7 +268,7 @@ export function isSuggestion(record: CatalogRecord, item: CartItem, relation: Ma
 }
 
 function suggestionPhrases(item: CartItem): string[][] {
-  return [...item.searchTerms, requestedItem(item).product].map(searchWords).filter(words => words.length > 0);
+  return [...item.searchTerms, requestedItem(item).product].map(phraseWords).filter(words => words.length > 0);
 }
 
 /** What the product is, without brand and size: "גבינת מוצרלה מגורדת 200 גרם יורו" -> "גבינת מוצרלה". */
@@ -367,6 +366,7 @@ export async function itemSubstitutes(db: Db, cart: Cart, input: { itemId: strin
       packageCount: option.type === 'WEIGHTED' ? null : option.packageCount,
       packageLabel: option.type === 'WEIGHTED'
         ? `${option.quantityToPurchase!.amount} ${option.quantityToPurchase!.unit}` : `${option.package.quantity} ${option.package.unit}`,
+      unitPriceIls: option.listedPriceIls,
       totalPriceIls: option.totalPriceIls!,
       unmetRequirements: unmetRequirements(item, record),
       preferencesMet: option.preferencesMet,

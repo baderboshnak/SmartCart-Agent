@@ -275,6 +275,16 @@ export function corroborateRequirement(value, product, kind = 'OTHER') {
   return fromName ? confirmed('MET', fromName) : unknown();
 }
 
+/**
+ * What the product's size, name or maker says about one requirement or preference. No product is
+ * accepted unless this is MET for every requirement, whatever Gemini answers.
+ */
+export function constraintProof(value, product, item, declaredKind = 'OTHER') {
+  const kind = isKnownBrand(value) ? 'BRAND' : declaredKind;
+  const size = kind === 'OTHER' ? corroborateSizeRequirement(value, product, item) : null;
+  return { kind, ...(size ?? corroborateRequirement(value, product, kind)) };
+}
+
 export function evidenceInSource(product, source, evidence) {
   if (source === 'PACKAGE') {
     const pkg = product.package;

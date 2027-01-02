@@ -146,10 +146,22 @@ describe('30. recipe ingredient plans', () => {
     assert.deepEqual(ingredients[0]!.searchTerms, ['קמח']);
   });
 
-  test('explicit servings must be stated; otherwise they are marked as assumed', () => {
-    assert.throws(() => validateRecipePlan({ ...plan, requestText: 'I want to make pizza' }, 'I want to make pizza'), /ASSUMED/u);
-    assert.doesNotThrow(() => validateRecipePlan({ ...plan, requestText: 'I want to make pizza', servingsSource: 'ASSUMED' }, 'I want to make pizza'));
-    assert.doesNotThrow(() => validateRecipePlan({ ...plan, requestText: 'pizza for four people' }, 'pizza for four people'));
+  const savedAs = (requestText: string, servings: number, latestMessage?: string) =>
+    validateRecipePlan({ ...plan, requestText, servings, servingsSource: 'EXPLICIT' }, requestText, [], undefined, latestMessage).plan.servingsSource;
+
+  test('servings are explicit only when the customer stated them; an estimate is saved as assumed', () => {
+    assert.equal(savedAs('pizza for four people', 4), 'EXPLICIT');
+    assert.equal(validateRecipePlan({ ...plan, servingsSource: 'ASSUMED' }, plan.requestText).plan.servingsSource, 'ASSUMED');
+    // A price, a percentage or a product amount is not a headcount.
+    for (const requestText of ['I want to make pizza', 'pizza under ₪50', 'pizza, budget 50 shekels', 'תבנה לי סל קניות לשבוע בתקציב של 200 שקל',
+      'פיצה עם גבינה 28%', 'פיצה עם 200 גרם מוצרלה']) assert.equal(savedAs(requestText, 4), 'ASSUMED', requestText);
+    assert.equal(savedAs('הצע גרסה ביתית למנה', 4, 'לקנות: גבינת מוצרלה מגורדת 200 גרם'), 'ASSUMED');
+  });
+
+  test('a headcount that differs from the one the customer gave is refused, never saved as an estimate', () => {
+    for (const requestText of ['pizza for 4', 'pizza for four people', 'pizza 4people', 'pizza for 4-7', 'פיצה ל4', 'ארוחת ערב לארבעה אנשים', '4 מנות פיצה',
+      'عشاء ل٤ أشخاص', 'пицца на четверых', 'pizza for 4 under ₪50']) assert.throws(() => savedAs(requestText, 6), /6 servings is not stated/u, requestText);
+    assert.throws(() => savedAs('homemade pizza', 6, 'homemade, for 4'), /6 servings is not stated/u, 'the answer states the headcount');
   });
 
   test('rejects invented constraints, invalid quantities, non-Hebrew search terms and empty plans', () => {
@@ -205,7 +217,6 @@ describe('30. recipe ingredient plans', () => {
     for (const requestText of ['ארוחת ערב לארבעה אנשים', 'لأربعة أشخاص عشاء', 'dinner for four']) {
       assert.doesNotThrow(() => validateRecipePlan({ ...plan, requestText, servings: 4, servingsSource: 'EXPLICIT' }, requestText), requestText);
     }
-    assert.throws(() => validateRecipePlan({ ...plan, requestText: 'ארוחת ערב', servings: 4, servingsSource: 'EXPLICIT' }, 'ארוחת ערב'), /ASSUMED/u);
   });
 
   test('quantities are bounded and well-formed', () => {

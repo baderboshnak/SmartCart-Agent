@@ -108,6 +108,7 @@ const stepTitles: Record<string, string | undefined> = {
   'agent.timing': 'Time spent on the request',
   'tool.started': 'Tool started',
   'tool.completed': 'Tool finished',
+  'pipeline.prepare.started': 'Checking products while Gemini plans',
   'pipeline.search.completed': 'Catalog search completed',
   'pipeline.match.completed': 'Product matching completed',
   'pipeline.price.completed': 'Package pricing completed',
@@ -202,6 +203,7 @@ const toolPhases: Record<string, string | undefined> = {
   setShoppingMode: 'Updating the cart',
   setBudget: 'Updating the cart',
   selectStore: 'Updating the cart',
+  setComparedStores: 'Changing the compared stores',
   clearCart: 'Updating the cart',
   compareStores: 'Comparing stores',
   explainRecommendation: 'Explaining the recommendation'

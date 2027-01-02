@@ -15,7 +15,7 @@ import type { ProductLink } from '@/lib/checkout/types';
 import type { Cart } from '@/lib/shared/types';
 import type { Basket, BasketResult } from '@engine/smartcart-basket-optimizer.mjs';
 import type { QuantityPriceOptions } from '@engine/smartcart-quantity-price.mjs';
-import { applyBasketStock } from '@/lib/shopping/basket-stock';
+import { applyBasketStock, checkBasketStock } from '@/lib/shopping/basket-stock';
 
 const product = (productCode: string | null, packageCount: number) => ({ productCode, productName: `name ${productCode}`, packageCount });
 
@@ -209,6 +209,22 @@ test('pricing replaces an out-of-stock choice using only confirmed offers for th
   assert.equal(affected.bestFixedPackage, confirmed);
   assert.deepEqual(unaffected.options, [unknown]);
   assert.deepEqual(unchecked.options, [confirmed]);
+});
+
+test('Rami Levy is asked about every fitting product, and a long list leaves no line out', async () => {
+  const nothingShown = { storeComparisons: [], excludedStores: [] } as unknown as BasketResult;
+  const asked = async (retailer: string, lines: number, options: number) => {
+    const files = Array.from({ length: lines }, (_, line) => ({ stores: [{ retailer, options: Array.from({ length: options }, (_, place) => ({ productId: `${line}:${place}` })) }] }));
+    let ids: string[] = [];
+    await checkBasketStock({} as Db, nothingShown, files as unknown as QuantityPriceOptions[], async (_, products) => { ids = products; return {}; });
+    return ids;
+  };
+  assert.equal((await asked('rami_levy', 2, 45)).length, 90);
+  const long = await asked('rami_levy', 30, 50);
+  assert.equal(long.length, 400);
+  assert.deepEqual(new Set(long.slice(0, 30).map(id => id.split(':')[1])), new Set(['0']), 'the cheapest of every line comes first');
+  assert.equal(new Set(long.map(id => id.split(':')[0])).size, 30);
+  assert.equal((await asked('shufersal', 20, 50)).length, 24);
 });
 
 test('a stale calculation cannot be sent', () => {

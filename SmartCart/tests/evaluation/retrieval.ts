@@ -4,10 +4,10 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { CatalogRecord } from '@engine/engine-types.mjs';
 import { buildCatalog, searchCatalog, tokenize } from '@engine/smartcart-search.mjs';
-import { buildSearchFilter, findProducts, MAX_SEARCH_LIMIT, rankCatalogResults, searchPhrases } from '@/lib/db/products.repository';
+import { rankCatalogResults } from '@/lib/catalog/search-order';
+import { buildSearchFilter, findProducts, MAX_SEARCH_LIMIT, searchPhrases } from '@/lib/db/products.repository';
 import { COLLECTIONS, collections } from '@/lib/db/mongodb';
 import { INDEX_DEFINITIONS } from '@/lib/db/indexes';
-import { ITEM_CANDIDATE_LIMIT } from '@/lib/shopping/search';
 import { storeKeyOf, toProductDocument } from '@/lib/catalog/normalize';
 import { errorMessage } from '@/lib/shared/errors';
 import { catalogFixture, catalogFixtureSha256 } from '../helpers/fixtures';
@@ -21,7 +21,7 @@ type Scope = {
   ambiguous?: RegExp;
   brandProof?: RegExp;
   limit?: number;
-  rankTerms?: string[];
+  details?: string[];
   storeKeys?: string[];
   experiment?: boolean;
 };
@@ -49,7 +49,7 @@ const scopes: Scope[] = [
   { title: 'שיבולת שועל', terms: ['שיבולת שועל'], positive: /^(?:ש[י]?בולת שועל|שבולת שועל|קוואקר|קואקר)|(?:פתיתי|פתית[.])\s*ש[י]?בולת שועל/u,
     exclude: /משקה|מופחת שומן|גרנולה|עוגיות|חטיף|קמח|לחם|שוקולד/u },
   { title: 'חלב 3% עם חלון של 8 תוצאות', terms: ['חלב'], positive: /(?:^|\s)חלב\s*.*(?:^|[^\d.])3\s*%/u,
-    exclude: /שוקולד|אבקה|משקה|סמורס|טירמיסו|מרוכז|גבינה|תחליף|סויה|שוקו|מעדן|קרום|יוגורט/u, limit: 8, rankTerms: ['3%'] },
+    exclude: /שוקולד|אבקה|משקה|סמורס|טירמיסו|מרוכז|גבינה|תחליף|סויה|שוקו|מעדן|קרום|יוגורט/u, limit: 8, details: ['3%'] },
   { title: 'ביצים 12 יחידות ברמי לוי', terms: ['ביצים'], positive: twelveEggs,
     exclude: eggProducts, storeKeys: ['rami_levy:7290058140886:001:039'] }
 ];
@@ -136,15 +136,15 @@ export async function runRetrieval(): Promise<EvaluationSection> {
       }, async () => {
         const inScope = (product: CatalogRecord) => !scope.storeKeys || scope.storeKeys.includes(storeKeyOf(product));
         const reference = records.filter(product => inScope(product) && relevance(scope, product) === 'relevant');
-        const limit = scope.limit ?? ITEM_CANDIDATE_LIMIT;
+        const limit = scope.limit ?? MAX_SEARCH_LIMIT;
         const start = performance.now();
         const fromRepository = isolated && !mongoError ? await findProducts(isolated.db, {
-          terms: scope.terms, rankTerms: scope.rankTerms, limit, storeKeys: scope.storeKeys
+          terms: scope.terms, details: scope.details, limit, storeKeys: scope.storeKeys
         }) : undefined;
         const referenceStart = performance.now();
         const unbounded = searchCatalog(catalog, { searchTerms: scope.terms }).results.filter(inScope);
         const candidates = fromRepository?.products ?? (unbounded.length > limit
-          ? rankCatalogResults(unbounded, [...scope.terms, ...(scope.rankTerms ?? [])]).slice(0, limit) : unbounded);
+          ? rankCatalogResults(unbounded, scope.terms, scope.details).slice(0, limit) : unbounded);
         const searchExecutionMs = fromRepository ? referenceStart - start : performance.now() - start;
         const mongoExplain = fromRepository && isolated ? await collections.products(isolated.db)
           .find(buildSearchFilter(searchPhrases(scope.terms), scope.storeKeys)).sort({ _id: 1 }).limit(limit).explain('executionStats') : undefined;
@@ -206,7 +206,7 @@ export async function runRetrieval(): Promise<EvaluationSection> {
     component: 'independent catalog labels', status: !reviewed.length ? 'skip' : reviewed.some(row => row.relevance !== row.classifiedAs) ? 'fail' : 'pass',
     expected: auditedLabels, actual: reviewed
   });
-  const ordinary = cases.filter(row => (row.actual as { limit?: number } | undefined)?.limit === ITEM_CANDIDATE_LIMIT && row.metrics && !row.metrics.aliasExperiment);
+  const ordinary = cases.filter(row => (row.actual as { limit?: number } | undefined)?.limit === MAX_SEARCH_LIMIT && row.metrics && !row.metrics.aliasExperiment);
   const sum = (field: string) => ordinary.reduce((total, row) => total + Number(row.metrics?.[field] ?? 0), 0);
   const cheapest = ordinary.flatMap(row => {
     const status = (row.actual as { cheapestRetrieved?: boolean | null } | undefined)?.cheapestRetrieved;
@@ -224,7 +224,7 @@ export async function runRetrieval(): Promise<EvaluationSection> {
       retrievalPolicy: {
         fields: ['product.name', 'searchTokens', 'storeKey'],
         terms: 'All tokens in a phrase; alternative phrases are ORed. Four or more characters also match token prefixes.',
-        order: 'Ascending offer ID', defaultLimit: ITEM_CANDIDATE_LIMIT, repositoryMaximum: MAX_SEARCH_LIMIT,
+        order: 'Likely products first, then the price per kilo, litre or piece', repositoryMaximum: MAX_SEARCH_LIMIT,
         configuredIndexes: INDEX_DEFINITIONS.filter(index => index.collection === COLLECTIONS.products).map(index =>
           ({ name: index.options.name, key: index.key, purpose: index.purpose }))
       } },

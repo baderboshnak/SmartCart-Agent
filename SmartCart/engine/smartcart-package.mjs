@@ -137,6 +137,8 @@ const milk = /(?<!\p{L})(?:חלב|milk)(?!\p{L})/u;
 const smallDrink = /בירה|קולה|ספרייט|פאנטה|שוופס|פפסי|אנרגיה|(?<!\p{L})(?:מיץ(?!\s+לימון)|נקטר|משקה|שוקו|תה|קפה)(?!\p{L})|beer|cola|coke|sprite|fanta|pepsi|energy|(?<!\p{L})(?:juice|nectar|drink|iced tea|iced coffee)(?!\p{L})/u;
 const frozen = /קפוא|מוקפא|סנפרוסט|frozen/u;
 const paperRoll = /טואלט|מגבת|מגבות|toilet|towel/u;
+// "יוגורט פרו 20 גרם חלבון" holds 20 grams of protein. Its own weight is another number.
+const nutrientAmount = new RegExp(String.raw`${number}\s*(?:mg|מ"ג|מג|${alternatives(unitGroups[0].aliases)})\s*(?:של\s+)?(?:חלבון|סיבים|סוכר(?!יות|ים)|סוכרים|שומן|פחמימות|קפאין|נתרן|protein|fib(?:er|re)|sugar|fat|carbs|caffeine)(?!\p{L})`, 'gu');
 const weightedWording = /במשקל|לפי משקל|\b(?:sold|priced) by weight\b|\bper\s+(?:kg|kilograms?)\s*$|(?:^|[\s/])ל\s*-?\s*ק"?ג\s*$/u;
 
 function numeric(value) {
@@ -203,7 +205,8 @@ function impliedContainerCount(container, title, item, structured, facts) {
 }
 
 function nameFacts(name, item, structured) {
-  const title = normalizedText(name);
+  // Blanks keep every other match at its place in the name.
+  const title = normalizedText(name).replace(nutrientAmount, amount => ' '.repeat(amount.length));
   const entries = [];
   const occupied = [];
   const packSize = packWordSize(title);

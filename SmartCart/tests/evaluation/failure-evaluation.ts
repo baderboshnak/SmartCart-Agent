@@ -298,7 +298,7 @@ export async function runFinalResponses(): Promise<EvaluationSection> {
     const [headline, purchase, disclaimer] = observed.text.split('\n');
     assert.equal(headline, `${fixtureStore}: ₪14.4 for 1 item(s), 0/0 preferences met.`);
     assert.equal(purchase, `• milk: 2 × ${fixtureName} — ₪14.4`);
-    assert.equal(disclaimer, 'Prices are catalog snapshots, not live checkout prices.');
+    assert.equal(disclaimer, 'Sales are included. The store sets the final price at checkout.');
   });
 
   function verifyMissing(observed: Answer) {
@@ -307,11 +307,13 @@ export async function runFinalResponses(): Promise<EvaluationSection> {
     assert.equal(observed.basketStatus, 'NO_COMPLETE_BASKET');
     assert.deepEqual(observed.missing, ['mozzarella']);
     assert.match(observed.text, /missing: mozzarella/iu);
-    assert.doesNotMatch(observed.text, /₪/u);
+    // The only price is for the product the store has, and the answer says it isn't the whole list.
+    assert.deepEqual(observed.text.match(/₪[\d.]+/gu), ['₪14.4']);
+    assert.match(observed.text, /₪14\.4 for 1 of 2 products/iu);
   }
-  await verify('missing-fallback', 'List the unavailable ingredient in the deterministic fallback', noBasketInput, 'No complete basket, mozzarella missing and no payable total',
+  await verify('missing-fallback', 'List the unavailable ingredient in the deterministic fallback', noBasketInput, 'No complete basket, mozzarella missing and a price for the available product only',
     () => answer('', 'missing'), verifyMissing);
-  await verify('false-availability', 'Reject a final answer claiming a missing ingredient is available', noBasketInput, 'No complete basket, mozzarella missing and no payable total',
+  await verify('false-availability', 'Reject a final answer claiming a missing ingredient is available', noBasketInput, 'No complete basket, mozzarella missing and a price for the available product only',
     () => answer('Milk and mozzarella confirmed in store 039 for ₪14.40.', 'missing'), verifyMissing);
 
   function verifyBudget(observed: Answer) {
@@ -321,7 +323,7 @@ export async function runFinalResponses(): Promise<EvaluationSection> {
     assert.equal(observed.basketStatus, 'NO_COMPLETE_BASKET');
     assert.equal(observed.cheapestOverBudgetIls, 14.4);
     assert.doesNotMatch(observed.text, /₪9\.90/u, 'The answer quotes a fabricated under-budget total.');
-    assert.match(observed.text, /no single store|exceed|over budget/iu);
+    assert.match(observed.text, /no single store|exceed|over (?:your )?budget/iu);
   }
   await verify('budget-fallback', 'Avoid quoting a payable total when the fixed budget is impossible', budgetInput, 'No feasible basket. Cheapest confirmed total in the optimizer is ₪14.40.',
     () => answer('', 'budget'), verifyBudget);

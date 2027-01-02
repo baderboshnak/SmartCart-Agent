@@ -8,8 +8,8 @@ const split: NonNullable<CartView['split']> = {
   savingIls: 25, preferencesSatisfied: 0, preferencesPossible: 0, lines: []
 };
 const stores: CartView['stores'] = [{
-  storeKey: 'shufersal:a', storeName: 'Shufersal', complete: true, cheapestTotalIls: 100, preferencesFirstTotalIls: 100,
-  preferencesFirstSatisfied: 0, preferencesPossible: 0, isRecommended: true, isSelected: false, missingItems: [], note: null
+  storeKey: 'shufersal:a', storeName: 'Shufersal', complete: true, pricesFrom: null, cheapestTotalIls: 100, preferencesFirstTotalIls: 100,
+  preferencesFirstSatisfied: 0, preferencesPossible: 0, isRecommended: true, isSelected: false, missingItems: [], available: null, sharedTotalIls: null, note: null
 }];
 const fees = { shufersal: { amountIls: 35.9, sourceUrl: '' }, rami_levy: { amountIls: 35.9, sourceUrl: '' } };
 

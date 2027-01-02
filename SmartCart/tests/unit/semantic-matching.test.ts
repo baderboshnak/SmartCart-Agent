@@ -203,7 +203,7 @@ describe('semantic decisions through pricing and the basket', () => {
 });
 
 describe('one reading of the request for every batch', () => {
-  const milkOffers = Array.from({ length: 60 }, (_, index) => offer(`milk-${index}`, `חלב ${index % 3 === 0 ? '3%' : '1%'} 1 ליטר`, 1, 'l', 6 + index / 100));
+  const milkOffers = Array.from({ length: 60 }, (_, index) => offer(`milk-${index}`, `חלב ${index % 3 === 0 ? '3%' : '1%'} 1 ליטר ${index}`, 1, 'l', 6 + index / 100));
 
   test('the request is read once before any candidate, and every batch gets the same reading', async () => {
     const prompts: string[] = [];
@@ -234,6 +234,26 @@ describe('one reading of the request for every batch', () => {
     readingPrompts.length = 0;
     await matchItemCandidates(item('חלב'), milkOffers.slice(0, 5), { db: null, callModel, model, batchSize: 25 });
     assert.equal(readingPrompts.length, 0);
+  });
+
+  test('by default 12 products go in one call, and the calls of an item run side by side', async () => {
+    const sizes: number[] = [];
+    let running = 0;
+    let peak = 0;
+    const callModel: CallModel = async ({ prompt, declaration }) => {
+      if (declaration.name === READING_DECLARATION.name) return { wanted: 'Plain milk.', notWanted: [] };
+      const batch = promptCandidates(prompt);
+      sizes.push(batch.length);
+      peak = Math.max(peak, ++running);
+      await new Promise(resolve => setImmediate(resolve));
+      running--;
+      return { decisions: batch.map(row => answer(row, 'SAME_PRODUCT')) };
+    };
+    const offers = Array.from({ length: 40 }, (_, index) => offer(`default_${index}`, `חלב ${index} 1 ליטר`, 1, 'l', 6));
+    const outcome = await matchItemCandidates(item('חלב'), offers, { db: null, callModel, model: 'default-batches' });
+    assert.deepEqual(sizes, [12, 12, 12, 4]);
+    assert.equal(peak, 4);
+    assert.equal(outcome.results.matches.length, 40);
   });
 
   test('without a usable reading each batch reads the request itself, as before', async () => {

@@ -43,7 +43,19 @@ export const INDEX_DEFINITIONS: IndexDefinition[] = [
     collection: COLLECTIONS.products,
     key: { productCode: 1 },
     options: { name: 'product_code' },
-    purpose: 'The same barcode across stores.'
+    purpose: 'Products by the code of their store.'
+  },
+  {
+    collection: COLLECTIONS.products,
+    key: { barcode: 1 },
+    options: { name: 'barcode', sparse: true },
+    purpose: 'The same packaged product in the lists of all stores.'
+  },
+  {
+    collection: COLLECTIONS.products,
+    key: { 'catalog.relink': 1 },
+    options: { name: 'waiting_for_linking', sparse: true },
+    purpose: 'New and changed products whose lists must be read side by side again.'
   },
   {
     collection: COLLECTIONS.stores,
@@ -98,12 +110,6 @@ export const INDEX_DEFINITIONS: IndexDefinition[] = [
     key: { expiresAt: 1 },
     options: { name: 'match_cache_ttl', expireAfterSeconds: 0 },
     purpose: 'Cached matcher decisions expire after 14 days.'
-  },
-  {
-    collection: COLLECTIONS.matchCache,
-    key: { productId: 1 },
-    options: { name: 'match_cache_product' },
-    purpose: 'Invalidate cached decisions for a changed product.'
   },
   {
     collection: COLLECTIONS.storeSessions,

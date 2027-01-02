@@ -1,4 +1,4 @@
-import type { BasketProductLine } from '@engine/smartcart-basket-optimizer.mjs';
+import type { BasketItemLine, BasketProductLine } from '@engine/smartcart-basket-optimizer.mjs';
 import { containerType, interpretPackage, normalizeAmount, normalizeRequestedQuantity, parseUnit } from '@engine/smartcart-package.mjs';
 import { isLooseProduce, typicalUnitGrams } from '@engine/smartcart-produce-weights.mjs';
 import { QUANTITY_UNITS, type CartItem, type Quantity, type QuantityUnit } from '@/lib/shared/types';
@@ -31,6 +31,34 @@ export function editableQuantityUnit(unit: string): QuantityUnit | undefined {
   const normalized = containerType(unit) ??
     (measure?.factor === 1000 ? (measure.base === 'g' ? 'kg' : 'l') : measure?.base ?? unit);
   return QUANTITY_UNITS.find(option => option === normalized);
+}
+
+/** How much of the requested unit one package holds. Undefined when the line is weighed or mixes products. */
+export function packageStepOf(line: Pick<BasketItemLine, 'requestedQuantity' | 'purchasedQuantity' | 'packageCount' | 'products'>): number | undefined {
+  const [product, another] = line.products;
+  const one = normalizeAmount(1, line.requestedQuantity.unit);
+  if (!product || another || product.package.isWeighted || !line.packageCount || line.purchasedQuantity.unit !== one?.base) return undefined;
+  return line.purchasedQuantity.amount / line.packageCount / one.amountBase;
+}
+
+/** What − and + change when there is no package to count: everything not listed goes by one. */
+const NATURAL_STEPS: Partial<Record<QuantityUnit, number>> = { kg: 0.5, g: 100, ml: 250 };
+
+/**
+ * The amounts that − and + lead to: one package less or more than the store basket has, so each press
+ * changes what is bought. `less` is null when nothing would be left.
+ */
+export function quantitySteps(quantity: Quantity, packageStep?: number): { less: EditedQuantity | null; more: EditedQuantity } | null {
+  if (quantity.unit === 'unspecified') return { less: null, more: { amount: 2, unit: 'pack' } };
+  const unit = editableQuantityUnit(quantity.unit);
+  const one = unit && normalizeAmount(1, unit);
+  const amount = normalizeAmount(quantity.amount, quantity.unit);
+  if (!unit || !one || !amount) return null;
+  const step = packageStep ?? NATURAL_STEPS[unit] ?? 1;
+  const steps = amount.amountBase / one.amountBase / step;
+  const full = Math.ceil(steps - 1e-6);
+  const at = (count: number): EditedQuantity => ({ amount: Math.round(count * step * 1000) / 1000, unit });
+  return { less: full > 1 ? at(full - 1) : null, more: at((packageStep ? full : Math.floor(steps + 1e-6)) + 1) };
 }
 
 function unmatchedUnits(item: QuantityItem): QuantityUnit[] {

@@ -4,7 +4,7 @@ import type { CatalogRecord, EngineItem } from '@engine/engine-types.mjs';
 import type { MatchDecision } from '@engine/smartcart-matcher.mjs';
 import { countRecentRuns, createAgentRun, finishAgentRun, getAgentRun } from '@/lib/db/agent-runs.repository';
 import { CART_HISTORY_LIMIT, getCart, getOrCreateCart, mutableFields, restoreRemovedItem, saveCart, undoCart } from '@/lib/db/carts.repository';
-import { invalidateProducts, saveCachedDecisions } from '@/lib/db/match-cache.repository';
+import { saveCachedDecisions } from '@/lib/db/match-cache.repository';
 import { collections } from '@/lib/db/mongodb';
 import {
   acquireRunLock, appendMessages, authenticateSession, createSession, MAX_STORED_MESSAGES, releaseRunLock, updateSessionState
@@ -13,7 +13,7 @@ import { ConflictError, RateLimitError, UnauthorizedError } from '@/lib/shared/e
 import type { Cart, ChatMessage } from '@/lib/shared/types';
 import { applyCartOperations } from '@/lib/shopping/cart-ops';
 import { engineItemCore } from '@/lib/shopping/engine-items';
-import { matchCacheKey, matchItemCandidates, matchItemKey, matchProductFingerprint } from '@/lib/shopping/matching';
+import { matchCacheKey, matchItemCandidates, matchItemKey } from '@/lib/shopping/matching';
 import { readSessionCookie, requireSession, sessionCookieHeader } from '@/lib/server/session-cookie';
 import { fixtureSearch, referenceItems } from '../helpers/fixtures';
 import { createFakeMatcher, MATCHING_CODES } from '../helpers/fake-models';
@@ -224,7 +224,7 @@ describe('sessions, carts and runs in MongoDB', { skip: databaseSkipReason }, ()
     assert.equal(await countRecentRuns(testDb.db, session._id, 60_000), 1);
   });
 
-  test('matcher decisions are cached in MongoDB, reused without model calls, and invalidated per product', async () => {
+  test('matcher decisions are cached in MongoDB and reused without model calls', async () => {
     const [milk] = referenceItems();
     const candidates = fixtureSearch(['חלב']).slice(0, 40);
     const first = createFakeMatcher();
@@ -255,7 +255,6 @@ describe('sessions, carts and runs in MongoDB', { skip: databaseSkipReason }, ()
     const fifth = createFakeMatcher();
     const partial = await matchItemCandidates(engineItemCore(milk!), [changedProduct, ...candidates.slice(1)], { db: testDb.db, callModel: fifth.callModel, model: 'fake-model', batchSize: 20 });
     assert.equal(partial.cachedDecisions, candidates.length - 1, 'a changed product is re-evaluated');
-    assert.ok(await invalidateProducts(testDb.db, [candidates[1]!._id]) >= 1);
   });
 
   test('decisions saved by the previous matcher are not reused, even under a current key', async () => {
@@ -267,8 +266,7 @@ describe('sessions, carts and runs in MongoDB', { skip: databaseSkipReason }, ()
     const legacy = { id: condensed._id, status: 'MATCH', reason: 'Condensed milk is a form of milk.', identityStatus: 'MATCH', requirementChecks: [], preferencesMet: [] };
     const now = new Date();
     const saved = (itemKey: string) => ({
-      _id: matchCacheKey(itemKey, condensed), productId: condensed._id, itemKey, productHash: matchProductFingerprint(condensed),
-      model: 'fake-model-v2', decision: legacy as unknown as MatchDecision, createdAt: now, expiresAt: new Date(now.getTime() + 60_000)
+      _id: matchCacheKey(itemKey, condensed), itemKey, model: 'fake-model-v2', decision: legacy as unknown as MatchDecision, createdAt: now, expiresAt: new Date(now.getTime() + 60_000)
     });
     const currentKey = matchItemKey(item, 'fake-model-v2');
     // One copy under its own v2 key, and one under today's key, as if a version bump had been forgotten.

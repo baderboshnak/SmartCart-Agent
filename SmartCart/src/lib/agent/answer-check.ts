@@ -1,5 +1,10 @@
-import { detectLanguage, type Language } from '@/lib/i18n/language';
+import { comparedStoreKeys, PRODUCTION_STORES } from '@/lib/catalog/production-stores';
+import type { RetailerLabelKey } from '@/lib/catalog/retailer-labels';
+import { detectLanguage, LANGUAGES, type Language } from '@/lib/i18n/language';
+import { messages } from '@/lib/i18n/messages';
+import { escapeRegex } from '@/lib/shared/escape-regex';
 import type { Cart, StoreDocument } from '@/lib/shared/types';
+import { listCoverage } from '@/lib/shopping/list-coverage';
 import { availableSplit, isCalculationFresh, shownBaskets } from '@/lib/shopping/optimizer';
 
 /**
@@ -22,10 +27,23 @@ const STOCK_CLAIM = /\bguaranteed\b|\bin stock (?:right )?now\b|\bavailable righ
 // "אינו זמין כרגע במלאי" about a product SmartCart only failed to recognise is just as untrue.
 const OUT_OF_STOCK_CLAIM = /(?<!\p{L})(?:(?:לא|אינו|אינה|אינם|אינן|איננו|איננה|אין)\s+(?:(?!אם\s)\p{L}+\s+){0,3}במלאי|אזלו?|אזלה)(?!\p{L})|\bout of stock\b|\bsold out\b|\b(?:not|isn['’]t|aren['’]t) (?:currently )?in stock\b|(?:غير متوفرة?|نفدت?|نفذت?) (?:حاليا |حالياً )?(?:في|من) المخزون|нет в наличии|распродан/iu;
 const ADDED_CLAIM = /(?:^|[^\p{L}])added\b|הוספתי|הוספנו|أضفت|أضفنا/iu;
-const CHAINS = [
-  { retailer: 'shufersal', name: /shufersal|שופרסל|شوفرسال/iu },
-  { retailer: 'rami_levy', name: /rami\s?levy|רמי לוי|رامي ليفي/iu }
-];
+// The chains SmartCart offers, by their names in every language. Hebrew and Arabic attach prefixes ("בוויקטורי").
+const CHAINS = PRODUCTION_STORES.map(storeKey => {
+  const retailer = storeKey.split(':')[0]!;
+  const names = new Set(LANGUAGES.map(language => messages[language].retailerNames[retailer as RetailerLabelKey]));
+  const anyName = [...names].map(name => escapeRegex(name).replace(/ /gu, '\\s?')).join('|');
+  return { retailer, name: new RegExp(`(?<!\\p{L})[ובהלמכשוبلفكـ]{0,3}(?:ال)?(?:${anyName})(?!\\p{L})`, 'giu') };
+});
+const SENTENCE_END = /\n|[.!?؟](?=\s|$)/u;
+// The total of a store that lacks products misleads unless the answer also says that something is missing.
+const SAYS_MISSING = new RegExp([
+  String.raw`missing|lack|without|unavailable|incomplete|(?:\bnot|n['’]t) (?:have|available|found|sold|carry|stock|sell)|\bno (?:single store|match)`,
+  String.raw`חסר|(?<!\p{L})[וש]?אין(?!\p{L})|בלי|ללא|לא (?:נמצא|מצאתי|זמינ|קיימ|מוכר)|מתוך`,
+  'ناقص|ينقص|تنقص|بدون|دون|غير متوفر|لا يوجد|لا توجد|ليس|لم أجد|من أصل',
+  'не хватает|(?<!\\p{L})нет(?!\\p{L})|(?<!\\p{L})без(?!\\p{L})|отсутств|не наш|недостающ',
+  String.raw`\d+ (?:out )?of (?:the )?\d+|\d+ из \d+`
+].join('|'), 'iu');
+const SAYS_SPLIT = /split|(?:two|both|several|different) (?:stores|orders)|separate order|פיצול|לפצל|מפוצל|מחולק|(?:כמה|שתי|שלוש|בין ה)\s?(?:חנויות|הזמנות)|הזמנות? נפרד|تقسيم|مقسّم|متجرين|طلبين|عدة متاجر|طلب منفصل|раздел|(?:двух|нескольких|разных) магазин|отдельн/iu;
 const STORE_NUMBER = /(?:store|branch|סניף|فرع)\s*#?\s*(\d{2,4})(?!\d)/giu;
 // "1 liter per package": the number must be a real package size, not just any amount.
 const PACKAGE_SIZE = /(\d+(?:[.,]\d+)?)\s*(?:liters?|litres?|ml|kg|grams?|ליטרים|ליטר|מ"ל|מ״ל|גרם|ק"ג|ק״ג|קילו|لتر|مل|غرام|كيلو)\s*(?:per (?:package|pack|bottle|unit)|each|לאריזה|לכל אריזה|ליחידה|כל אחד|للعبوة|لكل عبوة|للوحدة)/giu;
@@ -77,6 +95,19 @@ function onlyUnidentifiedMissing(cart: Cart): boolean {
   return missing.size > 0 && [...missing].every(id => calculation.itemDiagnostics.find(entry => entry.itemId === id)?.matched === 0);
 }
 
+/** The chains prices are quoted for: the last one named before the price in its sentence, or one right after it ("₪81 at Victory"). */
+function chainsWithPrices(text: string): Set<string> {
+  const mentions = CHAINS.flatMap(({ retailer, name }) => [...text.matchAll(name)]
+    .map(match => ({ retailer, start: match.index, end: match.index + match[0].length }))).sort((a, b) => a.start - b.start);
+  return new Set([...text.matchAll(QUOTED_PRICE)].flatMap(price => {
+    const end = price.index + price[0].length;
+    const before = mentions.findLast(mention => mention.end <= price.index);
+    if (before && !SENTENCE_END.test(text.slice(before.end, price.index))) return [before.retailer];
+    const after = mentions.find(mention => mention.start >= end);
+    return after && after.start - end <= 15 && !SENTENCE_END.test(text.slice(end, after.start)) ? [after.retailer] : [];
+  }));
+}
+
 export function answerProblems(text: string, context: {
   cart: Cart;
   language: Language;
@@ -84,19 +115,23 @@ export function answerProblems(text: string, context: {
   message: string;
   /** Whether this run changed the cart. */
   cartChanged: boolean;
-  /** Catalog stores, used when the cart has no calculation. */
+  /** Every store the customer can choose to compare. */
   stores: Pick<StoreDocument, '_id'>[];
 }): AnswerProblem[] {
   const problems = new Set<AnswerProblem>();
   const { cart } = context;
   const calculation = cart.calculation && isCalculationFresh(cart) ? cart.calculation : null;
-  const parts = calculation ? shownBaskets(cart).parts : [];
+  const { parts, split: shownSplit } = shownBaskets(cart);
   const split = availableSplit(cart);
+  const coverage = calculation?.verification.passed ? listCoverage(calculation.result, cart.mode) : null;
 
   const allowed: Allowed = { prices: new Set(), amounts: new Set(), sizes: new Set() };
-  if (parts.length) collectNumbers(calculation!.result, allowed);
-  else if (calculation?.result.cheapestOverBudgetIls) allowed.prices.add(cents(calculation.result.cheapestOverBudgetIls));
+  if (parts.length) {
+    const { excludedStores, ...complete } = calculation!.result;
+    collectNumbers({ ...complete, excludedStores: excludedStores.map(({ available: _partial, ...store }) => store) }, allowed);
+  } else if (calculation?.result.cheapestOverBudgetIls) allowed.prices.add(cents(calculation.result.cheapestOverBudgetIls));
   if (split) collectNumbers(split, allowed);
+  if (coverage && SAYS_MISSING.test(text)) collectNumbers(coverage.stores, allowed);
   // The customer's own prices and amounts may be repeated ("under ₪50", "2 liters"), but a bare
   // number such as the 3 in "3% milk" vouches for nothing.
   const message = westernDigits(context.message);
@@ -122,12 +157,21 @@ export function answerProblems(text: string, context: {
     for (const match of scanned.matchAll(PACKAGE_SIZE)) if (!allowed.sizes.has(cents(parseNumber(match[1]!)))) problems.add('amount');
   }
 
-  const storeKeys = calculation
+  const offered = context.stores.map(store => store._id);
+  const compared = calculation
     ? [...calculation.result.storeComparisons.map(store => store.storeKey), ...calculation.result.excludedStores.map(store => store.storeKey)]
-    : context.stores.map(store => store._id);
-  const retailers = new Set(storeKeys.map(key => key.split(':')[0]));
-  const storeIds = new Set(storeKeys.map(key => String(Number(key.split(':')[3]))));
-  if (CHAINS.some(chain => chain.name.test(text) && !retailers.has(chain.retailer))) problems.add('store');
+    : comparedStoreKeys(cart) ?? offered;
+  const retailersOf = (storeKeys: readonly string[]) => new Set(storeKeys.map(key => key.split(':')[0]));
+  const known = { compared: retailersOf(compared), offered: retailersOf(offered) };
+  const storeIds = new Set([...compared, ...offered].map(key => String(Number(key.split(':')[3]))));
+  const priced = chainsWithPrices(scanned);
+  const incomplete = (calculation?.result.excludedStores ?? []).filter(store => store.missingItems.length).map(store => store.storeKey);
+  if (!shownSplit && !SAYS_MISSING.test(text) && !SAYS_SPLIT.test(text) && [...retailersOf(incomplete)].some(retailer => priced.has(retailer!))) problems.add('price');
+  for (const { retailer, name } of CHAINS) {
+    // Another store the customer can choose may be named, but it has no prices here. A store brand in a product name is not the store.
+    if (known.compared.has(retailer) || !scanned.match(name) || [...names].some(product => product.match(name))) continue;
+    if (!known.offered.has(retailer) || priced.has(retailer)) problems.add('store');
+  }
   for (const match of scanned.matchAll(STORE_NUMBER)) if (!storeIds.has(String(Number(match[1])))) problems.add('store');
 
   if (STOCK_CLAIM.test(text) || (OUT_OF_STOCK_CLAIM.test(text) && onlyUnidentifiedMissing(cart))) problems.add('stock');

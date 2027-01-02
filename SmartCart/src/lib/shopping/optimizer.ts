@@ -2,11 +2,11 @@ import { optimizeBaskets, optimizeSplitBasket, type Basket, type BasketResult, t
 import type { QuantityPriceOptions } from '@engine/smartcart-quantity-price.mjs';
 import { SPLIT_STORE_KEY, type Cart, type ShoppingMode } from '@/lib/shared/types';
 import type { EnginePlan } from '@/lib/shopping/engine-items';
-import { activeStoreKeys, isActiveStore } from '@/lib/catalog/production-stores';
+import { comparedStoreKeys, isActiveStore } from '@/lib/catalog/production-stores';
 
-/** Complete single-store baskets in all modes (engine Step 5). */
-export function optimizeCart(files: QuantityPriceOptions[], plan: EnginePlan, mode: ShoppingMode): BasketResult {
-  return optimizeBaskets(files, { mode, request: plan });
+/** Complete single-store baskets in all modes, and what the other compared stores do have (engine Step 5). */
+export function optimizeCart(files: QuantityPriceOptions[], plan: EnginePlan, mode: ShoppingMode, storeKeys?: readonly string[]): BasketResult {
+  return optimizeBaskets(files, { mode, request: plan, storeKeys });
 }
 
 /** The list bought across stores, kept only when it really uses two or more stores. */
@@ -18,7 +18,7 @@ export function optimizeSplit(files: QuantityPriceOptions[], plan: EnginePlan, m
 export function isCalculationFresh(cart: Cart): boolean {
   const calculation = cart.calculation;
   if (!calculation || calculation.itemsVersion !== cart.itemsVersion || !cart.items.length) return false;
-  const keys = activeStoreKeys();
+  const keys = comparedStoreKeys(cart);
   if (!keys) return true;
   const { result, split } = calculation;
   return [result.recommendedBasket, result.cheapestCompleteBasket, result.preferencesFirstBasket]

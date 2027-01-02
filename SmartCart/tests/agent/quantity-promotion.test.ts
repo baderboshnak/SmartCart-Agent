@@ -45,7 +45,7 @@ async function shoppingFixture() {
       store: 'Rami Levy · store 039',
       basis: 'website',
       products: new Map(basket.items.flatMap(line => line.products.map(product => [product.productId, {
-        unitPriceIls: regularPrice, deals: [{ quantity: 2, totalIls: price, label: '2 for ' + price, limit: 1 }]
+        pricing: { listedPriceIls: regularPrice }, deals: [{ quantity: 2, totalIls: price, label: '2 for ' + price, limit: 1 }]
       }])))
     };
   };
@@ -239,12 +239,12 @@ test('an approval that would cross the catalog budget does not change the cart',
   assert.equal(attempted.cart.items[0]?.quantity.amount, 1);
 });
 
-test('a deal that fits the current pack count needs no quantity approval', async () => {
+test('a deal that fits the current pack count is already in the total, so nothing is offered', async () => {
   const fixture = await shoppingFixture();
   const exact = await fixture.add([0], 2);
   assert.equal(exact.status, 'completed');
   assert.equal(exact.message.options, undefined);
-  assert.match(exact.message.content, /בכמות שביקשת[\s\S]*14\.00/u);
+  assert.doesNotMatch(exact.message.content, /בכמות שביקשת/u);
 });
 
 test('only scoped choices resolve a promotion question', () => {
